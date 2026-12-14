@@ -31,4 +31,6 @@ tempfile = "3"
 [target.'cfg(windows)'.dependencies]
 tauri-winrt-notification = "0.8.1"
 winreg = "0.55"
+# Pinned to the same version as the vpk CLI in release.yml.
+velopack = "=1.2.161"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
