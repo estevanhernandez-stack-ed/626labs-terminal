@@ -1,0 +1,59 @@
+// The enrollment part of the Status view. Text is set with textContent only:
+// nothing from the Lab is ever read as HTML.
+(function () {
+  var invoke = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke;
+  var el = function (id) { return document.getElementById(id); };
+  if (!invoke) {
+    el('enroll-text').textContent = 'The Agent could not be reached from this window.';
+    return;
+  }
+
+  function render(v) {
+    var text = el('enroll-text'), code = el('enroll-code'), help = el('enroll-help');
+    var start = el('enroll-start'), reset = el('enroll-reset');
+    code.hidden = true; help.hidden = true; start.hidden = true; reset.hidden = true;
+    switch (v.state) {
+      case 'notEnrolled':
+        text.textContent = 'This machine is not enrolled.';
+        start.hidden = false;
+        break;
+      case 'starting':
+        text.textContent = 'Asking the Lab for a code.';
+        break;
+      case 'waiting':
+        text.textContent = 'Waiting for approval. The code expires at ' +
+          new Date(v.expiresAt).toLocaleTimeString() + '.';
+        code.textContent = v.code;
+        code.hidden = false; help.hidden = false; reset.hidden = false;
+        break;
+      case 'enrolled':
+        text.textContent = 'Enrolled as ' + v.name + '.';
+        reset.hidden = false;
+        break;
+      case 'expired':
+        text.textContent = 'The code expired before approval.';
+        start.hidden = false;
+        break;
+      case 'failed':
+        text.textContent = 'Enrollment failed: ' + v.reason + '.';
+        start.hidden = false; reset.hidden = false;
+        break;
+    }
+  }
+
+  function refresh() {
+    invoke('enrollment_status').then(render, function () {});
+  }
+
+  el('enroll-start').addEventListener('click', function () {
+    invoke('start_enrollment').then(render, function () {});
+  });
+  el('enroll-reset').addEventListener('click', function () {
+    if (window.confirm('Reset enrollment? This removes the machine key from Credential Manager. To use this machine again, enroll it with a new code.')) {
+      invoke('reset_enrollment').then(render, function () {});
+    }
+  });
+
+  refresh();
+  setInterval(refresh, 1000);
+})();

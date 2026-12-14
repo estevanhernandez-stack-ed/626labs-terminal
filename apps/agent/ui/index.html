@@ -14,7 +14,15 @@
     <main>
       <section id="status" data-view>
         <h1>Status</h1>
-        <p>Not enrolled yet. Enrollment arrives in a later release.</p>
+        <p id="enroll-text">Checking enrollment.</p>
+        <p id="enroll-code" class="code" hidden></p>
+        <p id="enroll-help" class="help" hidden>
+          In the 626 Labs dashboard, open Settings, API Keys, Machines. Enter this code and name the machine.
+        </p>
+        <div class="actions">
+          <button id="enroll-start" type="button" hidden>Enroll this machine</button>
+          <button id="enroll-reset" type="button" hidden>Reset enrollment</button>
+        </div>
       </section>
       <section id="settings" data-view hidden>
         <h1>Settings</h1>
@@ -22,5 +30,6 @@
       </section>
     </main>
     <script src="views.js"></script>
+    <script src="enroll.js"></script>
   </body>
 </html>

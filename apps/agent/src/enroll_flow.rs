@@ -1,0 +1,340 @@
+//! Runs enrollment for the window: start, show the code, wait for approval.
+//!
+//! The window asks for the state every second through `enrollment_status`;
+//! the network work runs on its own thread so the window never blocks. A reset
+//! or a new start bumps the generation, and an older waiting thread stops.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde::Serialize;
+
+use crate::enrollment::{self, FinishStatus, LabTransport, FINISH_POLL_SECONDS};
+use crate::identity::KeyStore;
+
+/// What the Status view shows. camelCase for the window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum EnrollView {
+    NotEnrolled,
+    Starting,
+    Waiting { code: String, expires_at: String },
+    Enrolled { name: String, machine_id: String },
+    Expired,
+    Failed { reason: String },
+}
+
+/// The codes last 10 minutes; stop asking a little after that.
+const MAX_FINISH_POLLS: u32 = (11 * 60) / FINISH_POLL_SECONDS as u32;
+
+pub struct EnrollFlow {
+    home: PathBuf,
+    store: Arc<dyn KeyStore>,
+    lab: Arc<dyn LabTransport>,
+    view: Mutex<EnrollView>,
+    generation: AtomicU64,
+    poll_every: Duration,
+}
+
+impl EnrollFlow {
+    pub fn new(home: PathBuf, store: Arc<dyn KeyStore>, lab: Arc<dyn LabTransport>) -> Arc<Self> {
+        let view = match (enrollment::load_machine(&home), store.load()) {
+            (Some(m), Ok(Some(_))) => EnrollView::Enrolled {
+                name: m.name,
+                machine_id: m.machine_id,
+            },
+            _ => EnrollView::NotEnrolled,
+        };
+        Arc::new(Self {
+            home,
+            store,
+            lab,
+            view: Mutex::new(view),
+            generation: AtomicU64::new(0),
+            poll_every: Duration::from_secs(FINISH_POLL_SECONDS),
+        })
+    }
+
+    #[cfg(test)]
+    fn with_poll(mut self: Arc<Self>, every: Duration) -> Arc<Self> {
+        Arc::get_mut(&mut self).unwrap().poll_every = every;
+        self
+    }
+
+    pub fn view(&self) -> EnrollView {
+        self.view.lock().unwrap().clone()
+    }
+
+    fn set(&self, generation: u64, view: EnrollView) -> bool {
+        if self.generation.load(Ordering::SeqCst) != generation {
+            return false;
+        }
+        *self.view.lock().unwrap() = view;
+        true
+    }
+
+    /// Starts enrollment on a new thread. Does nothing while a code is live
+    /// or the machine is enrolled; reset first to enroll again.
+    pub fn start(self: &Arc<Self>) -> EnrollView {
+        {
+            let mut view = self.view.lock().unwrap();
+            if matches!(
+                *view,
+                EnrollView::Starting | EnrollView::Waiting { .. } | EnrollView::Enrolled { .. }
+            ) {
+                return view.clone();
+            }
+            *view = EnrollView::Starting;
+        }
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let me = Arc::clone(self);
+        std::thread::spawn(move || me.run(generation));
+        EnrollView::Starting
+    }
+
+    fn run(&self, generation: u64) {
+        let fail = |reason: String| {
+            self.set(generation, EnrollView::Failed { reason });
+        };
+        let key = match enrollment::fresh_key(self.store.as_ref()) {
+            Ok(k) => k,
+            Err(e) => {
+                return fail(format!(
+                    "the key could not be saved to Credential Manager: {e}"
+                ))
+            }
+        };
+        let started = match enrollment::start(self.lab.as_ref(), &key, enrollment::now_ms()) {
+            Ok(s) => s,
+            Err(e) => return fail(e),
+        };
+        if !self.set(
+            generation,
+            EnrollView::Waiting {
+                code: started.code.clone(),
+                expires_at: started.expires_at.clone(),
+            },
+        ) {
+            return;
+        }
+        for _ in 0..MAX_FINISH_POLLS {
+            std::thread::sleep(self.poll_every);
+            if self.generation.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            match enrollment::finish(
+                self.lab.as_ref(),
+                &key,
+                &started.enrollment_id,
+                enrollment::now_ms(),
+            ) {
+                Ok(FinishStatus::Pending) => continue,
+                // A network blip: keep asking until the code runs out.
+                Err(_) => continue,
+                Ok(FinishStatus::Expired) => {
+                    self.set(generation, EnrollView::Expired);
+                    return;
+                }
+                Ok(FinishStatus::Approved(record)) => {
+                    if let Err(e) = enrollment::save_machine(&self.home, &record) {
+                        return fail(format!("the machine id could not be saved: {e}"));
+                    }
+                    self.set(
+                        generation,
+                        EnrollView::Enrolled {
+                            name: record.name,
+                            machine_id: record.machine_id,
+                        },
+                    );
+                    return;
+                }
+            }
+        }
+        self.set(generation, EnrollView::Expired);
+    }
+
+    /// Wipes the key and the machine id, and stops any wait in progress.
+    pub fn reset(&self) -> EnrollView {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        let view = match enrollment::reset(self.store.as_ref(), &self.home) {
+            Ok(()) => EnrollView::NotEnrolled,
+            Err(e) => EnrollView::Failed {
+                reason: format!("reset did not finish: {e}"),
+            },
+        };
+        *self.view.lock().unwrap() = view.clone();
+        view
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::enrollment::MachineRecord;
+    use crate::identity::MemoryStore;
+    use serde_json::{json, Value};
+    use std::fs;
+
+    struct ScriptLab(Mutex<Vec<(u16, Value)>>);
+    impl LabTransport for ScriptLab {
+        fn post_json(&self, _p: &str, _b: &Value) -> Result<(u16, Value), String> {
+            let mut s = self.0.lock().unwrap();
+            if s.len() > 1 {
+                Ok(s.remove(0))
+            } else {
+                s.first().cloned().ok_or_else(|| "down".into())
+            }
+        }
+    }
+
+    fn flow(name: &str, script: Vec<(u16, Value)>) -> (Arc<EnrollFlow>, PathBuf, Arc<MemoryStore>) {
+        let home = std::env::temp_dir().join(format!("626labs-flow-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let store = Arc::new(MemoryStore::default());
+        let f = EnrollFlow::new(
+            home.clone(),
+            store.clone(),
+            Arc::new(ScriptLab(Mutex::new(script))),
+        )
+        .with_poll(Duration::from_millis(5));
+        (f, home, store)
+    }
+
+    fn wait_for(f: &EnrollFlow, done: impl Fn(&EnrollView) -> bool) -> EnrollView {
+        for _ in 0..400 {
+            let v = f.view();
+            if done(&v) {
+                return v;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        f.view()
+    }
+
+    fn started() -> (u16, Value) {
+        (
+            201,
+            json!({"enrollmentId": "enr_1", "code": "ABCD-2345", "expiresAt": "2027-01-15T08:10:00.000Z"}),
+        )
+    }
+
+    #[test]
+    fn shows_the_code_then_saves_the_machine_on_approval() {
+        let (f, home, store) = flow(
+            "approve",
+            vec![
+                started(),
+                (202, json!({})),
+                (202, json!({})),
+                (200, json!({"machineId": "m_Neb1", "name": "Neb"})),
+            ],
+        );
+        assert_eq!(f.view(), EnrollView::NotEnrolled);
+        f.start();
+        let v = wait_for(&f, |v| matches!(v, EnrollView::Enrolled { .. }));
+        assert_eq!(
+            v,
+            EnrollView::Enrolled {
+                name: "Neb".into(),
+                machine_id: "m_Neb1".into()
+            }
+        );
+        assert!(store.load().unwrap().is_some());
+        assert_eq!(
+            enrollment::load_machine(&home).map(|m| m.machine_id),
+            Some("m_Neb1".into())
+        );
+        // A second start while enrolled does nothing.
+        assert!(matches!(f.start(), EnrollView::Enrolled { .. }));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn an_expired_code_shows_expired() {
+        let (f, home, _) = flow(
+            "expired",
+            vec![started(), (410, json!({"status": "expired"}))],
+        );
+        f.start();
+        assert_eq!(
+            wait_for(&f, |v| *v == EnrollView::Expired),
+            EnrollView::Expired
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_refused_start_shows_the_reason() {
+        let (f, home, _) = flow(
+            "refused",
+            vec![(429, json!({"error": "Too many codes waiting."}))],
+        );
+        f.start();
+        let v = wait_for(&f, |v| matches!(v, EnrollView::Failed { .. }));
+        assert_eq!(
+            v,
+            EnrollView::Failed {
+                reason: "the Lab answered 429: Too many codes waiting.".into()
+            }
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn reset_stops_the_wait_and_wipes_key_and_id() {
+        let (f, home, store) = flow("reset", vec![started(), (202, json!({}))]);
+        f.start();
+        wait_for(&f, |v| matches!(v, EnrollView::Waiting { .. }));
+        assert_eq!(f.reset(), EnrollView::NotEnrolled);
+        std::thread::sleep(Duration::from_millis(40));
+        assert_eq!(
+            f.view(),
+            EnrollView::NotEnrolled,
+            "the old wait must not overwrite the reset"
+        );
+        assert!(store.load().unwrap().is_none());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn starts_enrolled_only_with_both_the_id_and_the_key() {
+        let home = std::env::temp_dir().join(format!("626labs-flow-boot-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let record = MachineRecord {
+            machine_id: "m_1".into(),
+            name: "Neb".into(),
+            enrolled_at_ms: 1,
+        };
+        enrollment::save_machine(&home, &record).unwrap();
+        let lab: Arc<dyn LabTransport> = Arc::new(ScriptLab(Mutex::new(vec![])));
+        let empty = Arc::new(MemoryStore::default());
+        assert_eq!(
+            EnrollFlow::new(home.clone(), empty.clone(), lab.clone()).view(),
+            EnrollView::NotEnrolled
+        );
+        enrollment::fresh_key(empty.as_ref()).unwrap();
+        assert!(matches!(
+            EnrollFlow::new(home.clone(), empty, lab).view(),
+            EnrollView::Enrolled { .. }
+        ));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_window_sees_camel_case() {
+        let v = EnrollView::Waiting {
+            code: "ABCD-2345".into(),
+            expires_at: "x".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&v).unwrap(),
+            json!({"state": "waiting", "code": "ABCD-2345", "expiresAt": "x"})
+        );
+    }
+}
