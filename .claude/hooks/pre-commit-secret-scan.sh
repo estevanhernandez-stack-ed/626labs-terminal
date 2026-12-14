@@ -35,7 +35,7 @@ while IFS= read -r file; do
 
   # 1. Private-key and token shapes in text files (-I skips binary).
   for pat in "$pem_header" "$gh_token" "$aws_key" "$bearer" "$generic"; do
-    if grep -qIE "$pat" "$file"; then
+    if grep -qIE -e "$pat" -- "$file"; then
       red "[secret-scan] FAIL: $file matches a secret pattern. Keys, tokens and codes never go in the repo."
       violations=$((violations + 1))
       break
