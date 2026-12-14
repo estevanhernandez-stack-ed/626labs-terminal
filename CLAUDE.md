@@ -17,7 +17,7 @@ These are not negotiable. Each exists because the repo is public and the Agent a
 
 ## Repo map
 
-- `apps/agent/`: the Tauri 2 app. `src/lib.rs` builds the app, `src/paths.rs` resolves the Agent home folder, `src/tray.rs` is the tray menu (Status, Settings, Quit), `src/startup.rs` writes the per-user Run key, `src/activity_log.rs` is the rotating log (kind and id only, by type, so a payload cannot reach it), `ui/` is the static window (views by URL hash; no inline script, the CSP blocks it), `tauri.conf.json` and `capabilities/` hold the Tauri config.
+- `apps/agent/`: the Tauri 2 app. `src/lib.rs` builds the app, `src/paths.rs` resolves the Agent home folder, `src/tray.rs` is the tray menu (Status, Settings, Quit), `src/startup.rs` writes the per-user Run key, `src/policy.rs` is policy.json (senders by Lab stamp `oauth` and `agent`, allowed folders; path text is checked before any disk access, then links are resolved), `src/activity_log.rs` is the rotating log (kind and id only, by type, so a payload cannot reach it), `ui/` is the static window (views by URL hash; no inline script, the CSP blocks it), `tauri.conf.json` and `capabilities/` hold the Tauri config.
 - `.claude/hooks/`: pre-commit secret scan and its installer.
 - `.github/workflows/ci.yml`: CI.
 
