@@ -69,17 +69,22 @@ pub fn check_folder(raw: &str) -> Result<PathBuf, String> {
         return Err(format!("{}: this is a file, not a folder", path.display()));
     }
     // A link or junction as the root itself would make "inside" mean
-    // somewhere else. Keep the folder only when it resolves to itself.
+    // somewhere else. Rust reports a junction as a link on Windows.
+    let is_link = fs::symlink_metadata(&path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(true);
     let resolved = fs::canonicalize(&path)
         .map(|p| plain_path(&p))
         .map_err(|_| format!("{}: the folder cannot be read", path.display()))?;
-    if !same_path(&resolved, &path) {
+    if is_link {
         return Err(format!(
             "{}: the folder is a link to {}; add that folder instead",
             path.display(),
             resolved.display()
         ));
     }
+    // Saved in its resolved form (short 8.3 names expanded, links in parent
+    // folders followed), so the folder shown is the folder enforced.
     Ok(resolved)
 }
 
@@ -195,6 +200,30 @@ mod tests {
         }
         let err = check_folder(&link.display().to_string()).unwrap_err();
         assert!(err.contains("link"), "{err}");
+    }
+
+    #[test]
+    fn a_short_8_3_name_is_accepted_and_saved_resolved() {
+        let dir = tempfile::tempdir().unwrap();
+        let long = dir.path().join("A Long Folder Name");
+        fs::create_dir_all(&long).unwrap();
+        // Ask Windows for the short name; skip where 8.3 names are off.
+        use std::os::windows::process::CommandExt;
+        let out = std::process::Command::new("cmd")
+            .raw_arg(format!(
+                "/C for %I in (\"{}\") do @echo %~sI",
+                long.display()
+            ))
+            .output()
+            .unwrap();
+        let short = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if short.is_empty() || !short.contains('~') {
+            eprintln!("8.3 names are off here; skipped");
+            return;
+        }
+        eprintln!("short name: {short}");
+        let saved = check_folder(&short).unwrap();
+        assert!(saved.to_string_lossy().ends_with("A Long Folder Name"));
     }
 
     #[test]
