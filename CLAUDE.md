@@ -1,0 +1,39 @@
+# CLAUDE.md
+
+The 626 Labs Agent: a small always-on Windows tray app (Tauri 2). It holds an outbound connection to the Lab and runs four safe actions on this machine: `showNotification`, `askUser`, `openFile` (allowed folders only), `openTerminal` (Windows Terminal at a folder, nothing typed).
+
+## Ground rules
+
+These are not negotiable. Each exists because the repo is public and the Agent acts on a real machine.
+
+1. **Employer machines are never enrolled or targeted.** work-mac stays out entirely.
+2. **No key, token or code goes in the repo, a log, a settings file or chat.** The machine key lives in Windows Credential Manager.
+3. **Outbound only.** Nothing listens on a network port.
+4. **The sender of a command is the one the Lab stamps from the caller's key or grant.** The Agent checks that against its local policy and ignores any name in the payload.
+5. **Path checks happen before any filesystem touch.** Refuse network (UNC) paths, `\\?\` and device paths, and anything that resolves outside an allowed folder through a symlink or junction.
+6. **Notification and question text is plain text.** No links, no markup.
+7. **Files live under `%USERPROFILE%\.626labs\agent\`, not AppData.** AppData writes are virtualized in MSIX packages (learned in Sanduhr). JSON on disk is camelCase.
+8. **Each task lands as its own PR with tests.** Merges and production deploys wait on the owner's word.
+
+## Repo map
+
+- `apps/agent/`: the Tauri 2 app. `src/lib.rs` builds the app, `src/paths.rs` resolves the Agent home folder, `ui/` is the static placeholder window, `tauri.conf.json` and `capabilities/` hold the Tauri config.
+- `.claude/hooks/`: pre-commit secret scan and its installer.
+- `.github/workflows/ci.yml`: CI.
+
+## Commands
+
+Run from the repo root. In Git Bash, `cargo` may fail with "Permission denied": use PowerShell.
+
+- Build: `cargo build`
+- Test: `cargo test`
+- Format check: `cargo fmt --all --check`
+- Lint: `cargo clippy --all-targets -- -D warnings`
+- Run: `cargo run -p agent`
+- Install the secret-scan hook (once per clone): `powershell -ExecutionPolicy Bypass -File .claude/hooks/install.ps1`
+
+The frontend is static files in `apps/agent/ui/`. It has no build step, so no Tauri CLI or Node is needed for dev builds.
+
+## CI
+
+CI runs on GitHub-hosted `windows-latest`. Never point this public repo at the Dunder self-hosted runners.

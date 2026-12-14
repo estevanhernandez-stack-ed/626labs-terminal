@@ -1,0 +1,8 @@
+[workspace]
+resolver = "3"
+members = ["apps/agent"]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+rust-version = "1.88"
