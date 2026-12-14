@@ -37,11 +37,46 @@
       </section>
       <section id="settings" data-view hidden>
         <h1>Settings</h1>
-        <p>The Agent starts at login. Allowed folders and senders arrive in a later release.</p>
+
+        <h2 class="label">This machine</h2>
+        <div class="card">
+          <p id="set-machine">Checking enrollment.</p>
+          <p id="set-connection" class="help"></p>
+          <div class="actions">
+            <button id="set-reset" type="button" class="quiet" hidden>Reset enrollment</button>
+          </div>
+        </div>
+
+        <h2 class="label">Allowed folders</h2>
+        <div class="card">
+          <p class="help">Files and terminals open only inside these folders. Network paths and links that lead out are always refused.</p>
+          <ul id="set-folders" class="folders"></ul>
+          <div class="row">
+            <input id="set-folder-new" type="text" placeholder="C:\Users\you\Projects" spellcheck="false" />
+            <button id="set-folder-add" type="button" class="quiet">Add</button>
+          </div>
+        </div>
+
+        <h2 class="label">Who may do what</h2>
+        <div class="card">
+          <p class="help">The Lab stamps every command with the kind of key or grant that sent it. A name in the command is never used.</p>
+          <table class="senders">
+            <thead>
+              <tr><th>Action</th><th>Connected apps (Duet)</th><th>Your agent keys</th></tr>
+            </thead>
+            <tbody id="set-senders"></tbody>
+          </table>
+        </div>
+
+        <div class="actions">
+          <button id="set-save" type="button">Save</button>
+        </div>
+        <p id="set-status" class="help" role="status"></p>
       </section>
     </main>
     <script src="views.js"></script>
     <script src="enroll.js"></script>
     <script src="question.js"></script>
+    <script src="settings.js"></script>
   </body>
 </html>
