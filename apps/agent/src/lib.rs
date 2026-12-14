@@ -1,28 +1,49 @@
 //! 626 Labs Agent: a small always-on tray app.
 //!
-//! B1 is the scaffold only: single instance, one hidden window. The tray,
-//! policy, enrollment, connection loop and actions arrive in later tasks.
+//! B2: a tray icon (Status, Settings, Quit), start at login through the
+//! per-user Run key, and a rotating activity log of command kinds and ids.
+//! Policy, enrollment, the connection loop and the actions arrive in later
+//! tasks.
 
+pub mod activity_log;
 pub mod paths;
+pub mod startup;
+pub mod tray;
 
-use tauri::Manager;
-
-/// Shows and focuses the main window, if it exists.
-fn focus_main_window(app: &tauri::AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-    }
-}
+use activity_log::{ActivityLog, Event, DEFAULT_KEEP, DEFAULT_MAX_BYTES};
+use tauri::{Manager, WindowEvent};
 
 /// Starts the Agent.
 pub fn run() {
+    let at_login = startup::launched_at_login(std::env::args());
+
     tauri::Builder::default()
         // A second launch exits and brings the first instance forward.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            focus_main_window(app);
+            tray::show_view(app, tray::View::Status);
         }))
+        .setup(move |app| {
+            if let Some(home) = paths::agent_home_dir_from_env() {
+                let log = ActivityLog::new(&home.join("logs"), DEFAULT_MAX_BYTES, DEFAULT_KEEP);
+                log.record(&Event::Started);
+                app.manage(log);
+            }
+            // Rewritten each start, so a moved install keeps starting at login.
+            // A failure is not fatal: the Agent still runs this session.
+            let _ = startup::enable();
+            tray::build(app.handle())?;
+            if !at_login {
+                tray::show_view(app.handle(), tray::View::Status);
+            }
+            Ok(())
+        })
+        // Closing the window hides it; Quit in the tray ends the Agent.
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
         .run(tauri::generate_context!())
         .expect("error while running the 626 Labs Agent");
 }

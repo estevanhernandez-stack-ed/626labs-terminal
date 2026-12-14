@@ -4,11 +4,23 @@
     <meta charset="UTF-8" />
     <title>626 Labs Agent</title>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="stylesheet" href="style.css" />
   </head>
   <body>
+    <nav>
+      <a href="#status">Status</a>
+      <a href="#settings">Settings</a>
+    </nav>
     <main>
-      <h1>626 Labs Agent</h1>
-      <p>Settings arrive in a later release.</p>
+      <section id="status" data-view>
+        <h1>Status</h1>
+        <p>Not enrolled yet. Enrollment arrives in a later release.</p>
+      </section>
+      <section id="settings" data-view hidden>
+        <h1>Settings</h1>
+        <p>The Agent starts at login. Allowed folders and senders arrive in a later release.</p>
+      </section>
     </main>
+    <script src="views.js"></script>
   </body>
 </html>

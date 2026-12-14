@@ -1,0 +1,261 @@
+//! The Agent's rotating activity log.
+//!
+//! It records what happened by kind and id only. A command's payload (a path,
+//! a question, a message) never reaches the log: the API takes a
+//! [`CommandKind`] and a [`CommandId`], and neither can carry free text. An
+//! id that is not a plain id is written as `invalid`.
+//!
+//! The file is `agent.log` in the Agent's home folder. At `max_bytes` it rolls
+//! to `agent.1.log`, the older ones shift up, and only `keep` old files stay.
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Default size at which the log rolls: 1 MiB.
+pub const DEFAULT_MAX_BYTES: u64 = 1024 * 1024;
+/// Default number of rolled files to keep.
+pub const DEFAULT_KEEP: usize = 3;
+
+/// The four actions the Agent runs, plus anything else the Lab might send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandKind {
+    ShowNotification,
+    AskUser,
+    OpenFile,
+    OpenTerminal,
+    Other,
+}
+
+impl CommandKind {
+    /// Maps the Lab's command name; an unknown name is [`CommandKind::Other`],
+    /// so a name the Agent does not run still never lands in the log as text.
+    pub fn from_name(name: &str) -> Self {
+        match name {
+            "showNotification" => Self::ShowNotification,
+            "askUser" => Self::AskUser,
+            "openFile" => Self::OpenFile,
+            "openTerminal" => Self::OpenTerminal,
+            _ => Self::Other,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::ShowNotification => "showNotification",
+            Self::AskUser => "askUser",
+            Self::OpenFile => "openFile",
+            Self::OpenTerminal => "openTerminal",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// A command id fit for the log: 1 to 64 of `[A-Za-z0-9_-]`, else `invalid`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandId(String);
+
+impl CommandId {
+    pub fn new(raw: &str) -> Self {
+        let ok = !raw.is_empty()
+            && raw.len() <= 64
+            && raw
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        Self(if ok {
+            raw.to_owned()
+        } else {
+            "invalid".to_owned()
+        })
+    }
+}
+
+/// How a command ended, as the Agent reports it to the Lab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Answered,
+    Failed,
+    Refused,
+}
+
+impl Outcome {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Answered => "answered",
+            Self::Failed => "failed",
+            Self::Refused => "refused",
+        }
+    }
+}
+
+/// One line in the log. Only fixed words, kinds and ids.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    Started,
+    Stopped,
+    Received(CommandKind, CommandId),
+    Finished(CommandKind, CommandId, Outcome),
+}
+
+impl Event {
+    fn line(&self) -> String {
+        match self {
+            Self::Started => "started".to_owned(),
+            Self::Stopped => "stopped".to_owned(),
+            Self::Received(k, id) => format!("received {} {}", k.as_str(), id.0),
+            Self::Finished(k, id, o) => format!("finished {} {} {}", k.as_str(), id.0, o.as_str()),
+        }
+    }
+}
+
+/// A size-rotated log file. Writes are serialized; a failed write is dropped,
+/// because the log must never stop the Agent.
+pub struct ActivityLog {
+    dir: PathBuf,
+    max_bytes: u64,
+    keep: usize,
+    lock: Mutex<()>,
+}
+
+impl ActivityLog {
+    pub fn new(dir: &Path, max_bytes: u64, keep: usize) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+            max_bytes: max_bytes.max(1),
+            keep,
+            lock: Mutex::new(()),
+        }
+    }
+
+    fn file(&self, n: usize) -> PathBuf {
+        if n == 0 {
+            self.dir.join("agent.log")
+        } else {
+            self.dir.join(format!("agent.{n}.log"))
+        }
+    }
+
+    fn rotate(&self) {
+        if self.keep == 0 {
+            let _ = fs::remove_file(self.file(0));
+            return;
+        }
+        let _ = fs::remove_file(self.file(self.keep));
+        for n in (0..self.keep).rev() {
+            let from = self.file(n);
+            if from.exists() {
+                let _ = fs::rename(&from, self.file(n + 1));
+            }
+        }
+    }
+
+    /// Appends one event with a UTC epoch-millisecond timestamp.
+    pub fn record(&self, event: &Event) {
+        let at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        self.record_at(at, event);
+    }
+
+    fn record_at(&self, at_ms: u128, event: &Event) {
+        let _guard = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        if fs::create_dir_all(&self.dir).is_err() {
+            return;
+        }
+        if fs::metadata(self.file(0)).map(|m| m.len()).unwrap_or(0) >= self.max_bytes {
+            self.rotate();
+        }
+        if let Ok(mut f) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.file(0))
+        {
+            let _ = writeln!(f, "{at_ms} {}", event.line());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("626labs-agent-test-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn writes_kind_and_id_only() {
+        let dir = temp_dir("kind-id");
+        let log = ActivityLog::new(&dir, DEFAULT_MAX_BYTES, DEFAULT_KEEP);
+        log.record_at(
+            1,
+            &Event::Received(CommandKind::from_name("openFile"), CommandId::new("cmd_42")),
+        );
+        log.record_at(
+            2,
+            &Event::Finished(
+                CommandKind::OpenFile,
+                CommandId::new("cmd_42"),
+                Outcome::Refused,
+            ),
+        );
+        let text = fs::read_to_string(dir.join("agent.log")).unwrap();
+        assert_eq!(
+            text,
+            "1 received openFile cmd_42\n2 finished openFile cmd_42 refused\n"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn free_text_never_reaches_the_log() {
+        let dir = temp_dir("free-text");
+        let log = ActivityLog::new(&dir, DEFAULT_MAX_BYTES, DEFAULT_KEEP);
+        let secret = r"C:\Users\someone\secret plans.txt";
+        log.record_at(
+            1,
+            &Event::Received(CommandKind::from_name(secret), CommandId::new(secret)),
+        );
+        log.record_at(
+            2,
+            &Event::Received(CommandKind::AskUser, CommandId::new("a\nb")),
+        );
+        let text = fs::read_to_string(dir.join("agent.log")).unwrap();
+        assert_eq!(
+            text,
+            "1 received other invalid\n2 received askUser invalid\n"
+        );
+        assert!(!text.contains("secret"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_ids_that_are_not_plain() {
+        assert_eq!(CommandId::new(""), CommandId::new("x y"));
+        assert_eq!(CommandId::new(&"a".repeat(65)).0, "invalid");
+        assert_eq!(CommandId::new(&"a".repeat(64)).0, "a".repeat(64));
+        assert_eq!(CommandId::new("r_0f9A-z").0, "r_0f9A-z");
+    }
+
+    #[test]
+    fn rotates_at_the_size_limit_and_keeps_only_n_files() {
+        let dir = temp_dir("rotate");
+        // Each line is "N started\n": 10 bytes for N under 10.
+        let log = ActivityLog::new(&dir, 20, 2);
+        for n in 1..=9 {
+            log.record_at(n, &Event::Started);
+        }
+        let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap_or_default();
+        assert_eq!(read("agent.log"), "9 started\n");
+        assert_eq!(read("agent.1.log"), "7 started\n8 started\n");
+        assert_eq!(read("agent.2.log"), "5 started\n6 started\n");
+        assert!(!dir.join("agent.3.log").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
