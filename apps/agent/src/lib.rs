@@ -1,12 +1,13 @@
 //! 626 Labs Agent: a small always-on tray app.
 //!
-//! B2: a tray icon (Status, Settings, Quit), start at login through the
+//! B3: the local policy (policy.json). B2: a tray icon (Status, Settings, Quit), start at login through the
 //! per-user Run key, and a rotating activity log of command kinds and ids.
 //! Policy, enrollment, the connection loop and the actions arrive in later
 //! tasks.
 
 pub mod activity_log;
 pub mod paths;
+pub mod policy;
 pub mod startup;
 pub mod tray;
 
@@ -27,6 +28,11 @@ pub fn run() {
                 let log = ActivityLog::new(&home.join("logs"), DEFAULT_MAX_BYTES, DEFAULT_KEEP);
                 log.record(&Event::Started);
                 app.manage(log);
+                if let Some(profile) = std::env::var_os("USERPROFILE") {
+                    // Read once at start. Only the Settings window changes it (B7).
+                    let loaded = policy::load_or_create(&home, std::path::Path::new(&profile));
+                    app.manage(std::sync::RwLock::new(loaded));
+                }
             }
             // Rewritten each start, so a moved install keeps starting at login.
             // A failure is not fatal: the Agent still runs this session.
