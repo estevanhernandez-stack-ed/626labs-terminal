@@ -97,6 +97,9 @@ pub enum Event {
     Stopped,
     Received(CommandKind, CommandId),
     Finished(CommandKind, CommandId, Outcome),
+    /// An update was downloaded. The version is digits and dots only
+    /// (updater::clean_version).
+    UpdateReady(String),
 }
 
 impl Event {
@@ -106,6 +109,7 @@ impl Event {
             Self::Stopped => "stopped".to_owned(),
             Self::Received(k, id) => format!("received {} {}", k.as_str(), id.0),
             Self::Finished(k, id, o) => format!("finished {} {} {}", k.as_str(), id.0, o.as_str()),
+            Self::UpdateReady(v) => format!("update ready {v}"),
         }
     }
 }
