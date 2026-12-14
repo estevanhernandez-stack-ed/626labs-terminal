@@ -19,6 +19,7 @@ pub mod machine_call;
 pub mod paths;
 pub mod policy;
 pub mod question;
+pub mod settings;
 pub mod startup;
 pub mod tray;
 
@@ -108,6 +109,28 @@ fn executor_for(app: &AppHandle) -> Arc<dyn Executor> {
     Arc::new(RefuseAll)
 }
 
+/// The Agent home folder, for commands that write files in it.
+pub struct AgentHome(PathBuf);
+
+#[tauri::command]
+fn get_settings(policy: State<'_, Arc<RwLock<policy::Loaded>>>) -> settings::SettingsView {
+    settings::view(&policy.read().unwrap())
+}
+
+/// Saves policy.json from the Settings window. The running Agent uses the
+/// new policy for the next command at once.
+#[tauri::command]
+fn save_settings(
+    change: settings::SettingsChange,
+    policy: State<'_, Arc<RwLock<policy::Loaded>>>,
+    home: State<'_, AgentHome>,
+) -> Result<settings::SettingsView, String> {
+    let saved = settings::save(&home.0, &change)?;
+    let view = settings::view(&saved);
+    *policy.write().unwrap() = saved;
+    Ok(view)
+}
+
 #[tauri::command]
 fn pending_question(questions: State<'_, Arc<QuestionBox>>) -> Option<PendingQuestion> {
     questions.pending()
@@ -167,6 +190,7 @@ pub fn run() {
                 ));
                 log.record(&Event::Started);
                 app.manage(log);
+                app.manage(AgentHome(home.clone()));
                 if let Some(profile) = std::env::var_os("USERPROFILE") {
                     // Read once at start. Only the Settings window changes it (B7).
                     let loaded = policy::load_or_create(&home, std::path::Path::new(&profile));
@@ -204,7 +228,9 @@ pub fn run() {
             reset_enrollment,
             connection_status,
             pending_question,
-            answer_question
+            answer_question,
+            get_settings,
+            save_settings
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {

@@ -1,11 +1,52 @@
-body { font-family: "Segoe UI", system-ui, sans-serif; margin: 0; background: #0f1115; color: #e6e6e6; }
-nav { display: flex; gap: 1rem; padding: 0.75rem 1rem; border-bottom: 1px solid #2a2d34; }
-nav a { color: #5fd3c6; text-decoration: none; }
-main { padding: 1rem; }
-h1 { font-size: 1.2rem; margin: 0 0 0.5rem; }
-.code { font-family: Consolas, monospace; font-size: 2rem; letter-spacing: 0.2rem; color: #5fd3c6; margin: 0.5rem 0; }
-.help { font-size: 0.85rem; color: #a0a4ad; }
+/* 626 Labs look: dark navy field, cyan and magenta accents, teal for the
+   primary action. Tokens follow the 626 Labs design system. Brand fonts are
+   not bundled in this public repo; the stacks fall back to Segoe UI. */
+:root {
+  --bg-0: #0f1f31;
+  --bg-1: #192e44;
+  --bg-2: #223a54;
+  --fg-1: #ffffff;
+  --fg-2: #c4cdda;
+  --fg-3: #a4aebd;
+  --cyan: #17d4fa;
+  --magenta: #f22f89;
+  --teal: #2ee6c9;
+  --danger: #ff5472;
+  --border-1: rgba(255, 255, 255, 0.08);
+  --border-2: rgba(255, 255, 255, 0.14);
+  --border-accent: rgba(23, 212, 250, 0.45);
+  --gradient: linear-gradient(135deg, var(--cyan) 0%, var(--magenta) 100%);
+  --font-display: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+  --font-body: "Inter", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+}
+* { box-sizing: border-box; }
+body { font-family: var(--font-body); margin: 0; background: var(--bg-0); color: var(--fg-1); font-size: 14px; }
+nav { display: flex; gap: 1.25rem; padding: 0.75rem 1rem; border-bottom: 1px solid var(--border-1); position: relative; }
+nav::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px; background: var(--gradient); opacity: 0.6; }
+nav a { color: var(--fg-2); text-decoration: none; font-family: var(--font-display); }
+nav a:hover, nav a:focus-visible { color: var(--cyan); }
+main { padding: 1rem 1.25rem 2rem; }
+h1 { font-family: var(--font-display); font-size: 1.35rem; margin: 0 0 0.75rem; }
+h2.label { font-family: var(--font-mono); font-size: 0.7rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--fg-3); margin: 1.25rem 0 0.4rem; font-weight: 500; }
+.card { background: var(--bg-1); border: 1px solid var(--border-1); border-radius: 8px; padding: 0.75rem 1rem; }
+.card p { margin: 0.25rem 0; }
+.code { font-family: var(--font-mono); font-size: 2rem; letter-spacing: 0.2rem; color: var(--cyan); margin: 0.5rem 0; }
+.help { font-size: 0.85rem; color: var(--fg-3); }
 .actions { display: flex; gap: 0.5rem; margin-top: 1rem; }
-button { background: #1f6f68; color: #fff; border: 0; border-radius: 4px; padding: 0.4rem 0.8rem; cursor: pointer; }
-button#enroll-reset { background: #3a3d45; }
-textarea { width: 100%; box-sizing: border-box; background: #1b1d22; color: #e8e9ec; border: 1px solid #3a3d45; border-radius: 4px; padding: 0.4rem; font: inherit; }
+.row { display: flex; gap: 0.5rem; margin-top: 0.5rem; }
+button { background: var(--teal); color: #050c18; border: 0; border-radius: 6px; padding: 0.45rem 0.9rem; cursor: pointer; font: inherit; font-weight: 600; }
+button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+button.quiet, button#enroll-reset { background: transparent; color: var(--fg-2); border: 1px solid var(--border-2); font-weight: 500; }
+button.quiet:hover { border-color: var(--border-accent); color: var(--fg-1); }
+input[type="text"], textarea { flex: 1; width: 100%; background: var(--bg-0); color: var(--fg-1); border: 1px solid var(--border-2); border-radius: 6px; padding: 0.45rem 0.6rem; font: inherit; }
+input[type="text"] { font-family: var(--font-mono); font-size: 0.85rem; }
+input[type="checkbox"] { accent-color: var(--teal); width: 1rem; height: 1rem; }
+ul.folders { list-style: none; margin: 0.5rem 0 0; padding: 0; }
+ul.folders li { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; padding: 0.35rem 0; border-bottom: 1px solid var(--border-1); }
+ul.folders li span { font-family: var(--font-mono); font-size: 0.85rem; word-break: break-all; }
+table.senders { width: 100%; border-collapse: collapse; margin-top: 0.5rem; }
+table.senders th, table.senders td { text-align: left; padding: 0.4rem 0.25rem; border-bottom: 1px solid var(--border-1); font-weight: 400; }
+table.senders thead th { font-family: var(--font-mono); font-size: 0.7rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--fg-3); }
+table.senders td { text-align: center; }
+table.senders thead th:not(:first-child) { text-align: center; }
