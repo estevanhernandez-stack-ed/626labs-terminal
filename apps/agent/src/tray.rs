@@ -21,6 +21,8 @@ pub const QUIT_ID: &str = "quit";
 pub enum View {
     Status,
     Settings,
+    /// A free-text question waiting for an answer.
+    Question,
 }
 
 impl View {
@@ -28,6 +30,7 @@ impl View {
         match self {
             View::Status => "status",
             View::Settings => "settings",
+            View::Question => "question",
         }
     }
 }
@@ -109,7 +112,7 @@ mod tests {
 
     #[test]
     fn view_hashes_are_fixed_words() {
-        for view in [View::Status, View::Settings] {
+        for view in [View::Status, View::Settings, View::Question] {
             assert!(view.hash().bytes().all(|b| b.is_ascii_lowercase()));
         }
     }

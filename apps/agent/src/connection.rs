@@ -82,6 +82,9 @@ pub struct Command {
     pub name: String,
     pub kind: CommandKind,
     pub sender_kind: String,
+    /// The Lab's name for the sender's key or grant. A label to show, never
+    /// an identity: decisions use [`Command::sender_kind`] only.
+    pub sender_name: String,
     pub args: Value,
 }
 
@@ -147,12 +150,19 @@ pub fn parse_commands(result: &str) -> Vec<Command> {
                 .and_then(Value::as_str)
                 .unwrap_or("unknown")
                 .to_owned();
+            let sender_name = item
+                .get("sender")
+                .and_then(|s| s.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
             Some(Command {
                 kind: CommandKind::from_name(&name),
                 args: item.get("args").cloned().unwrap_or(Value::Null),
                 id,
                 name,
                 sender_kind,
+                sender_name,
             })
         })
         .collect()

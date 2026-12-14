@@ -8,3 +8,4 @@ h1 { font-size: 1.2rem; margin: 0 0 0.5rem; }
 .actions { display: flex; gap: 0.5rem; margin-top: 1rem; }
 button { background: #1f6f68; color: #fff; border: 0; border-radius: 4px; padding: 0.4rem 0.8rem; cursor: pointer; }
 button#enroll-reset { background: #3a3d45; }
+textarea { width: 100%; box-sizing: border-box; background: #1b1d22; color: #e8e9ec; border: 1px solid #3a3d45; border-radius: 4px; padding: 0.4rem; font: inherit; }
