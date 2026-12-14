@@ -1,18 +1,39 @@
 //! 626 Labs Agent: a small always-on tray app.
 //!
-//! B3: the local policy (policy.json). B2: a tray icon (Status, Settings, Quit), start at login through the
+//! B4: enrollment (key in Credential Manager, code, approval). B3: the local policy (policy.json). B2: a tray icon (Status, Settings, Quit), start at login through the
 //! per-user Run key, and a rotating activity log of command kinds and ids.
 //! Policy, enrollment, the connection loop and the actions arrive in later
 //! tasks.
 
 pub mod activity_log;
+pub mod enroll_flow;
+pub mod enrollment;
+pub mod identity;
 pub mod paths;
 pub mod policy;
 pub mod startup;
 pub mod tray;
 
 use activity_log::{ActivityLog, Event, DEFAULT_KEEP, DEFAULT_MAX_BYTES};
-use tauri::{Manager, WindowEvent};
+use std::sync::Arc;
+
+use enroll_flow::{EnrollFlow, EnrollView};
+use tauri::{Manager, State, WindowEvent};
+
+#[tauri::command]
+fn enrollment_status(flow: State<'_, Arc<EnrollFlow>>) -> EnrollView {
+    flow.view()
+}
+
+#[tauri::command]
+fn start_enrollment(flow: State<'_, Arc<EnrollFlow>>) -> EnrollView {
+    flow.start()
+}
+
+#[tauri::command]
+fn reset_enrollment(flow: State<'_, Arc<EnrollFlow>>) -> EnrollView {
+    flow.reset()
+}
 
 /// Starts the Agent.
 pub fn run() {
@@ -33,6 +54,11 @@ pub fn run() {
                     let loaded = policy::load_or_create(&home, std::path::Path::new(&profile));
                     app.manage(std::sync::RwLock::new(loaded));
                 }
+                app.manage(EnrollFlow::new(
+                    home,
+                    Arc::new(identity::CredentialManager),
+                    Arc::new(enrollment::HttpsLab::new(enrollment::LAB_BASE_URL)),
+                ));
             }
             // Rewritten each start, so a moved install keeps starting at login.
             // A failure is not fatal: the Agent still runs this session.
@@ -44,6 +70,11 @@ pub fn run() {
             Ok(())
         })
         // Closing the window hides it; Quit in the tray ends the Agent.
+        .invoke_handler(tauri::generate_handler![
+            enrollment_status,
+            start_enrollment,
+            reset_enrollment
+        ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();

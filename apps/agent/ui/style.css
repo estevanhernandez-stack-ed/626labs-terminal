@@ -3,3 +3,8 @@ nav { display: flex; gap: 1rem; padding: 0.75rem 1rem; border-bottom: 1px solid 
 nav a { color: #5fd3c6; text-decoration: none; }
 main { padding: 1rem; }
 h1 { font-size: 1.2rem; margin: 0 0 0.5rem; }
+.code { font-family: Consolas, monospace; font-size: 2rem; letter-spacing: 0.2rem; color: #5fd3c6; margin: 0.5rem 0; }
+.help { font-size: 0.85rem; color: #a0a4ad; }
+.actions { display: flex; gap: 0.5rem; margin-top: 1rem; }
+button { background: #1f6f68; color: #fff; border: 0; border-radius: 4px; padding: 0.4rem 0.8rem; cursor: pointer; }
+button#enroll-reset { background: #3a3d45; }
