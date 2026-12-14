@@ -4,27 +4,32 @@
 //! B4: enrollment (key in Credential Manager, code, approval). B3: the local
 //! policy (policy.json). B2: a tray icon (Status, Settings, Quit), start at
 //! login through the per-user Run key, and a rotating activity log of command
-//! kinds and ids. The four actions arrive in B6; until then every command is
-//! refused.
+//! kinds and ids. B6: the four actions (actions.rs checks, desktop.rs acts).
+//! Without a policy, or off Windows, every command is refused.
 
+pub mod actions;
 pub mod activity_log;
 pub mod connection;
+#[cfg(windows)]
+pub mod desktop;
 pub mod enroll_flow;
 pub mod enrollment;
 pub mod identity;
 pub mod machine_call;
 pub mod paths;
 pub mod policy;
+pub mod question;
 pub mod startup;
 pub mod tray;
 
 use activity_log::{ActivityLog, Event, DEFAULT_KEEP, DEFAULT_MAX_BYTES};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
-use connection::{Connection, ConnectionView, Finished, RefuseAll, Timing};
+use connection::{Connection, ConnectionView, Executor, Finished, RefuseAll, Timing};
 use enroll_flow::{EnrollFlow, EnrollView};
 use identity::KeyStore;
+use question::{PendingQuestion, QuestionBox};
 use tauri::{AppHandle, Manager, State, WindowEvent};
 
 /// The running connection for the enrolled machine, if any.
@@ -64,13 +69,14 @@ fn connect(app: &AppHandle, home: &Path) {
         machine.machine_id,
         key,
     ));
+    let executor = executor_for(app);
     let log = app
         .try_state::<Arc<ActivityLog>>()
         .map(|l| Arc::clone(l.inner()));
     let handle = app.clone();
     let c = Connection::new(
         transport,
-        Arc::new(RefuseAll),
+        executor,
         log,
         Finished::load(home),
         Timing::default(),
@@ -80,6 +86,37 @@ fn connect(app: &AppHandle, home: &Path) {
     );
     c.start();
     *slot.0.lock().unwrap() = Some(c);
+}
+
+/// The four actions when the policy loaded; otherwise refuse everything.
+fn executor_for(app: &AppHandle) -> Arc<dyn Executor> {
+    #[cfg(windows)]
+    if let Some(policy) = app.try_state::<Arc<RwLock<policy::Loaded>>>() {
+        let questions = Arc::clone(app.state::<Arc<QuestionBox>>().inner());
+        let handle = app.clone();
+        let desktop = desktop::WindowsDesktop::new(
+            startup::TOAST_APP_ID,
+            questions,
+            Box::new(move || tray::show_view(&handle, tray::View::Question)),
+        );
+        return Arc::new(actions::Actions::new(
+            Arc::clone(policy.inner()),
+            Arc::new(desktop),
+        ));
+    }
+    let _ = app;
+    Arc::new(RefuseAll)
+}
+
+#[tauri::command]
+fn pending_question(questions: State<'_, Arc<QuestionBox>>) -> Option<PendingQuestion> {
+    questions.pending()
+}
+
+#[tauri::command]
+fn answer_question(questions: State<'_, Arc<QuestionBox>>, token: u64, text: String) -> bool {
+    // Kept to what the Lab's reply shows; the sender gets plain text.
+    questions.answer(token, &actions::display_text(&text, 1000))
 }
 
 #[tauri::command]
@@ -120,6 +157,7 @@ pub fn run() {
         }))
         .setup(move |app| {
             app.manage(ConnectionSlot::default());
+            app.manage(Arc::new(QuestionBox::default()));
             let mut connect_home: Option<PathBuf> = None;
             if let Some(home) = paths::agent_home_dir_from_env() {
                 let log = Arc::new(ActivityLog::new(
@@ -132,7 +170,7 @@ pub fn run() {
                 if let Some(profile) = std::env::var_os("USERPROFILE") {
                     // Read once at start. Only the Settings window changes it (B7).
                     let loaded = policy::load_or_create(&home, std::path::Path::new(&profile));
-                    app.manage(std::sync::RwLock::new(loaded));
+                    app.manage(Arc::new(RwLock::new(loaded)));
                 }
                 let flow = EnrollFlow::new(
                     home.clone(),
@@ -147,6 +185,8 @@ pub fn run() {
             // Rewritten each start, so a moved install keeps starting at login.
             // A failure is not fatal: the Agent still runs this session.
             let _ = startup::enable();
+            #[cfg(windows)]
+            let _ = startup::register_toast_app_id();
             tray::build(app.handle())?;
             match connect_home {
                 Some(home) => connect(app.handle(), &home),
@@ -162,7 +202,9 @@ pub fn run() {
             enrollment_status,
             start_enrollment,
             reset_enrollment,
-            connection_status
+            connection_status,
+            pending_question,
+            answer_question
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {

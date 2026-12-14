@@ -25,6 +25,16 @@
           <button id="enroll-reset" type="button" hidden>Reset enrollment</button>
         </div>
       </section>
+      <section id="question" data-view hidden>
+        <h1>Question</h1>
+        <p id="question-from" class="help"></p>
+        <p id="question-text"></p>
+        <textarea id="question-answer" rows="3" maxlength="1000"></textarea>
+        <div class="actions">
+          <button id="question-send" type="button">Send answer</button>
+        </div>
+        <p id="question-none" hidden>No question is waiting.</p>
+      </section>
       <section id="settings" data-view hidden>
         <h1>Settings</h1>
         <p>The Agent starts at login. Allowed folders and senders arrive in a later release.</p>
@@ -32,5 +42,6 @@
     </main>
     <script src="views.js"></script>
     <script src="enroll.js"></script>
+    <script src="question.js"></script>
   </body>
 </html>

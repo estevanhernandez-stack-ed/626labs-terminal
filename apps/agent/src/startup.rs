@@ -12,6 +12,21 @@ pub const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 pub const RUN_VALUE_NAME: &str = "626 Labs Agent";
 /// The argument a login launch carries.
 pub const AUTOSTART_ARG: &str = "--autostart";
+/// The AppUserModelID toasts are sent under (the Tauri identifier).
+pub const TOAST_APP_ID: &str = "dev.626labs.agent";
+/// `HKCU\<APP_ID_KEY>\<TOAST_APP_ID>` names the toast sender for Windows.
+pub const APP_ID_KEY: &str = r"Software\Classes\AppUserModelId";
+
+/// Registers the toast sender's display name, so an unpackaged Agent's
+/// toasts show as "626 Labs Agent". Per user, no admin rights.
+#[cfg(windows)]
+pub fn register_toast_app_id() -> std::io::Result<()> {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+    let path = format!("{APP_ID_KEY}\\{TOAST_APP_ID}");
+    let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(path)?;
+    key.set_value("DisplayName", &"626 Labs Agent")
+}
 
 /// The Run key data for this executable: `"<exe>" --autostart`.
 pub fn run_command(exe: &Path) -> String {
