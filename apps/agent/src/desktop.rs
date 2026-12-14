@@ -4,14 +4,14 @@
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command as Process;
-use std::sync::mpsc::channel;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tauri_winrt_notification::{Scenario, Toast, ToastDismissalReason};
+use tauri_winrt_notification::Toast;
 
 use crate::actions::Desktop;
 use crate::question::QuestionBox;
+use crate::question_toast::QuestionToast;
 
 /// A new console window for the PowerShell fallback.
 const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
@@ -69,38 +69,16 @@ impl Desktop for WindowsDesktop {
             return Ok(self.questions.ask(title, question, timeout, show));
         }
         // Buttons carry their index, never the option text, as the action.
-        let (tx, rx) = channel::<Option<usize>>();
-        let dismissed = tx.clone();
-        let mut toast = Toast::new(&self.app_id)
-            .title(title)
-            .text1(question)
-            .scenario(Scenario::Reminder);
-        for (i, option) in options.iter().enumerate() {
-            toast = toast.add_button(option, &format!("option{i}"));
-        }
-        toast
-            .on_activated(move |action| {
-                // A click on the body (no action) is not an answer.
-                if let Some(i) = action
-                    .and_then(|a| a.strip_prefix("option").map(str::to_owned))
-                    .and_then(|n| n.parse::<usize>().ok())
-                {
-                    let _ = tx.send(Some(i));
-                }
-                Ok(())
-            })
-            .on_dismissed(move |reason| {
-                if reason == Some(ToastDismissalReason::UserCanceled) {
-                    let _ = dismissed.send(None);
-                }
-                Ok(())
-            })
-            .show()
+        let (toast, rx) = QuestionToast::show(&self.app_id, title, question, options)
             .map_err(|e| e.to_string())?;
-        Ok(match rx.recv_timeout(timeout) {
+        let answer = match rx.recv_timeout(timeout) {
             Ok(Some(i)) => options.get(i).cloned(),
             _ => None,
-        })
+        };
+        // The question has ended either way: no button may stay up that
+        // answers nothing.
+        toast.remove();
+        Ok(answer)
     }
 
     fn open_default(&self, file: &Path) -> Result<(), String> {

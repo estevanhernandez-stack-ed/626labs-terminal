@@ -19,6 +19,8 @@ pub mod machine_call;
 pub mod paths;
 pub mod policy;
 pub mod question;
+#[cfg(windows)]
+pub mod question_toast;
 pub mod settings;
 pub mod startup;
 pub mod tray;
@@ -210,7 +212,11 @@ pub fn run() {
             // A failure is not fatal: the Agent still runs this session.
             let _ = startup::enable();
             #[cfg(windows)]
-            let _ = startup::register_toast_app_id();
+            {
+                let _ = startup::register_toast_app_id();
+                // A question toast from the last run has nobody to answer to.
+                question_toast::clear_questions(startup::TOAST_APP_ID);
+            }
             tray::build(app.handle())?;
             match connect_home {
                 Some(home) => connect(app.handle(), &home),
