@@ -24,6 +24,7 @@ pub mod question_toast;
 pub mod settings;
 pub mod startup;
 pub mod tray;
+pub mod updater;
 
 use activity_log::{ActivityLog, Event, DEFAULT_KEEP, DEFAULT_MAX_BYTES};
 use std::path::{Path, PathBuf};
@@ -217,7 +218,9 @@ pub fn run() {
                 // A question toast from the last run has nobody to answer to.
                 question_toast::clear_questions(startup::TOAST_APP_ID);
             }
+            app.manage(updater::Pending::default());
             tray::build(app.handle())?;
+            updater::spawn(app.handle());
             match connect_home {
                 Some(home) => connect(app.handle(), &home),
                 None => tray::set_status(app.handle(), "Not enrolled"),

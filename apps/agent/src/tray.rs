@@ -1,4 +1,4 @@
-//! The tray icon: Status, Settings and Quit.
+//! The tray icon: Status, Settings, the update item and Quit.
 //!
 //! Status and Settings open the one main window at that view. Closing the
 //! window hides it; the Agent keeps running in the tray until Quit.
@@ -6,6 +6,8 @@
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, Runtime};
+
+use crate::updater;
 
 use std::sync::Arc;
 
@@ -39,6 +41,8 @@ impl View {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
     Show(View),
+    /// Apply a downloaded update and restart.
+    Update,
     Quit,
     Ignore,
 }
@@ -47,6 +51,7 @@ pub fn action_for(menu_id: &str) -> TrayAction {
     match menu_id {
         STATUS_ID => TrayAction::Show(View::Status),
         SETTINGS_ID => TrayAction::Show(View::Settings),
+        updater::UPDATE_ID => TrayAction::Update,
         QUIT_ID => TrayAction::Quit,
         _ => TrayAction::Ignore,
     }
@@ -70,12 +75,21 @@ pub fn set_status<R: Runtime>(app: &AppHandle<R>, label: &str) {
     }
 }
 
-pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, STATUS_ID, "Status", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, SETTINGS_ID, "Settings", true, None::<&str>)?;
+    // Disabled until an update is downloaded (updater.rs).
+    let update = MenuItem::with_id(
+        app,
+        updater::UPDATE_ID,
+        updater::UP_TO_DATE,
+        false,
+        None::<&str>,
+    )?;
     let quit = MenuItem::with_id(app, QUIT_ID, "Quit", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&status, &settings, &separator, &quit])?;
+    let menu = Menu::with_items(app, &[&status, &settings, &update, &separator, &quit])?;
+    app.manage(updater::UpdateItem(update));
 
     let mut tray = TrayIconBuilder::with_id("main")
         .tooltip("626 Labs Agent")
@@ -83,6 +97,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| match action_for(event.id.as_ref()) {
             TrayAction::Show(view) => show_view(app, view),
+            TrayAction::Update => updater::restart_to_install(app),
             TrayAction::Quit => {
                 if let Some(log) = app.try_state::<Arc<ActivityLog>>() {
                     log.record(&Event::Stopped);
@@ -107,6 +122,7 @@ mod tests {
         assert_eq!(action_for("status"), TrayAction::Show(View::Status));
         assert_eq!(action_for("settings"), TrayAction::Show(View::Settings));
         assert_eq!(action_for("quit"), TrayAction::Quit);
+        assert_eq!(action_for("update"), TrayAction::Update);
         assert_eq!(action_for("anything else"), TrayAction::Ignore);
     }
 
