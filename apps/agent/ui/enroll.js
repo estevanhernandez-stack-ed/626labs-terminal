@@ -41,8 +41,28 @@
     }
   }
 
+  var CONNECTION = {
+    stopped: 'Not connected to the Lab.',
+    connecting: 'Connecting to the Lab.',
+    connected: 'Connected to the Lab.',
+    reconnecting: 'Reconnecting to the Lab.',
+    revoked: 'This machine was revoked in the dashboard. Reset enrollment to enroll it again.'
+  };
+
+  function renderConnection(enrolled) {
+    var line = el('conn-text');
+    if (!enrolled) { line.hidden = true; return; }
+    invoke('connection_status').then(function (c) {
+      line.textContent = CONNECTION[c.state] || '';
+      line.hidden = false;
+    }, function () {});
+  }
+
   function refresh() {
-    invoke('enrollment_status').then(render, function () {});
+    invoke('enrollment_status').then(function (v) {
+      render(v);
+      renderConnection(v.state === 'enrolled');
+    }, function () {});
   }
 
   el('enroll-start').addEventListener('click', function () {

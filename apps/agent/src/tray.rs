@@ -7,6 +7,8 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, Runtime};
 
+use std::sync::Arc;
+
 use crate::activity_log::{ActivityLog, Event};
 
 /// Menu item ids.
@@ -58,6 +60,13 @@ pub fn show_view<R: Runtime>(app: &AppHandle<R>, view: View) {
     }
 }
 
+/// Puts the connection state in the tray tooltip.
+pub fn set_status<R: Runtime>(app: &AppHandle<R>, label: &str) {
+    if let Some(tray) = app.tray_by_id("main") {
+        let _ = tray.set_tooltip(Some(format!("626 Labs Agent: {label}")));
+    }
+}
+
 pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, STATUS_ID, "Status", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, SETTINGS_ID, "Settings", true, None::<&str>)?;
@@ -72,7 +81,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         .on_menu_event(|app, event| match action_for(event.id.as_ref()) {
             TrayAction::Show(view) => show_view(app, view),
             TrayAction::Quit => {
-                if let Some(log) = app.try_state::<ActivityLog>() {
+                if let Some(log) = app.try_state::<Arc<ActivityLog>>() {
                     log.record(&Event::Stopped);
                 }
                 app.exit(0);

@@ -40,7 +40,11 @@ pub struct EnrollFlow {
     view: Mutex<EnrollView>,
     generation: AtomicU64,
     poll_every: Duration,
+    on_enrolled: Mutex<Option<OnEnrolled>>,
 }
+
+/// Called once a code is approved and the machine id is saved.
+pub type OnEnrolled = Box<dyn Fn() + Send + Sync>;
 
 impl EnrollFlow {
     pub fn new(home: PathBuf, store: Arc<dyn KeyStore>, lab: Arc<dyn LabTransport>) -> Arc<Self> {
@@ -58,6 +62,7 @@ impl EnrollFlow {
             view: Mutex::new(view),
             generation: AtomicU64::new(0),
             poll_every: Duration::from_secs(FINISH_POLL_SECONDS),
+            on_enrolled: Mutex::new(None),
         })
     }
 
@@ -65,6 +70,11 @@ impl EnrollFlow {
     fn with_poll(mut self: Arc<Self>, every: Duration) -> Arc<Self> {
         Arc::get_mut(&mut self).unwrap().poll_every = every;
         self
+    }
+
+    /// Sets what runs after an approval (the app starts the connection).
+    pub fn set_on_enrolled(&self, f: OnEnrolled) {
+        *self.on_enrolled.lock().unwrap() = Some(f);
     }
 
     pub fn view(&self) -> EnrollView {
@@ -145,13 +155,18 @@ impl EnrollFlow {
                     if let Err(e) = enrollment::save_machine(&self.home, &record) {
                         return fail(format!("the machine id could not be saved: {e}"));
                     }
-                    self.set(
+                    let shown = self.set(
                         generation,
                         EnrollView::Enrolled {
                             name: record.name,
                             machine_id: record.machine_id,
                         },
                     );
+                    if shown {
+                        if let Some(f) = self.on_enrolled.lock().unwrap().as_ref() {
+                            f();
+                        }
+                    }
                     return;
                 }
             }
@@ -236,8 +251,21 @@ mod tests {
             ],
         );
         assert_eq!(f.view(), EnrollView::NotEnrolled);
+        let hooked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let h = hooked.clone();
+        f.set_on_enrolled(Box::new(move || {
+            h.fetch_add(1, Ordering::SeqCst);
+        }));
         f.start();
         let v = wait_for(&f, |v| matches!(v, EnrollView::Enrolled { .. }));
+        // The app's hook (start the connection) runs once, right after.
+        for _ in 0..200 {
+            if hooked.load(Ordering::SeqCst) == 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(hooked.load(Ordering::SeqCst), 1);
         assert_eq!(
             v,
             EnrollView::Enrolled {

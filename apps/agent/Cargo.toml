@@ -23,6 +23,10 @@ getrandom = "0.2"
 base64 = "0.22"
 keyring = { version = "3", features = ["windows-native"] }
 ureq = { version = "2", features = ["json"] }
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"

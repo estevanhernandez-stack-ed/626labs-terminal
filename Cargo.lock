@@ -18,9 +18,11 @@ dependencies = [
  "keyring",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-single-instance",
+ "tempfile",
  "ureq",
  "winreg 0.55.0",
 ]
