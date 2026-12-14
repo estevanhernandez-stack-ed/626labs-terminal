@@ -18,8 +18,10 @@ These are not negotiable. Each exists because the repo is public and the Agent a
 ## Repo map
 
 - `apps/agent/`: the Tauri 2 app. `src/lib.rs` builds the app, `src/paths.rs` resolves the Agent home folder, `src/tray.rs` is the tray menu (Status, Settings, Quit), `src/startup.rs` writes the per-user Run key, `src/policy.rs` is policy.json (senders by Lab stamp `oauth` and `agent`, allowed folders; path text is checked before any disk access, then links are resolved), `src/identity.rs` is the Ed25519 key (seed in Credential Manager via keyring, never on disk; signatures pinned to a Node vector), `src/enrollment.rs` is the start/finish calls and machine.json, `src/enroll_flow.rs` runs it for the Status view, `src/machine_call.rs` signs each call to `/machines/call/{tool}` (signature pinned to a Node vector), `src/connection.rs` is the loop (poll 3 s, heartbeat 30 s, backoff with jitter, 403 means revoked, the last 500 finished ids in finished.json), `src/actions.rs` checks every command (stamped sender against policy, then args: plain text, paths through policy.rs) before `src/desktop.rs` acts (toasts, ShellExecute only for document and image types, VS Code's own Code.exe, `wt.exe -d .` with the folder as working directory), `src/question.rs` holds a free-text question for the window, `src/settings.rs` checks and saves policy.json from the Settings window (the only writer; folders must exist, not be a drive root and not be a link), `src/activity_log.rs` is the rotating log (kind and id only, by type, so a payload cannot reach it), `ui/` is the static window (views by URL hash; no inline script, the CSP blocks it; 626 Labs colour tokens in style.css, brand fonts not bundled), `tauri.conf.json` and `capabilities/` hold the Tauri config.
+- `apps/agent/src/main.rs` runs Velopack's install, update and uninstall hooks before anything else; the uninstall hook removes the Run key value and the toast sender, and keeps the Agent home and the machine key.
+- `scripts/build-release.ps1`: builds into `target/package/` and packs with vpk. The packId `626Labs.Agent` is frozen: Velopack installs to `%LOCALAPPDATA%\626Labs.Agent\`, and a new id is a different app.
 - `.claude/hooks/`: pre-commit secret scan and its installer.
-- `.github/workflows/ci.yml`: CI.
+- `.github/workflows/ci.yml`: CI. `.github/workflows/release.yml`: the signed release on a `v*.*.*` tag.
 
 ## Commands
 
@@ -30,6 +32,7 @@ Run from the repo root. In Git Bash, `cargo` may fail with "Permission denied": 
 - Format check: `cargo fmt --all --check`
 - Lint: `cargo clippy --all-targets -- -D warnings`
 - Run: `cargo run -p agent`
+- Pack (unsigned, local test only): `pwsh scripts/build-release.ps1 -Version <Cargo version>`. Needs vpk at the version pinned in release.yml.
 - Install the secret-scan hook (once per clone): `powershell -ExecutionPolicy Bypass -File .claude/hooks/install.ps1`
 
 The frontend is static files in `apps/agent/ui/`. It has no build step, so no Tauri CLI or Node is needed for dev builds.
@@ -37,3 +40,10 @@ The frontend is static files in `apps/agent/ui/`. It has no build step, so no Ta
 ## CI
 
 CI runs on GitHub-hosted `windows-latest`. Never point this public repo at the Dunder self-hosted runners.
+
+## Releases
+
+- Push a tag `vX.Y.Z` that equals the version in `apps/agent/Cargo.toml`. The release job makes a draft GitHub Release; publish it by hand.
+- Signing is Azure Artifact Signing for 626Labs LLC. The job logs in to Azure with OIDC from the `release` environment (only main and `v*` tags may use it). No secret is stored; the IDs are environment variables.
+- The job fails if agent.exe, Update.exe or Setup.exe is unsigned or signed by anyone else.
+- The velopack crate and the vpk CLI stay on the same version (1.2.161).

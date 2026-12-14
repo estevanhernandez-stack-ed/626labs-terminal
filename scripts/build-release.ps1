@@ -1,0 +1,53 @@
+# Builds the 626 Labs Agent and packs it as a Velopack release.
+#
+#   pwsh scripts/build-release.ps1 -Version 0.1.0
+#   pwsh scripts/build-release.ps1 -Version 0.1.0 -SignFile $env:RUNNER_TEMP\signing.json
+#
+# Without -SignFile the output is unsigned: fine on Neb for a test, never
+# for a release. With it, vpk signs every binary (agent.exe, Update.exe,
+# Setup.exe) through Azure Artifact Signing; the signer authenticates with
+# the Azure CLI login of the calling shell. The file holds only the
+# endpoint, account and profile names: no key or token.
+#
+# The packId is frozen once a release ships: Velopack installs to
+# %LOCALAPPDATA%\<packId>\, and a new id is a different app.
+
+param(
+    [Parameter(Mandatory)] [string] $Version,
+    [string] $SignFile,
+    [string] $OutDir = 'dist/release'
+)
+
+$ErrorActionPreference = 'Stop'
+Set-Location (Split-Path $PSScriptRoot -Parent)
+
+if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "Version must be X.Y.Z, got '$Version'." }
+$cargoVersion = (Select-String -Path apps/agent/Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+if ($cargoVersion -ne $Version) { throw "Version $Version does not match apps/agent/Cargo.toml ($cargoVersion)." }
+
+# custom-protocol makes Tauri serve the embedded ui/ files (what the Tauri
+# CLI turns on for a production build).
+# Its own target folder, so a running dev copy never locks the output.
+cargo build --release --locked -p agent --features tauri/custom-protocol --target-dir target/package
+if ($LASTEXITCODE -ne 0) { throw "cargo build failed (exit $LASTEXITCODE)" }
+
+$stage = 'dist/stage'
+if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+New-Item -ItemType Directory -Force $stage, $OutDir | Out-Null
+Copy-Item target/package/release/agent.exe $stage/
+
+$pack = @(
+    'pack'
+    '--packId',      '626Labs.Agent'
+    '--packVersion', $Version
+    '--packDir',     $stage
+    '--mainExe',     'agent.exe'
+    '--packTitle',   '626 Labs Agent'
+    '--packAuthors', '626Labs LLC'
+    '--icon',        'apps/agent/icons/icon.ico'
+    '--outputDir',   $OutDir
+)
+if ($SignFile) { $pack += @('--azureTrustedSignFile', $SignFile) }
+Write-Host "vpk $($pack -join ' ')"
+vpk @pack
+if ($LASTEXITCODE -ne 0) { throw "vpk pack failed (exit $LASTEXITCODE)" }

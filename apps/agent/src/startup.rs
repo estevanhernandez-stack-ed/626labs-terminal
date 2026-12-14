@@ -61,6 +61,31 @@ pub fn disable() -> std::io::Result<()> {
     }
 }
 
+/// Removes the toast sender's registration. Missing is fine.
+#[cfg(windows)]
+pub fn unregister_toast_app_id() -> std::io::Result<()> {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+    let path = format!("{APP_ID_KEY}\\{TOAST_APP_ID}");
+    match RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+/// The uninstall hook: removes what the Agent wrote to the registry (the Run
+/// key value and the toast sender). It keeps `%USERPROFILE%\.626labs\agent\`
+/// and the machine key, so a reinstall resumes; Reset enrollment wipes them.
+/// Errors are ignored: an uninstall must not fail on a missing value.
+#[cfg(windows)]
+pub fn remove_all() {
+    let _ = disable();
+    let _ = unregister_toast_app_id();
+}
+
+#[cfg(not(windows))]
+pub fn remove_all() {}
+
 #[cfg(not(windows))]
 pub fn enable() -> std::io::Result<()> {
     Ok(())

@@ -1,0 +1,110 @@
+# Signed Velopack release, on a version tag (v0.1.0).
+#
+# The job runs in the "release" environment: only main and v* tags may use
+# it, and Azure trusts only that environment's OIDC token (the federated
+# credential's subject). No secret is stored: the IDs below are environment
+# variables, and the signing call authenticates with the OIDC login.
+#
+# Output: a DRAFT GitHub Release. Review the assets, then publish by hand.
+# GitHub-hosted runners only. This repo is public: never use self-hosted runners.
+
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: windows-latest
+    environment: release
+    timeout-minutes: 40
+    permissions:
+      contents: write   # create the draft release
+      id-token: write   # OIDC token for the Azure login
+    env:
+      VPK_VERSION: 1.2.161   # same as the velopack crate in apps/agent/Cargo.toml
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = $env:GITHUB_REF_NAME -replace '^v', ''
+          "version=$v" | Out-File $env:GITHUB_OUTPUT -Append
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Install vpk
+        run: dotnet tool install -g vpk --version ${{ env.VPK_VERSION }}
+
+      # Third-party action with OIDC access: pinned to a full commit SHA (v3.1.0).
+      - name: Azure login (OIDC)
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Write signing metadata
+        shell: pwsh
+        run: |
+          @{
+            Endpoint               = '${{ vars.SIGNING_ENDPOINT }}'
+            CodeSigningAccountName = '${{ vars.SIGNING_ACCOUNT }}'
+            CertificateProfileName = '${{ vars.SIGNING_PROFILE }}'
+          } | ConvertTo-Json | Set-Content "$env:RUNNER_TEMP\signing.json"
+
+      - name: Fetch prior release (for deltas)
+        # The first release has none: tolerated.
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/release | Out-Null
+          vpk download github --repoUrl "https://github.com/${{ github.repository }}" --token "$env:GITHUB_TOKEN" --outputDir dist/release
+
+      - name: Build, sign and pack
+        shell: pwsh
+        run: pwsh scripts/build-release.ps1 -Version '${{ steps.ver.outputs.version }}' -SignFile "$env:RUNNER_TEMP\signing.json"
+
+      - name: Check the signatures
+        # Stops the release if a shipped binary is unsigned or signed by
+        # anyone but 626Labs LLC. agent.exe is checked inside the package.
+        shell: pwsh
+        env:
+          CERT_SUBJECT: ${{ vars.CERT_SUBJECT }}
+        run: |
+          $cn = ($env:CERT_SUBJECT -split ',\s*' | Where-Object { $_ -like 'CN=*' }) -replace '^CN=', ''
+          if (-not $cn) { throw 'CERT_SUBJECT has no CN.' }
+          $full = Get-ChildItem dist/release -Filter "*-$('${{ steps.ver.outputs.version }}')-full.nupkg" | Select-Object -First 1
+          if (-not $full) { throw 'The full package is missing.' }
+          $x = Join-Path $env:RUNNER_TEMP 'pkg'
+          Expand-Archive $full.FullName $x -Force
+          $files = @(Get-ChildItem $x -Recurse -Include agent.exe, Squirrel.exe, Update.exe) + @(Get-ChildItem dist/release -Filter *Setup.exe)
+          if (-not ($files | Where-Object Name -eq 'agent.exe')) { throw 'agent.exe is not in the package.' }
+          foreach ($f in $files) {
+            $s = Get-AuthenticodeSignature $f.FullName
+            $who = if ($s.SignerCertificate) { $s.SignerCertificate.GetNameInfo('SimpleName', $false) } else { '' }
+            Write-Host "$($f.Name): $($s.Status), $who"
+            if ($s.Status -ne 'Valid') { throw "$($f.Name) is not validly signed ($($s.Status))." }
+            if ($who -ne $cn) { throw "$($f.Name) is signed by '$who', expected '$cn'." }
+          }
+
+      - name: Upload to a draft GitHub Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          vpk upload github --repoUrl "https://github.com/${{ github.repository }}" --token "$env:GITHUB_TOKEN" --tag "$env:GITHUB_REF_NAME" --releaseName "626 Labs Agent $env:GITHUB_REF_NAME" --outputDir dist/release --merge
+          if ($LASTEXITCODE -ne 0) { throw "vpk upload failed (exit $LASTEXITCODE)" }
