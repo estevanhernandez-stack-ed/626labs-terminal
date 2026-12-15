@@ -78,6 +78,11 @@ fn open_report_window(app: &AppHandle, id: &str) {
             .inner_size(900.0, 700.0)
             .resizable(true)
             .build()
+            .map_err(|_| {
+                if let Some(log) = handle.try_state::<Arc<ActivityLog>>() {
+                    log.record(&Event::ReportWindowFailed);
+                }
+            })
             .ok(),
         };
         if let Some(w) = window {

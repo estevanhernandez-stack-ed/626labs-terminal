@@ -46,7 +46,9 @@ pub enum ToastEvent {
 
 /// The toast XML: title and question as text nodes (so markup stays plain
 /// text), the Reminder scenario, and one button per option whose argument
-/// is its index, never its text.
+/// is its index, never its text. With no options (a free-text question)
+/// it has no buttons and the default scenario: it only points at the
+/// window, where the text box is.
 pub fn template(
     title: &str,
     question: &str,
@@ -54,7 +56,9 @@ pub fn template(
 ) -> windows::core::Result<XmlDocument> {
     let doc = XmlDocument::new()?;
     let toast = doc.CreateElement(h!("toast"))?;
-    toast.SetAttribute(h!("scenario"), h!("reminder"))?;
+    if !options.is_empty() {
+        toast.SetAttribute(h!("scenario"), h!("reminder"))?;
+    }
     toast.SetAttribute(h!("launch"), &HSTRING::from(BODY_ARGUMENT))?;
     let visual = doc.CreateElement(h!("visual"))?;
     let binding = doc.CreateElement(h!("binding"))?;
@@ -69,14 +73,16 @@ pub fn template(
     let audio = doc.CreateElement(h!("audio"))?;
     audio.SetAttribute(h!("silent"), h!("true"))?;
     toast.AppendChild(&audio)?;
-    let actions = doc.CreateElement(h!("actions"))?;
-    for (i, option) in options.iter().enumerate() {
-        let action = doc.CreateElement(h!("action"))?;
-        action.SetAttribute(h!("content"), &HSTRING::from(option.as_str()))?;
-        action.SetAttribute(h!("arguments"), &HSTRING::from(format!("option{i}")))?;
-        actions.AppendChild(&action)?;
+    if !options.is_empty() {
+        let actions = doc.CreateElement(h!("actions"))?;
+        for (i, option) in options.iter().enumerate() {
+            let action = doc.CreateElement(h!("action"))?;
+            action.SetAttribute(h!("content"), &HSTRING::from(option.as_str()))?;
+            action.SetAttribute(h!("arguments"), &HSTRING::from(format!("option{i}")))?;
+            actions.AppendChild(&action)?;
+        }
+        toast.AppendChild(&actions)?;
     }
-    toast.AppendChild(&actions)?;
     doc.AppendChild(&toast)?;
     Ok(doc)
 }
@@ -199,6 +205,17 @@ mod tests {
         assert!(xml.contains("arguments=\"option1\""), "{xml}");
         assert!(xml.contains("scenario=\"reminder\""), "{xml}");
         assert!(xml.contains("launch=\"body\""), "{xml}");
+    }
+
+    #[test]
+    fn a_free_text_question_toast_has_no_buttons_and_plain_text() {
+        let doc = template("Question from X (agent key)", "<i>Why?</i> & how", &[]).unwrap();
+        let xml = doc.GetXml().unwrap().to_string();
+        assert!(xml.contains("&lt;i&gt;Why?&lt;/i&gt; &amp; how"), "{xml}");
+        assert!(!xml.contains("<action"), "{xml}");
+        assert!(!xml.contains("scenario"), "{xml}");
+        assert!(xml.contains("launch=\"body\""), "{xml}");
+        assert!(xml.contains("silent=\"true\""), "{xml}");
     }
 
     #[test]

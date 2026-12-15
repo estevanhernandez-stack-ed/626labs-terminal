@@ -115,6 +115,8 @@ pub enum Event {
     SessionReport(String),
     /// An inbox file was refused, with a fixed reason word.
     SessionReportRefused(&'static str),
+    /// The report window could not be built. No error text is logged.
+    ReportWindowFailed,
 }
 
 impl Event {
@@ -129,6 +131,7 @@ impl Event {
                 format!("approval {} {} {choice}", k.as_str(), id.0)
             }
             Self::SessionStarted(name) => format!("session started {}", log_name(name)),
+            Self::ReportWindowFailed => "report window failed".to_owned(),
             Self::SessionReport(name) => format!("session report {}", log_name(name)),
             Self::SessionReportRefused(why) => format!("session report refused {why}"),
             Self::SessionEnded(name, code) => match code {
