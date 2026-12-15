@@ -9,6 +9,7 @@
   <body>
     <nav>
       <a href="#status">Status</a>
+      <a href="#sessions">Sessions</a>
       <a href="#reports">Reports</a>
       <a href="#settings">Settings</a>
     </nav>
@@ -44,6 +45,32 @@
         <p id="question-sent" role="status" hidden></p>
         <p id="question-none" hidden>No question is waiting.</p>
       </section>
+      <section id="sessions" data-view hidden>
+        <h1>Sessions</h1>
+        <p class="help">Start a Claude Code Remote Control session in a repo, then follow it in the Claude app. Only this window can start one. A console opens for it; answer any trust prompt there.</p>
+        <div class="ses-form">
+          <label for="ses-repo">Repo</label>
+          <select id="ses-repo"></select>
+          <label for="ses-mode">Permission mode</label>
+          <select id="ses-mode">
+            <option value="default" selected>Ask for each action (default)</option>
+            <option value="acceptEdits">Accept file edits</option>
+            <option value="plan">Plan only</option>
+            <option value="auto">Auto</option>
+          </select>
+        </div>
+        <div class="actions">
+          <button id="ses-start" type="button">Start</button>
+        </div>
+        <p id="ses-msg" class="help" hidden></p>
+        <p id="ses-none" class="help">No sessions yet.</p>
+        <p id="ses-norepo" class="help" hidden>No git repos in the allowed folders. Add a folder in Settings.</p>
+        <ul id="ses-list" class="reports"></ul>
+        <div class="actions">
+          <button id="ses-stop-all" type="button" class="quiet" hidden>Stop all</button>
+        </div>
+      </section>
+
       <section id="reports" data-view hidden>
         <h1>Reports</h1>
         <p id="rep-none" class="help">No reports yet. When an agent sends one, it shows here and opens in its own window.</p>
@@ -97,6 +124,7 @@
     <script src="question.js"></script>
     <script src="approvals.js"></script>
     <script src="reports.js"></script>
+    <script src="sessions.js"></script>
     <script src="settings.js"></script>
   </body>
 </html>

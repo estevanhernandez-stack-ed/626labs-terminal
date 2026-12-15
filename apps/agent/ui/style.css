@@ -57,6 +57,11 @@ ul.appr li { display: flex; justify-content: space-between; gap: 0.5rem; padding
 ul.appr li .when { color: var(--fg-3); font-family: var(--font-mono); font-size: 0.75rem; }
 ul.appr li .deny { color: var(--danger); }
 ul.appr li .always { color: var(--teal); }
+.ses-form { display: grid; grid-template-columns: max-content 1fr; gap: 0.5rem 0.75rem; align-items: center; margin: 0.75rem 0; }
+.ses-form label { color: var(--fg-2); }
+.ses-form select { background: var(--bg-1); color: var(--fg-1); border: 1px solid var(--border-2); border-radius: 6px; padding: 0.35rem 0.5rem; font: inherit; }
+.ses-form select:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+.state-running { color: var(--teal); }
 ul.reports { list-style: none; margin: 0; padding: 0; }
 ul.reports li { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; padding: 0.4rem 0; border-bottom: 1px solid var(--border-1); }
 button.link { background: transparent; color: var(--fg-1); border: 0; padding: 0; text-align: left; font-weight: 400; display: flex; flex-direction: column; gap: 0.1rem; flex: 1; }
