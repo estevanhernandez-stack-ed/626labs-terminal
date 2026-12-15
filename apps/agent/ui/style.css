@@ -82,3 +82,5 @@ button.link:hover .rep-title { color: var(--cyan); }
 .report blockquote { margin: 0.75rem 0; padding: 0.25rem 1rem; border-left: 3px solid var(--cyan); color: var(--fg-3); }
 .report .address { color: var(--fg-3); font-family: var(--font-mono); font-size: 0.8em; word-break: break-all; user-select: all; }
 .report hr { border: 0; border-top: 1px solid var(--border-2); }
+.report .diagram { margin: 0.75rem 0; padding: 0.75rem; background: var(--bg-1); border: 1px solid var(--border-1); border-radius: 8px; overflow-x: auto; }
+.report .diagram svg { max-width: 100%; height: auto; }
