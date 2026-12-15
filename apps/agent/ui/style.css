@@ -90,3 +90,5 @@ button.link:hover .rep-title { color: var(--cyan); }
 .report .diagram { margin: 0.75rem 0; padding: 0.75rem; background: var(--bg-1); border: 1px solid var(--border-1); border-radius: 8px; overflow-x: auto; }
 .report .diagram svg { max-width: 100%; height: auto; }
 .ses-form input[type="checkbox"] { justify-self: start; }
+.late { margin-top: 0.4rem; display: flex; flex-direction: column; gap: 0.35rem; }
+#missed-list li > div:first-child { flex: 1; }

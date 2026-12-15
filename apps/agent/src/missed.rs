@@ -14,11 +14,21 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::machine_call::MachineTransport;
 
 pub const FILE: &str = "missed.json";
 pub const KEEP: usize = 20;
 /// The most draft text kept, in characters.
 pub const DRAFT_MAX: usize = 1000;
+/// How long after a miss its answer can still be sent. The Lab takes one
+/// for 24 h after the question was sent; this stops 5 min short of that.
+pub const LATE_WINDOW_MS: u64 = 24 * 60 * 60_000 - 5 * 60_000;
+/// The longest late answer, in characters (the Lab's limit too).
+pub const LATE_MAX: usize = 1000;
+// The window ends before the Lab's 24 h, so a send near the end still lands.
+const _: () = assert!(LATE_WINDOW_MS < 24 * 60 * 60_000);
 
 pub const QUESTION: &str = "question";
 pub const APPROVAL: &str = "approval";
@@ -58,6 +68,58 @@ pub struct View {
     #[serde(flatten)]
     pub entry: Entry,
     pub draft: Option<String>,
+    /// Until when an answer can still be sent; none when it cannot.
+    pub late_until_ms: Option<u64>,
+}
+
+/// Why a late answer was not sent. Each one has fixed words for the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LateRefusal {
+    NotFound,
+    NotAQuestion,
+    NotOpen,
+    TooOld,
+    BadText,
+    NotAChoice,
+}
+
+impl LateRefusal {
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::NotFound => "That entry is gone.",
+            Self::NotAQuestion => "Only a question can be answered late.",
+            Self::NotOpen => "That entry was already answered or dismissed.",
+            Self::TooOld => "It is too late to answer that one (24 h).",
+            Self::BadText => "Type an answer of 1 to 1000 characters.",
+            Self::NotAChoice => "Pick one of the question's choices.",
+        }
+    }
+}
+
+/// Until when an entry can still be answered, if it can.
+fn late_until(e: &Entry, now_ms: u64) -> Option<u64> {
+    let until = e.at_ms.saturating_add(LATE_WINDOW_MS);
+    (e.kind == QUESTION && e.state == MISSED && now_ms < until).then_some(until)
+}
+
+/// Sends a checked late answer to the Lab. Fixed words on failure: the
+/// Lab's own error text never reaches the window.
+pub fn send_late(
+    t: &dyn MachineTransport,
+    command_id: &str,
+    text: &str,
+) -> Result<(), &'static str> {
+    match t.call(
+        "late_answer",
+        &json!({ "commandId": command_id, "response": text }),
+    ) {
+        Ok((200, _)) => Ok(()),
+        Ok((404, _)) => Err("The Lab does not take late answers yet."),
+        Ok((403, _)) => Err("This machine is no longer enrolled."),
+        Ok((400, _)) => Err("The Lab refused it. It may be over 24 h old, or already answered."),
+        Ok(_) => Err("The Lab could not take it. Try again."),
+        Err(_) => Err("Could not reach the Lab. Try again."),
+    }
 }
 
 /// A command id from the Lab: 1 to 64 of A-Z, a-z, 0-9, `_` and `-`.
@@ -122,15 +184,53 @@ impl Missed {
 
     /// Newest first.
     pub fn list(&self) -> Vec<View> {
+        self.list_at(now_ms())
+    }
+
+    fn list_at(&self, now_ms: u64) -> Vec<View> {
         let drafts = self.drafts.lock().unwrap();
         load(&self.home)
             .into_iter()
             .rev()
             .map(|e| View {
                 draft: drafts.get(&e.command_id).cloned(),
+                late_until_ms: late_until(&e, now_ms),
                 entry: e,
             })
             .collect()
+    }
+
+    /// Checks a late answer against its entry and returns the text to send:
+    /// plain, trimmed, and one of the choices when the question had some.
+    pub fn check_late(
+        &self,
+        command_id: &str,
+        text: &str,
+        now_ms: u64,
+    ) -> Result<String, LateRefusal> {
+        let all = load(&self.home);
+        let e = all
+            .iter()
+            .find(|e| e.command_id == command_id)
+            .ok_or(LateRefusal::NotFound)?;
+        if e.kind != QUESTION {
+            return Err(LateRefusal::NotAQuestion);
+        }
+        if e.state != MISSED {
+            return Err(LateRefusal::NotOpen);
+        }
+        if late_until(e, now_ms).is_none() {
+            return Err(LateRefusal::TooOld);
+        }
+        let clean = crate::actions::display_text(text, LATE_MAX);
+        let clean = clean.trim();
+        if clean.is_empty() || clean == "[no response]" || text.chars().count() > LATE_MAX {
+            return Err(LateRefusal::BadText);
+        }
+        if !e.options.is_empty() && !e.options.iter().any(|o| o == clean) {
+            return Err(LateRefusal::NotAChoice);
+        }
+        Ok(clean.to_owned())
     }
 
     /// Entries still waiting: not dismissed and not answered.
@@ -236,6 +336,128 @@ mod tests {
             assert!(m.add(question(bad), None).is_err(), "{bad}");
         }
         assert!(m.list().is_empty());
+    }
+
+    struct Lab(
+        Result<(u16, serde_json::Value), String>,
+        std::sync::Mutex<Vec<serde_json::Value>>,
+    );
+    impl MachineTransport for Lab {
+        fn call(
+            &self,
+            tool: &str,
+            body: &serde_json::Value,
+        ) -> Result<(u16, serde_json::Value), String> {
+            assert_eq!(tool, "late_answer");
+            self.1.lock().unwrap().push(body.clone());
+            self.0.clone()
+        }
+    }
+
+    #[test]
+    fn a_late_answer_is_checked_before_it_is_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = Missed::new(dir.path().to_path_buf());
+        let now = 1_000_000_000;
+        m.add(
+            Entry {
+                at_ms: now,
+                ..question("q1")
+            },
+            None,
+        )
+        .unwrap();
+        m.add(
+            Entry {
+                at_ms: now,
+                options: vec!["Yes".into(), "No".into()],
+                ..question("q2")
+            },
+            None,
+        )
+        .unwrap();
+        m.add(
+            Entry {
+                at_ms: now,
+                kind: APPROVAL.into(),
+                ..question("a1")
+            },
+            None,
+        )
+        .unwrap();
+        m.add(
+            Entry {
+                at_ms: now - LATE_WINDOW_MS,
+                ..question("old")
+            },
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(
+            m.check_late("q1", "  ship it ", now),
+            Ok("ship it".to_owned())
+        );
+        assert_eq!(m.check_late("q2", "Yes", now), Ok("Yes".to_owned()));
+        assert_eq!(
+            m.check_late("q2", "Maybe", now),
+            Err(LateRefusal::NotAChoice)
+        );
+        assert_eq!(m.check_late("a1", "x", now), Err(LateRefusal::NotAQuestion));
+        assert_eq!(m.check_late("old", "x", now), Err(LateRefusal::TooOld));
+        assert_eq!(m.check_late("nope", "x", now), Err(LateRefusal::NotFound));
+        for bad in ["   ", "[no response]", &"x".repeat(1001)] {
+            assert_eq!(
+                m.check_late("q1", bad, now),
+                Err(LateRefusal::BadText),
+                "{bad}"
+            );
+        }
+        m.set_state("q1", DISMISSED);
+        assert_eq!(m.check_late("q1", "x", now), Err(LateRefusal::NotOpen));
+
+        let views = m.list_at(now);
+        let until = |id: &str| {
+            views
+                .iter()
+                .find(|v| v.entry.command_id == id)
+                .unwrap()
+                .late_until_ms
+        };
+        assert_eq!(until("q2"), Some(now + LATE_WINDOW_MS));
+        assert_eq!(until("q1"), None, "dismissed");
+        assert_eq!(until("a1"), None, "approval");
+        assert_eq!(until("old"), None, "too old");
+    }
+
+    #[test]
+    fn sending_maps_every_lab_answer_to_fixed_words() {
+        let ok = Lab(Ok((200, json!({}))), Default::default());
+        assert_eq!(send_late(&ok, "q1", "Yes"), Ok(()));
+        assert_eq!(
+            ok.1.lock().unwrap()[0],
+            json!({ "commandId": "q1", "response": "Yes" })
+        );
+        for (code, words) in [
+            (404, "The Lab does not take late answers yet."),
+            (403, "This machine is no longer enrolled."),
+            (
+                400,
+                "The Lab refused it. It may be over 24 h old, or already answered.",
+            ),
+            (500, "The Lab could not take it. Try again."),
+        ] {
+            let lab = Lab(
+                Ok((code, json!({ "error": "<b>raw</b>" }))),
+                Default::default(),
+            );
+            assert_eq!(send_late(&lab, "q1", "Yes"), Err(words));
+        }
+        let down = Lab(Err("dns".into()), Default::default());
+        assert_eq!(
+            send_late(&down, "q1", "Yes"),
+            Err("Could not reach the Lab. Try again.")
+        );
     }
 
     #[test]
