@@ -442,6 +442,13 @@ impl Connection {
     }
 
     fn dispatch(self: &Arc<Self>, command: Command) {
+        // Checked first: a command still running here is ignored, also once
+        // it is recorded as finished and its report is still on the way.
+        // A redelivery in that gap must not send a second report, or the
+        // placeholder below could replace the real answer at the Lab.
+        if self.in_flight.lock().unwrap().contains(&command.id) {
+            return;
+        }
         let previous = self
             .finished
             .lock()
@@ -697,6 +704,23 @@ mod tests {
         assert_eq!(exec.0.load(Ordering::SeqCst), 0);
         assert_eq!(lab.completions()[0]["status"], "answered");
         assert_eq!(lab.completions()[0]["response"], ALREADY_FINISHED);
+        c.stop();
+    }
+
+    #[test]
+    fn a_redelivery_while_the_report_is_on_the_way_sends_nothing() {
+        let lab = Arc::new(FakeLab::default());
+        let exec = Arc::new(Counting(AtomicUsize::new(0)));
+        let mut finished = Finished::in_memory();
+        finished.record("c1", "answered");
+        let c = Connection::new(lab.clone(), exec.clone(), None, finished, fast(), None);
+        // The state between recording a finish and the report landing.
+        c.in_flight.lock().unwrap().insert("c1".to_owned());
+        c.start();
+        lab.queue_commands(json!([command("c1")]));
+        assert!(wait_for(|| lab.count("poll_ide_commands") >= 3));
+        assert!(lab.completions().is_empty(), "no second report");
+        assert_eq!(exec.0.load(Ordering::SeqCst), 0);
         c.stop();
     }
 
