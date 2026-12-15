@@ -212,6 +212,11 @@ impl Policy {
     /// first with no disk access, a path inside an allowed folder that leads
     /// out through a link is refused, and the path must exist and be the
     /// right kind.
+    ///
+    /// A path whose text is outside but whose resolved form is inside an
+    /// allowed folder (an 8.3 short name such as `C:\Users\RUNNER~1`, or a
+    /// link from outside into an allowed folder) is [`Placed::Inside`]: what
+    /// gets opened is the resolved path, and it is inside.
     pub fn place_path(&self, raw: &str, kind: PathKind) -> Result<Placed, Refusal> {
         match self.check_path(raw, kind) {
             Ok(p) => Ok(Placed::Inside(p)),
@@ -223,11 +228,19 @@ impl Policy {
                     PathKind::File => meta.is_file(),
                     PathKind::Folder => meta.is_dir(),
                 };
-                if ok {
-                    Ok(Placed::Outside(resolved))
-                } else {
-                    Err(Refusal::WrongKind)
+                if !ok {
+                    return Err(Refusal::WrongKind);
                 }
+                let inside = self.allowed_folders.iter().any(|root| {
+                    fs::canonicalize(root)
+                        .map(|r| lexically_within(&resolved, &r))
+                        .unwrap_or(false)
+                });
+                Ok(if inside {
+                    Placed::Inside(resolved)
+                } else {
+                    Placed::Outside(resolved)
+                })
             }
             Err(r) => Err(r),
         }
@@ -484,6 +497,30 @@ mod tests {
             "x.md",
         ] {
             assert!(p.place_path(bad, PathKind::File).is_err(), "{bad}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_link_from_outside_into_an_allowed_folder_is_inside() {
+        let dir = temp("into");
+        let inside = dir.join("Projects");
+        fs::create_dir_all(&inside).unwrap();
+        fs::write(inside.join("a.md"), "x").unwrap();
+        let link = dir.join("Shortcut");
+        let ok = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&inside)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if ok {
+            let p = policy_with(&inside);
+            match p.place_path(&link.join("a.md").display().to_string(), PathKind::File) {
+                Ok(Placed::Inside(r)) => assert!(r.ends_with("a.md")),
+                other => panic!("{other:?}"),
+            }
         }
         let _ = fs::remove_dir_all(&dir);
     }
