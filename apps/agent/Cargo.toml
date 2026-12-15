@@ -1,6 +1,6 @@
 [package]
 name = "agent"
-version = "0.3.0"
+version = "0.3.1"
 description = "626 Labs Agent: a small always-on tray app that runs a few safe actions for the Lab."
 edition.workspace = true
 license.workspace = true
