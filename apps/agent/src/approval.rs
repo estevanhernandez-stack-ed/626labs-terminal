@@ -1,12 +1,11 @@
-//! The approval bar (Phase 2). When this machine's policy refuses an
-//! openFile or openTerminal command for one of two reasons, the Agent asks
-//! the person at the machine first: Allow once, Always allow or Deny.
+//! The approval bar (Phase 2). When an openFile or openTerminal path is a
+//! real local path outside every allowed folder, the Agent asks the person
+//! at the machine first: Allow once, Always allow (adds the folder) or Deny.
 //!
-//! The two reasons: the action is turned off for the sender kind, or the
-//! path is a real local path outside every allowed folder. Every other
-//! refusal (unknown sender, bad path text, a link out of an allowed folder,
-//! a missing file) stays a hard refusal with no prompt; `actions.rs` decides
-//! that before it gets here.
+//! That is the only refusal that can prompt. An action turned off in
+//! Settings stays off, and every other refusal (unknown sender, bad path
+//! text, a link out of an allowed folder, a missing file) stays a hard
+//! refusal with no prompt; `actions.rs` decides that before it gets here.
 //!
 //! This module holds the parts with no desktop: the prompt text (plain text
 //! only), the wait, the reading of the answer and the cap on prompts.
@@ -73,15 +72,6 @@ pub fn choice_from(answer: Option<&str>) -> Choice {
     }
 }
 
-/// The sender kind in words, as the policy and Settings name it.
-pub fn kind_words(lab_sender_kind: &str) -> &'static str {
-    match lab_sender_kind {
-        "oauth" => "connected apps",
-        "agent" => "agent keys",
-        _ => "this sender",
-    }
-}
-
 /// What the prompt shows. Every string is plain text; the toast and the
 /// window set it as text, never markup.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,15 +81,13 @@ pub struct Prompt {
     pub options: Vec<String>,
 }
 
-/// Why the command needs approval, and what Always allow would do.
+/// The command that needs approval, and what Always allow would do.
 pub struct Ask<'a> {
     pub sender: &'a str,
-    pub lab_sender_kind: &'a str,
     pub action: CommandKind,
+    /// The resolved path, outside every allowed folder.
     pub path: &'a Path,
-    pub action_off: bool,
-    pub outside: bool,
-    /// The folder Always allow would add (for a path outside), if allowed.
+    /// The folder Always allow would add, when it may be added.
     pub folder: Option<&'a Path>,
     /// Why Always allow is off, when it is.
     pub no_always: Option<&'a str>,
@@ -110,39 +98,19 @@ pub fn prompt(ask: &Ask) -> Prompt {
         CommandKind::OpenTerminal => format!("Open a terminal in {}.", ask.path.display()),
         _ => format!("Open {}.", ask.path.display()),
     };
-    let action_name = match ask.action {
-        CommandKind::OpenTerminal => "openTerminal",
-        _ => "openFile",
-    };
-    let kinds = kind_words(ask.lab_sender_kind);
-    let mut why = Vec::new();
-    if ask.action_off {
-        why.push(format!("{action_name} is off for {kinds}."));
-    }
-    if ask.outside {
-        why.push("It is outside the allowed folders.".to_owned());
-    }
-    let always = match ask.no_always {
-        Some(reason) => format!("Always allow is off: {reason}."),
-        None => {
-            let mut parts = Vec::new();
-            if ask.action_off {
-                parts.push(format!("turns {action_name} on for {kinds}"));
-            }
-            if let Some(f) = ask.folder {
-                parts.push(format!("adds {} to the allowed folders", f.display()));
-            }
-            format!("Always allow {}.", parts.join(" and "))
-        }
+    let always = match (ask.no_always, ask.folder) {
+        (Some(reason), _) => format!("Always allow is off: {reason}."),
+        (None, Some(f)) => format!("Always allow adds {} to the allowed folders.", f.display()),
+        (None, None) => "Always allow is off.".to_owned(),
     };
     let mut options = vec![ALLOW_ONCE.to_owned()];
-    if ask.no_always.is_none() {
+    if ask.no_always.is_none() && ask.folder.is_some() {
         options.push(ALWAYS_ALLOW.to_owned());
     }
     options.push(DENY.to_owned());
     Prompt {
         title: format!("Approve? From {}", ask.sender),
-        body: format!("{what} {} {always}", why.join(" ")),
+        body: format!("{what} It is outside the allowed folders. {always}"),
         options,
     }
 }
@@ -197,28 +165,19 @@ mod tests {
     }
 
     #[test]
-    fn the_prompt_names_what_always_allow_changes() {
+    fn the_prompt_names_the_folder_always_allow_adds() {
         let p = prompt(&Ask {
             sender: "Duet (connected app)",
-            lab_sender_kind: "agent",
             action: CommandKind::OpenTerminal,
             path: Path::new(r"C:\Work\app"),
-            action_off: true,
-            outside: true,
             folder: Some(Path::new(r"C:\Work\app")),
             no_always: None,
         });
         assert_eq!(p.title, "Approve? From Duet (connected app)");
-        assert!(
-            p.body.starts_with(r"Open a terminal in C:\Work\app."),
-            "{}",
-            p.body
+        assert_eq!(
+            p.body,
+            r"Open a terminal in C:\Work\app. It is outside the allowed folders. Always allow adds C:\Work\app to the allowed folders."
         );
-        assert!(p.body.contains("openTerminal is off for agent keys."));
-        assert!(p.body.contains("outside the allowed folders"));
-        assert!(p.body.contains(
-            r"Always allow turns openTerminal on for agent keys and adds C:\Work\app to the allowed folders."
-        ));
         assert_eq!(p.options, vec![ALLOW_ONCE, ALWAYS_ALLOW, DENY]);
     }
 
@@ -226,11 +185,8 @@ mod tests {
     fn a_broad_folder_leaves_out_always_allow_and_says_why() {
         let p = prompt(&Ask {
             sender: "x (agent key)",
-            lab_sender_kind: "agent",
             action: CommandKind::OpenFile,
             path: Path::new(r"C:\Users\someone\notes.md"),
-            action_off: false,
-            outside: true,
             folder: None,
             no_always: Some("this is your whole profile, or a folder that holds it"),
         });

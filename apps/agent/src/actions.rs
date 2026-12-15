@@ -197,37 +197,26 @@ impl Actions {
         }
     }
 
-    /// The policy check for openFile and openTerminal: the action is on and
-    /// the path is inside. Otherwise the approval bar asks, when it is set
-    /// up. Ok holds a note for the reply ("" when nothing was asked).
+    /// The folder check for openFile and openTerminal. A path inside an
+    /// allowed folder runs. A real path outside opens the approval bar, when
+    /// it is set up. Ok holds a note for the reply ("" when nothing was
+    /// asked). An action turned off never gets here: `run` refused it.
     fn clear(&self, c: &Command, placed: &Placed, kind: PathKind) -> Result<&'static str, Reply> {
-        let (action_off, damaged, current) = {
+        let path = match placed {
+            Placed::Inside(_) => return Ok(""),
+            Placed::Outside(p) => p,
+        };
+        let (damaged, current) = {
             let loaded = self.policy.read().unwrap();
             (
-                loaded
-                    .policy()
-                    .check_action(&c.sender_kind, c.kind)
-                    .is_err(),
                 matches!(*loaded, Loaded::Damaged(_)),
                 loaded.policy().clone(),
             )
         };
-        let (path, outside) = match placed {
-            Placed::Inside(p) => (p, false),
-            Placed::Outside(p) => (p, true),
-        };
-        if !action_off && !outside {
-            return Ok("");
-        }
-        let first = if action_off {
-            Refusal::ActionOff
-        } else {
-            Refusal::OutsideAllowedFolders
-        };
         // No prompt without the approval bar, or on a damaged policy: a
         // click must never overwrite a policy.json that could not be read.
         let Some(ap) = self.approvals.as_ref().filter(|_| !damaged) else {
-            return Err(refused(first.reason()));
+            return Err(refused(Refusal::OutsideAllowedFolders.reason()));
         };
         if !ap.limit.admit(&c.sender_kind, Instant::now()) {
             return Err(refused(
@@ -239,33 +228,15 @@ impl Actions {
                 "another approval is already waiting at this machine",
             ));
         };
-
-        let mut grants = Vec::new();
-        let mut no_always = None;
-        let mut folder = None;
-        if action_off {
-            grants.push(Grant::Action {
-                lab_sender_kind: c.sender_kind.clone(),
-                action: c.kind,
-            });
-        }
-        if outside {
-            match settings::folder_grant(path, kind, &ap.profile) {
-                Ok(f) => {
-                    folder = Some(f.clone());
-                    grants.push(Grant::Folder(f));
-                }
-                Err(e) => no_always = Some(e),
-            }
-        }
+        let (folder, no_always) = match settings::folder_grant(path, kind, &ap.profile) {
+            Ok(f) => (Some(f), None),
+            Err(e) => (None, Some(e)),
+        };
         let sender = sender_words(c);
         let prompt = approval::prompt(&Ask {
             sender: &sender,
-            lab_sender_kind: &c.sender_kind,
             action: c.kind,
             path,
-            action_off,
-            outside,
             folder: folder.as_deref(),
             no_always: no_always.as_deref(),
         });
@@ -286,16 +257,20 @@ impl Actions {
         }
         match choice {
             Choice::Once => Ok(""),
-            Choice::Always if no_always.is_none() => {
-                match settings::grant(&ap.home, &current, &grants, &ap.profile) {
-                    Ok(saved) => {
-                        *self.policy.write().unwrap() = saved;
-                        Ok(" This machine now allows it.")
+            // Without a folder there is no Always allow button; a forged
+            // answer runs once and saves nothing.
+            Choice::Always => match folder {
+                Some(f) => {
+                    match settings::grant(&ap.home, &current, &[Grant::Folder(f)], &ap.profile) {
+                        Ok(saved) => {
+                            *self.policy.write().unwrap() = saved;
+                            Ok(" This machine now allows it.")
+                        }
+                        Err(_) => Ok(" Always allow could not be saved, so it ran once."),
                     }
-                    Err(_) => Ok(" Always allow could not be saved, so it ran once."),
                 }
-            }
-            Choice::Always => Ok(""),
+                None => Ok(""),
+            },
             Choice::Deny => Err(refused("the person at this machine denied it")),
             Choice::NoAnswer => Err(refused("no one approved it in time")),
         }
@@ -425,17 +400,16 @@ impl Executor for Actions {
         if let Err(r) = known {
             return refused(r.reason());
         }
-        // A notification or a question turned off stays off: no prompt.
-        if matches!(c.kind, CommandKind::ShowNotification | CommandKind::AskUser) {
-            let on = self
-                .policy
-                .read()
-                .unwrap()
-                .policy()
-                .check_action(&c.sender_kind, c.kind);
-            if let Err(r) = on {
-                return refused(r.reason());
-            }
+        // An action turned off in Settings stays off: no prompt, and the
+        // arguments are never read.
+        let on = self
+            .policy
+            .read()
+            .unwrap()
+            .policy()
+            .check_action(&c.sender_kind, c.kind);
+        if let Err(r) = on {
+            return refused(r.reason());
         }
         match c.kind {
             CommandKind::ShowNotification => self.show_notification(c),
@@ -971,35 +945,52 @@ mod tests {
     }
 
     #[test]
-    fn always_allow_for_an_action_off_turns_it_on_for_that_kind_only() {
+    fn an_action_turned_off_is_refused_with_no_prompt() {
         let b = bar_with(
             Some("Always allow"),
             |d| Policy {
                 senders: crate::policy::Senders {
-                    connected_apps: crate::policy::ActionSet::NONE,
+                    connected_apps: crate::policy::ActionSet::ALL,
                     agent_keys: crate::policy::ActionSet::NONE,
                 },
                 ..Policy::default_for(d)
             },
             0,
         );
-        let folder = b.root.join("app");
+        for c in [
+            cmd(
+                "openTerminal",
+                "agent",
+                json!({ "path": path(&b.root.join("app")) }),
+            ),
+            cmd("openFile", "agent", json!({ "path": path(&secret(&b)) })),
+        ] {
+            let r = b.actions.run(&c);
+            assert_eq!(r.outcome, Outcome::Refused, "{}", c.name);
+            assert!(
+                r.response.contains("turns that action off"),
+                "{}",
+                r.response
+            );
+        }
+        assert!(asks(&b).is_empty());
+        assert!(saved_policy(&b).is_none());
+        // The other sender kind still gets the folder prompt.
         let r = b.actions.run(&cmd(
-            "openTerminal",
-            "agent",
-            json!({ "path": path(&folder) }),
+            "openFile",
+            "oauth",
+            json!({ "path": path(&secret(&b)) }),
         ));
-        assert_eq!(r.response, "Terminal opened. This machine now allows it.");
-        let a = asks(&b);
+        assert_eq!(r.response, "Opened. This machine now allows it.");
         assert!(
-            a[0].contains("openTerminal is off for agent keys."),
-            "{}",
-            a[0]
+            !b.policy
+                .read()
+                .unwrap()
+                .policy()
+                .senders
+                .agent_keys
+                .open_file
         );
-        let p = b.policy.read().unwrap().policy().clone();
-        assert!(p.senders.agent_keys.open_terminal);
-        assert!(!p.senders.connected_apps.open_terminal);
-        assert!(!p.senders.agent_keys.open_file);
     }
 
     #[test]

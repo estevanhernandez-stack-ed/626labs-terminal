@@ -13,7 +13,6 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::actions::plain_path;
-use crate::activity_log::CommandKind;
 use crate::policy::{
     self, broad_folder_reason, check_path_text, Loaded, PathKind, Policy, Senders, POLICY_VERSION,
 };
@@ -144,15 +143,11 @@ pub fn save(home: &Path, change: &SettingsChange, user_profile: &Path) -> Result
     Ok(Loaded::Read(policy))
 }
 
-/// What one Always allow on the approval bar writes to policy.json.
+/// What one Always allow on the approval bar writes to policy.json: a
+/// folder (already checked) added to the allowed folders. An action turned
+/// off in Settings is never turned on from a prompt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Grant {
-    /// Turn this action on for this Lab-stamped sender kind.
-    Action {
-        lab_sender_kind: String,
-        action: CommandKind,
-    },
-    /// Add this folder (already checked) to the allowed folders.
     Folder(PathBuf),
 }
 
@@ -186,14 +181,6 @@ pub fn grant(
     let mut p = current.clone();
     for g in grants {
         match g {
-            Grant::Action {
-                lab_sender_kind,
-                action,
-            } => {
-                if !p.allow_action(lab_sender_kind, *action) {
-                    return Err("that sender kind or action cannot be allowed".to_owned());
-                }
-            }
             Grant::Folder(folder) => {
                 let folder = check_folder(&folder.display().to_string(), user_profile)?;
                 if !p.allowed_folders.iter().any(|f| same_path(f, &folder)) {
@@ -236,7 +223,7 @@ mod tests {
     }
 
     #[test]
-    fn a_grant_adds_the_folder_once_and_turns_on_one_action() {
+    fn a_grant_adds_the_folder_once_and_nothing_else() {
         let dir = tempfile::tempdir().unwrap();
         let work = dir.path().join("Work");
         fs::create_dir_all(&work).unwrap();
@@ -244,20 +231,11 @@ mod tests {
         let folder = folder_grant(&work.join("a.md"), PathKind::File, profile()).unwrap();
         assert!(folder.ends_with("Work"));
         let start = Policy::deny_all();
-        let grants = [
-            Grant::Folder(folder.clone()),
-            Grant::Folder(folder.clone()),
-            Grant::Action {
-                lab_sender_kind: "agent".into(),
-                action: CommandKind::OpenFile,
-            },
-        ];
+        let grants = [Grant::Folder(folder.clone()), Grant::Folder(folder.clone())];
         let saved = grant(dir.path(), &start, &grants, profile()).unwrap();
         let p = saved.policy();
         assert_eq!(p.allowed_folders, vec![folder]);
-        assert!(p.senders.agent_keys.open_file);
-        assert!(!p.senders.connected_apps.open_file);
-        assert!(!p.senders.agent_keys.open_terminal);
+        assert_eq!(p.senders, start.senders);
         assert_eq!(policy::load_or_create(dir.path(), dir.path()), saved);
     }
 

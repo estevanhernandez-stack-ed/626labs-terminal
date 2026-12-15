@@ -186,8 +186,7 @@ impl Policy {
             .ok_or(Refusal::UnknownSender)
     }
 
-    /// Is the action on for this sender kind? `ActionOff` can be approved
-    /// for openFile and openTerminal.
+    /// Is the action on for this sender kind? Off is final: no prompt.
     pub fn check_action(&self, lab_sender_kind: &str, action: CommandKind) -> Result<(), Refusal> {
         let set = self
             .actions_for(lab_sender_kind)
@@ -205,23 +204,6 @@ impl Policy {
             "agent" => Some(&self.senders.agent_keys),
             _ => None,
         }
-    }
-
-    /// Turns one action on for one sender kind. False for an unknown kind.
-    pub fn allow_action(&mut self, lab_sender_kind: &str, action: CommandKind) -> bool {
-        let set = match lab_sender_kind {
-            "oauth" => &mut self.senders.connected_apps,
-            "agent" => &mut self.senders.agent_keys,
-            _ => return false,
-        };
-        match action {
-            CommandKind::ShowNotification => set.show_notification = true,
-            CommandKind::AskUser => set.ask_user = true,
-            CommandKind::OpenFile => set.open_file = true,
-            CommandKind::OpenTerminal => set.open_terminal = true,
-            CommandKind::Other => return false,
-        }
-        true
     }
 
     /// Like [`Policy::check_path`], but a real path outside every allowed
@@ -504,23 +486,6 @@ mod tests {
             assert!(p.place_path(bad, PathKind::File).is_err(), "{bad}");
         }
         let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn allow_action_turns_on_one_action_for_one_kind() {
-        let mut p = Policy::deny_all();
-        assert!(p.allow_action("agent", CommandKind::OpenTerminal));
-        assert_eq!(p.check_action("agent", CommandKind::OpenTerminal), Ok(()));
-        assert_eq!(
-            p.check_action("oauth", CommandKind::OpenTerminal),
-            Err(Refusal::ActionOff)
-        );
-        assert_eq!(
-            p.check_action("agent", CommandKind::OpenFile),
-            Err(Refusal::ActionOff)
-        );
-        assert!(!p.allow_action("stdio", CommandKind::OpenFile));
-        assert!(!p.allow_action("agent", CommandKind::Other));
     }
 
     #[test]
