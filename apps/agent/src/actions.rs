@@ -22,6 +22,7 @@ use serde_json::Value;
 
 use crate::activity_log::{ActivityLog, CommandId, CommandKind, Event, Outcome};
 use crate::approval::{self, Ask, Choice, RateLimit};
+use crate::approval_history;
 use crate::connection::{Command, Executor, Reply};
 use crate::policy::{Loaded, PathKind, Placed, Refusal};
 use crate::settings::{self, Grant};
@@ -255,6 +256,18 @@ impl Actions {
                 choice.as_str(),
             ));
         }
+        // For the Status view: the repo name, never the path. A failed
+        // write must never stop the command.
+        let _ = approval_history::append(
+            &ap.home,
+            approval_history::Entry {
+                at_ms: approval_history::now_ms(),
+                sender_kind: c.sender_kind.clone(),
+                action: c.name.clone(),
+                repo: approval_history::repo_name(path, kind),
+                choice: choice.as_str().to_owned(),
+            },
+        );
         match choice {
             Choice::Once => Ok(""),
             // Without a folder there is no Always allow button; a forged
@@ -927,6 +940,15 @@ mod tests {
             *b.desktop.waits.lock().unwrap(),
             vec![approval::WAIT_AT_DESK]
         );
+        // The Status view's list gets the folder name, never the path.
+        let shown = approval_history::recent(&b.dir.path().join("home"));
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].repo, "Secret");
+        assert_eq!(shown[0].choice, "once");
+        assert_eq!(shown[0].action, "openFile");
+        let text =
+            fs::read_to_string(b.dir.path().join("home").join(approval_history::FILE)).unwrap();
+        assert!(!text.contains("notes.md"), "{text}");
     }
 
     #[test]

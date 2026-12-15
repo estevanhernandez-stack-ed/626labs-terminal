@@ -10,6 +10,7 @@
 pub mod actions;
 pub mod activity_log;
 pub mod approval;
+pub mod approval_history;
 pub mod connection;
 #[cfg(windows)]
 pub mod desktop;
@@ -161,6 +162,12 @@ fn choose_answer(questions: State<'_, Arc<QuestionBox>>, token: u64, index: usiz
     questions.choose(token, index)
 }
 
+/// The last approvals for the Status view, newest first.
+#[tauri::command]
+fn recent_approvals(home: State<'_, AgentHome>) -> Vec<approval_history::Entry> {
+    approval_history::recent(&home.0)
+}
+
 #[tauri::command]
 fn connection_status(slot: State<'_, ConnectionSlot>) -> ConnectionView {
     slot.view()
@@ -255,6 +262,7 @@ pub fn run() {
             pending_question,
             answer_question,
             choose_answer,
+            recent_approvals,
             get_settings,
             save_settings
         ])
