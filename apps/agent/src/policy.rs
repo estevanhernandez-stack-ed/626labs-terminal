@@ -125,6 +125,16 @@ impl Refusal {
     }
 }
 
+/// Where a checked path stands against the allowed folders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Placed {
+    /// Inside an allowed folder. Runs with no prompt.
+    Inside(PathBuf),
+    /// A real local path of the right kind, outside every allowed folder.
+    /// Only the approval bar can let it run.
+    Outside(PathBuf),
+}
+
 /// What a command's path must be on disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathKind {
@@ -160,18 +170,84 @@ impl Policy {
 
     /// May a sender of this Lab-stamped kind run this action?
     pub fn check_sender(&self, lab_sender_kind: &str, action: CommandKind) -> Result<(), Refusal> {
+        self.check_known(lab_sender_kind, action)?;
+        self.check_action(lab_sender_kind, action)
+    }
+
+    /// The first check, before any argument is read: the action is one the
+    /// Agent runs and the stamped sender kind is in the policy. No prompt can
+    /// open either.
+    pub fn check_known(&self, lab_sender_kind: &str, action: CommandKind) -> Result<(), Refusal> {
         if action == CommandKind::Other {
             return Err(Refusal::UnknownAction);
         }
-        let set = match lab_sender_kind {
-            "oauth" => &self.senders.connected_apps,
-            "agent" => &self.senders.agent_keys,
-            _ => return Err(Refusal::UnknownSender),
-        };
+        self.actions_for(lab_sender_kind)
+            .map(|_| ())
+            .ok_or(Refusal::UnknownSender)
+    }
+
+    /// Is the action on for this sender kind? `ActionOff` can be approved
+    /// for openFile and openTerminal.
+    pub fn check_action(&self, lab_sender_kind: &str, action: CommandKind) -> Result<(), Refusal> {
+        let set = self
+            .actions_for(lab_sender_kind)
+            .ok_or(Refusal::UnknownSender)?;
         if set.allows(action) {
             Ok(())
         } else {
             Err(Refusal::ActionOff)
+        }
+    }
+
+    fn actions_for(&self, lab_sender_kind: &str) -> Option<&ActionSet> {
+        match lab_sender_kind {
+            "oauth" => Some(&self.senders.connected_apps),
+            "agent" => Some(&self.senders.agent_keys),
+            _ => None,
+        }
+    }
+
+    /// Turns one action on for one sender kind. False for an unknown kind.
+    pub fn allow_action(&mut self, lab_sender_kind: &str, action: CommandKind) -> bool {
+        let set = match lab_sender_kind {
+            "oauth" => &mut self.senders.connected_apps,
+            "agent" => &mut self.senders.agent_keys,
+            _ => return false,
+        };
+        match action {
+            CommandKind::ShowNotification => set.show_notification = true,
+            CommandKind::AskUser => set.ask_user = true,
+            CommandKind::OpenFile => set.open_file = true,
+            CommandKind::OpenTerminal => set.open_terminal = true,
+            CommandKind::Other => return false,
+        }
+        true
+    }
+
+    /// Like [`Policy::check_path`], but a real path outside every allowed
+    /// folder comes back as [`Placed::Outside`] instead of a refusal, for
+    /// the approval bar. Every other refusal stays: the text checks run
+    /// first with no disk access, a path inside an allowed folder that leads
+    /// out through a link is refused, and the path must exist and be the
+    /// right kind.
+    pub fn place_path(&self, raw: &str, kind: PathKind) -> Result<Placed, Refusal> {
+        match self.check_path(raw, kind) {
+            Ok(p) => Ok(Placed::Inside(p)),
+            Err(Refusal::OutsideAllowedFolders) => {
+                let path = check_path_text(raw)?;
+                let resolved = fs::canonicalize(&path).map_err(|_| Refusal::NotFound)?;
+                let meta = fs::metadata(&resolved).map_err(|_| Refusal::NotFound)?;
+                let ok = match kind {
+                    PathKind::File => meta.is_file(),
+                    PathKind::Folder => meta.is_dir(),
+                };
+                if ok {
+                    Ok(Placed::Outside(resolved))
+                } else {
+                    Err(Refusal::WrongKind)
+                }
+            }
+            Err(r) => Err(r),
         }
     }
 
@@ -390,6 +466,61 @@ mod tests {
             allowed_folders: vec![folder.to_path_buf()],
             ..Policy::default_for(Path::new(r"C:\Users\someone"))
         }
+    }
+
+    #[test]
+    fn place_path_marks_outside_and_keeps_every_other_refusal() {
+        let dir = temp("place");
+        let inside = dir.join("Projects");
+        let outside = dir.join("Elsewhere");
+        fs::create_dir_all(&inside).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(inside.join("a.md"), "x").unwrap();
+        fs::write(outside.join("b.md"), "x").unwrap();
+        let p = policy_with(&inside);
+        let text = |p: &Path| p.display().to_string();
+        assert!(matches!(
+            p.place_path(&text(&inside.join("a.md")), PathKind::File),
+            Ok(Placed::Inside(_))
+        ));
+        match p.place_path(&text(&outside.join("b.md")), PathKind::File) {
+            Ok(Placed::Outside(r)) => assert!(r.ends_with("b.md")),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            p.place_path(&text(&outside), PathKind::File),
+            Err(Refusal::WrongKind)
+        );
+        assert_eq!(
+            p.place_path(&text(&outside.join("none.md")), PathKind::File),
+            Err(Refusal::NotFound)
+        );
+        for bad in [
+            r"\\host\share\x.md",
+            r"\\?\C:\x.md",
+            r"C:\a\..\b.md",
+            "x.md",
+        ] {
+            assert!(p.place_path(bad, PathKind::File).is_err(), "{bad}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn allow_action_turns_on_one_action_for_one_kind() {
+        let mut p = Policy::deny_all();
+        assert!(p.allow_action("agent", CommandKind::OpenTerminal));
+        assert_eq!(p.check_action("agent", CommandKind::OpenTerminal), Ok(()));
+        assert_eq!(
+            p.check_action("oauth", CommandKind::OpenTerminal),
+            Err(Refusal::ActionOff)
+        );
+        assert_eq!(
+            p.check_action("agent", CommandKind::OpenFile),
+            Err(Refusal::ActionOff)
+        );
+        assert!(!p.allow_action("stdio", CommandKind::OpenFile));
+        assert!(!p.allow_action("agent", CommandKind::Other));
     }
 
     #[test]

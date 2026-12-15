@@ -1,24 +1,30 @@
 //! The four actions (build plan B6).
 //!
 //! Every command is checked here before anything happens on the desktop:
-//! 1. The Lab-stamped sender kind against this machine's policy.
+//! 1. The action is one the Agent runs and the Lab-stamped sender kind is in
+//!    this machine's policy. Nothing can approve past this.
 //! 2. The arguments: text is cleaned to plain text, a path goes through the
 //!    policy's path checks (text first, then links resolved) before any use.
-//! 3. Only then the desktop is asked to act, through [`Desktop`], so tests
+//! 3. The policy check: the action is on for the sender kind, and the path is
+//!    inside an allowed folder. For openFile and openTerminal, a refusal here
+//!    opens the approval bar (`approval.rs`) when approvals are set up.
+//! 4. Only then the desktop is asked to act, through [`Desktop`], so tests
 //!    never touch the real desktop.
 //!
 //! A refusal goes back to the sender as `rejected` with a fixed reason that
 //! never repeats the path or the payload.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::activity_log::{CommandKind, Outcome};
+use crate::activity_log::{ActivityLog, CommandId, CommandKind, Event, Outcome};
+use crate::approval::{self, Ask, Choice, RateLimit};
 use crate::connection::{Command, Executor, Reply};
-use crate::policy::{Loaded, PathKind};
+use crate::policy::{Loaded, PathKind, Placed, Refusal};
+use crate::settings::{self, Grant};
 
 /// How long the Lab's blocking askUser call waits, counted from the send.
 pub const LAB_ASK_WAIT: Duration = Duration::from_secs(60);
@@ -56,6 +62,33 @@ pub trait Desktop: Send + Sync {
     /// Errors when VS Code is not installed.
     fn open_in_vscode(&self, file: &Path, line: Option<u32>) -> Result<(), String>;
     fn open_terminal(&self, folder: &Path) -> Result<(), String>;
+    /// Time since the last keyboard or mouse input. Zero when unknown.
+    fn idle_time(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+
+/// What the approval bar needs beyond the desktop: where policy.json lives,
+/// the profile (for the broad-folder rule), the log, the cap on prompts and
+/// the one-prompt-at-a-time turn.
+pub struct Approvals {
+    home: PathBuf,
+    profile: PathBuf,
+    log: Option<Arc<ActivityLog>>,
+    limit: RateLimit,
+    turn: Mutex<()>,
+}
+
+impl Approvals {
+    pub fn new(home: PathBuf, profile: PathBuf, log: Option<Arc<ActivityLog>>) -> Self {
+        Self {
+            home,
+            profile,
+            log,
+            limit: RateLimit::default(),
+            turn: Mutex::new(()),
+        }
+    }
 }
 
 /// Text fit to show a person: no control or invisible format characters, no
@@ -132,23 +165,140 @@ fn answered(text: &str) -> Reply {
 pub struct Actions {
     policy: Arc<RwLock<Loaded>>,
     desktop: Arc<dyn Desktop>,
+    approvals: Option<Approvals>,
 }
 
 impl Actions {
+    /// No approval bar: every policy refusal is final.
     pub fn new(policy: Arc<RwLock<Loaded>>, desktop: Arc<dyn Desktop>) -> Self {
-        Self { policy, desktop }
+        Self {
+            policy,
+            desktop,
+            approvals: None,
+        }
     }
 
-    fn check_path(&self, raw: &Value, kind: PathKind) -> Result<PathBuf, Reply> {
+    pub fn with_approvals(mut self, approvals: Approvals) -> Self {
+        self.approvals = Some(approvals);
+        self
+    }
+
+    /// The path checks. A path outside the allowed folders comes back as
+    /// [`Placed::Outside`]; [`Actions::clear`] decides whether it may run.
+    fn place(&self, raw: &Value, kind: PathKind) -> Result<Placed, Reply> {
         let Some(raw) = raw.as_str() else {
             return Err(refused("the command needs args.path"));
         };
         let policy = self.policy.read().unwrap();
-        policy
-            .policy()
-            .check_path(raw, kind)
-            .map(|p| plain_path(&p))
-            .map_err(|r| refused(r.reason()))
+        match policy.policy().place_path(raw, kind) {
+            Ok(Placed::Inside(p)) => Ok(Placed::Inside(plain_path(&p))),
+            Ok(Placed::Outside(p)) => Ok(Placed::Outside(plain_path(&p))),
+            Err(r) => Err(refused(r.reason())),
+        }
+    }
+
+    /// The policy check for openFile and openTerminal: the action is on and
+    /// the path is inside. Otherwise the approval bar asks, when it is set
+    /// up. Ok holds a note for the reply ("" when nothing was asked).
+    fn clear(&self, c: &Command, placed: &Placed, kind: PathKind) -> Result<&'static str, Reply> {
+        let (action_off, damaged, current) = {
+            let loaded = self.policy.read().unwrap();
+            (
+                loaded
+                    .policy()
+                    .check_action(&c.sender_kind, c.kind)
+                    .is_err(),
+                matches!(*loaded, Loaded::Damaged(_)),
+                loaded.policy().clone(),
+            )
+        };
+        let (path, outside) = match placed {
+            Placed::Inside(p) => (p, false),
+            Placed::Outside(p) => (p, true),
+        };
+        if !action_off && !outside {
+            return Ok("");
+        }
+        let first = if action_off {
+            Refusal::ActionOff
+        } else {
+            Refusal::OutsideAllowedFolders
+        };
+        // No prompt without the approval bar, or on a damaged policy: a
+        // click must never overwrite a policy.json that could not be read.
+        let Some(ap) = self.approvals.as_ref().filter(|_| !damaged) else {
+            return Err(refused(first.reason()));
+        };
+        if !ap.limit.admit(&c.sender_kind, Instant::now()) {
+            return Err(refused(
+                "too many approval requests from this sender kind; try again in a minute",
+            ));
+        }
+        let Ok(_turn) = ap.turn.try_lock() else {
+            return Err(refused(
+                "another approval is already waiting at this machine",
+            ));
+        };
+
+        let mut grants = Vec::new();
+        let mut no_always = None;
+        let mut folder = None;
+        if action_off {
+            grants.push(Grant::Action {
+                lab_sender_kind: c.sender_kind.clone(),
+                action: c.kind,
+            });
+        }
+        if outside {
+            match settings::folder_grant(path, kind, &ap.profile) {
+                Ok(f) => {
+                    folder = Some(f.clone());
+                    grants.push(Grant::Folder(f));
+                }
+                Err(e) => no_always = Some(e),
+            }
+        }
+        let sender = sender_words(c);
+        let prompt = approval::prompt(&Ask {
+            sender: &sender,
+            lab_sender_kind: &c.sender_kind,
+            action: c.kind,
+            path,
+            action_off,
+            outside,
+            folder: folder.as_deref(),
+            no_always: no_always.as_deref(),
+        });
+        let wait = approval::wait_for(self.desktop.idle_time());
+        let choice = match self
+            .desktop
+            .ask(&prompt.title, &prompt.body, &prompt.options, wait)
+        {
+            Ok(answer) => approval::choice_from(answer.as_deref()),
+            Err(_) => return Err(failed("The approval prompt")),
+        };
+        if let Some(log) = &ap.log {
+            log.record(&Event::Approval(
+                c.kind,
+                CommandId::new(&c.id),
+                choice.as_str(),
+            ));
+        }
+        match choice {
+            Choice::Once => Ok(""),
+            Choice::Always if no_always.is_none() => {
+                match settings::grant(&ap.home, &current, &grants, &ap.profile) {
+                    Ok(saved) => {
+                        *self.policy.write().unwrap() = saved;
+                        Ok(" This machine now allows it.")
+                    }
+                    Err(_) => Ok(" Always allow could not be saved, so it ran once."),
+                }
+            }
+            Choice::Always => Ok(""),
+            Choice::Deny => Err(refused("the person at this machine denied it")),
+            Choice::NoAnswer => Err(refused("no one approved it in time")),
+        }
     }
 
     fn show_notification(&self, c: &Command) -> Reply {
@@ -199,31 +349,40 @@ impl Actions {
     }
 
     fn open_file(&self, c: &Command) -> Reply {
-        let file = match self.check_path(&c.args["path"], PathKind::File) {
-            Ok(f) => f,
+        let placed = match self.place(&c.args["path"], PathKind::File) {
+            Ok(p) => p,
             Err(r) => return r,
+        };
+        let file = match &placed {
+            Placed::Inside(f) | Placed::Outside(f) => f.clone(),
         };
         let line = c.args["line"]
             .as_u64()
             .filter(|l| (1..=10_000_000).contains(l))
             .map(|l| l as u32);
-        if c.args["editor"].as_str() == Some("vscode") {
-            return match self.desktop.open_in_vscode(&file, line) {
-                Ok(()) => answered("Opened in VS Code."),
-                Err(_) => failed("Opening in VS Code"),
-            };
-        }
+        let vscode = c.args["editor"].as_str() == Some("vscode");
         let ext = file
             .extension()
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
-        if !DEFAULT_APP_TYPES.contains(&ext.as_str()) {
+        // Refused anyway: never ask the person first.
+        if !vscode && !DEFAULT_APP_TYPES.contains(&ext.as_str()) {
             return refused(
                 "this file type opens only in VS Code here (set args.editor to vscode)",
             );
         }
+        let note = match self.clear(c, &placed, PathKind::File) {
+            Ok(n) => n,
+            Err(r) => return r,
+        };
+        if vscode {
+            return match self.desktop.open_in_vscode(&file, line) {
+                Ok(()) => answered(&format!("Opened in VS Code.{note}")),
+                Err(_) => failed("Opening in VS Code"),
+            };
+        }
         match self.desktop.open_default(&file) {
-            Ok(()) => answered("Opened."),
+            Ok(()) => answered(&format!("Opened.{note}")),
             Err(_) => failed("Opening the file"),
         }
     }
@@ -236,12 +395,19 @@ impl Actions {
         if extra {
             return refused("openTerminal takes only a folder path and never runs anything");
         }
-        let folder = match self.check_path(&c.args["path"], PathKind::Folder) {
-            Ok(f) => f,
+        let placed = match self.place(&c.args["path"], PathKind::Folder) {
+            Ok(p) => p,
             Err(r) => return r,
         };
-        match self.desktop.open_terminal(&folder) {
-            Ok(()) => answered("Terminal opened."),
+        let note = match self.clear(c, &placed, PathKind::Folder) {
+            Ok(n) => n,
+            Err(r) => return r,
+        };
+        let folder = match &placed {
+            Placed::Inside(f) | Placed::Outside(f) => f,
+        };
+        match self.desktop.open_terminal(folder) {
+            Ok(()) => answered(&format!("Terminal opened.{note}")),
             Err(_) => failed("Opening the terminal"),
         }
     }
@@ -250,14 +416,26 @@ impl Actions {
 impl Executor for Actions {
     fn run(&self, c: &Command) -> Reply {
         // The stamped sender first, before the arguments are read at all.
-        let allowed = self
+        let known = self
             .policy
             .read()
             .unwrap()
             .policy()
-            .check_sender(&c.sender_kind, c.kind);
-        if let Err(r) = allowed {
+            .check_known(&c.sender_kind, c.kind);
+        if let Err(r) = known {
             return refused(r.reason());
+        }
+        // A notification or a question turned off stays off: no prompt.
+        if matches!(c.kind, CommandKind::ShowNotification | CommandKind::AskUser) {
+            let on = self
+                .policy
+                .read()
+                .unwrap()
+                .policy()
+                .check_action(&c.sender_kind, c.kind);
+            if let Err(r) = on {
+                return refused(r.reason());
+            }
         }
         match c.kind {
             CommandKind::ShowNotification => self.show_notification(c),
@@ -282,6 +460,8 @@ mod tests {
         done: Mutex<Vec<String>>,
         answer: Mutex<Option<String>>,
         no_vscode: bool,
+        idle: Duration,
+        waits: Mutex<Vec<Duration>>,
     }
 
     impl Desktop for FakeDesktop {
@@ -297,8 +477,9 @@ mod tests {
             t: &str,
             q: &str,
             o: &[String],
-            _d: Duration,
+            d: Duration,
         ) -> Result<Option<String>, String> {
+            self.waits.lock().unwrap().push(d);
             self.done
                 .lock()
                 .unwrap()
@@ -328,6 +509,9 @@ mod tests {
                 .unwrap()
                 .push(format!("terminal|{}", f.display()));
             Ok(())
+        }
+        fn idle_time(&self) -> Duration {
+            self.idle
         }
     }
 
@@ -683,6 +867,310 @@ mod tests {
             assert_eq!(r.outcome, Outcome::Refused);
         }
         assert!(desktop.done.lock().unwrap().is_empty());
+    }
+
+    /// The approval bar, set up: home under the temp dir, a profile that
+    /// holds none of the test folders, allowed folder `<tmp>\Projects`.
+    struct Bar {
+        dir: tempfile::TempDir,
+        root: PathBuf,
+        desktop: Arc<FakeDesktop>,
+        policy: Arc<RwLock<Loaded>>,
+        actions: Actions,
+    }
+
+    fn bar_with(answer: Option<&str>, policy: impl FnOnce(&Path) -> Policy, idle: u64) -> Bar {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Projects");
+        fs::create_dir_all(root.join("app")).unwrap();
+        fs::write(root.join("app").join("PLAN.md"), "# plan").unwrap();
+        fs::create_dir_all(dir.path().join("Secret")).unwrap();
+        fs::write(dir.path().join("Secret").join("notes.md"), "x").unwrap();
+        fs::write(dir.path().join("Secret").join("run.bat"), "x").unwrap();
+        let desktop = Arc::new(FakeDesktop {
+            answer: Mutex::new(answer.map(str::to_owned)),
+            idle: Duration::from_secs(idle),
+            ..FakeDesktop::default()
+        });
+        let policy = Arc::new(RwLock::new(Loaded::Read(policy(dir.path()))));
+        let actions = Actions::new(policy.clone(), desktop.clone()).with_approvals(Approvals::new(
+            dir.path().join("home"),
+            PathBuf::from(r"C:\Users\nobody-626"),
+            None,
+        ));
+        Bar {
+            dir,
+            root,
+            desktop,
+            policy,
+            actions,
+        }
+    }
+
+    fn bar(answer: Option<&str>) -> Bar {
+        bar_with(answer, Policy::default_for, 0)
+    }
+
+    fn secret(b: &Bar) -> PathBuf {
+        b.dir.path().join("Secret").join("notes.md")
+    }
+
+    fn asks(b: &Bar) -> Vec<String> {
+        b.desktop
+            .done
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|d| d.starts_with("ask|"))
+            .cloned()
+            .collect()
+    }
+
+    fn saved_policy(b: &Bar) -> Option<String> {
+        fs::read_to_string(b.dir.path().join("home").join(crate::policy::POLICY_FILE)).ok()
+    }
+
+    #[test]
+    fn allow_once_opens_the_outside_file_and_saves_nothing() {
+        let b = bar(Some("Allow once"));
+        let r = b.actions.run(&cmd(
+            "openFile",
+            "agent",
+            json!({ "path": path(&secret(&b)) }),
+        ));
+        assert_eq!(r.outcome, Outcome::Answered, "{}", r.response);
+        assert_eq!(r.response, "Opened.");
+        let a = asks(&b);
+        assert_eq!(a.len(), 1);
+        assert!(
+            a[0].starts_with("ask|Approve? From Duet (agent key)|Open "),
+            "{}",
+            a[0]
+        );
+        assert!(a[0].ends_with("|Allow once,Always allow,Deny"), "{}", a[0]);
+        assert!(saved_policy(&b).is_none());
+        assert_eq!(
+            *b.desktop.waits.lock().unwrap(),
+            vec![approval::WAIT_AT_DESK]
+        );
+    }
+
+    #[test]
+    fn always_allow_adds_the_folder_and_the_next_one_runs_with_no_prompt() {
+        let b = bar(Some("Always allow"));
+        let c = cmd("openFile", "agent", json!({ "path": path(&secret(&b)) }));
+        let r = b.actions.run(&c);
+        assert_eq!(r.response, "Opened. This machine now allows it.");
+        let r = b.actions.run(&c);
+        assert_eq!(r.response, "Opened.");
+        assert_eq!(asks(&b).len(), 1);
+        let saved = saved_policy(&b).unwrap();
+        assert!(saved.contains("Secret"), "{saved}");
+        let live = b.policy.read().unwrap().policy().allowed_folders.len();
+        assert_eq!(live, 2);
+    }
+
+    #[test]
+    fn always_allow_for_an_action_off_turns_it_on_for_that_kind_only() {
+        let b = bar_with(
+            Some("Always allow"),
+            |d| Policy {
+                senders: crate::policy::Senders {
+                    connected_apps: crate::policy::ActionSet::NONE,
+                    agent_keys: crate::policy::ActionSet::NONE,
+                },
+                ..Policy::default_for(d)
+            },
+            0,
+        );
+        let folder = b.root.join("app");
+        let r = b.actions.run(&cmd(
+            "openTerminal",
+            "agent",
+            json!({ "path": path(&folder) }),
+        ));
+        assert_eq!(r.response, "Terminal opened. This machine now allows it.");
+        let a = asks(&b);
+        assert!(
+            a[0].contains("openTerminal is off for agent keys."),
+            "{}",
+            a[0]
+        );
+        let p = b.policy.read().unwrap().policy().clone();
+        assert!(p.senders.agent_keys.open_terminal);
+        assert!(!p.senders.connected_apps.open_terminal);
+        assert!(!p.senders.agent_keys.open_file);
+    }
+
+    #[test]
+    fn deny_and_no_answer_refuse_and_save_nothing() {
+        for (answer, reply) in [
+            (
+                Some("Deny"),
+                "Refused: the person at this machine denied it.",
+            ),
+            (None, "Refused: no one approved it in time."),
+        ] {
+            let b = bar(answer);
+            let r = b.actions.run(&cmd(
+                "openFile",
+                "agent",
+                json!({ "path": path(&secret(&b)) }),
+            ));
+            assert_eq!(r.outcome, Outcome::Refused);
+            assert_eq!(r.response, reply);
+            assert!(saved_policy(&b).is_none());
+            assert!(!b
+                .desktop
+                .done
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|d| d.starts_with("default|")));
+        }
+    }
+
+    #[test]
+    fn hard_refusals_never_open_a_prompt() {
+        let b = bar(Some("Always allow"));
+        let outside = path(&secret(&b));
+        for c in [
+            cmd("openFile", "stdio", json!({ "path": outside })),
+            cmd("openFile", "agent", json!({ "path": r"\\host\share\a.md" })),
+            cmd("openFile", "agent", json!({ "path": r"\\?\C:\a.md" })),
+            cmd(
+                "openFile",
+                "agent",
+                json!({ "path": format!("{outside}:x") }),
+            ),
+            cmd(
+                "openFile",
+                "agent",
+                json!({ "path": path(&b.dir.path().join("none.md")) }),
+            ),
+            // A type that would be refused anyway is refused before asking.
+            cmd(
+                "openFile",
+                "agent",
+                json!({ "path": path(&b.dir.path().join("Secret").join("run.bat")) }),
+            ),
+            cmd("runTerminal", "agent", json!({ "command": "dir" })),
+        ] {
+            let r = b.actions.run(&c);
+            assert_eq!(r.outcome, Outcome::Refused, "{}", c.name);
+        }
+        assert!(asks(&b).is_empty());
+    }
+
+    #[test]
+    fn a_junction_out_of_an_allowed_folder_never_opens_a_prompt() {
+        let b = bar(Some("Always allow"));
+        let link = b.root.join("app").join("escape");
+        let ok = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(b.dir.path().join("Secret"))
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !ok {
+            return;
+        }
+        let r = b.actions.run(&cmd(
+            "openFile",
+            "agent",
+            json!({ "path": path(&link.join("notes.md")) }),
+        ));
+        assert_eq!(r.outcome, Outcome::Refused);
+        assert!(asks(&b).is_empty());
+    }
+
+    #[test]
+    fn notifications_and_questions_turned_off_get_no_prompt() {
+        let b = bar_with(Some("Always allow"), |_| Policy::deny_all(), 0);
+        for (name, args) in [
+            ("showNotification", json!({ "message": "hi" })),
+            ("askUser", json!({ "question": "q" })),
+        ] {
+            let r = b.actions.run(&cmd(name, "agent", args));
+            assert_eq!(r.outcome, Outcome::Refused);
+        }
+        assert!(b.desktop.done.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_damaged_policy_never_opens_a_prompt() {
+        let b = bar(Some("Always allow"));
+        *b.policy.write().unwrap() = Loaded::Damaged(Policy::deny_all());
+        let r = b.actions.run(&cmd(
+            "openFile",
+            "agent",
+            json!({ "path": path(&b.root.join("app").join("PLAN.md")) }),
+        ));
+        assert_eq!(r.outcome, Outcome::Refused);
+        assert!(asks(&b).is_empty());
+        assert!(saved_policy(&b).is_none());
+    }
+
+    #[test]
+    fn a_fourth_prompt_in_a_minute_is_refused_without_asking() {
+        let b = bar(Some("Deny"));
+        let c = cmd("openFile", "agent", json!({ "path": path(&secret(&b)) }));
+        for _ in 0..3 {
+            assert!(b.actions.run(&c).response.contains("denied"));
+        }
+        let r = b.actions.run(&c);
+        assert!(
+            r.response.contains("too many approval requests"),
+            "{}",
+            r.response
+        );
+        assert_eq!(asks(&b).len(), 3);
+    }
+
+    #[test]
+    fn the_wait_is_80_s_when_the_person_is_away() {
+        let b = bar_with(Some("Deny"), Policy::default_for, 600);
+        b.actions.run(&cmd(
+            "openFile",
+            "agent",
+            json!({ "path": path(&secret(&b)) }),
+        ));
+        assert_eq!(*b.desktop.waits.lock().unwrap(), vec![approval::WAIT_AWAY]);
+    }
+
+    #[test]
+    fn a_file_in_the_profile_itself_offers_no_always_allow() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("someone");
+        fs::create_dir_all(profile.join("Projects")).unwrap();
+        fs::write(profile.join("notes.md"), "x").unwrap();
+        let desktop = Arc::new(FakeDesktop {
+            answer: Mutex::new(Some("Always allow".into())),
+            ..FakeDesktop::default()
+        });
+        let policy = Arc::new(RwLock::new(Loaded::Read(Policy::default_for(&profile))));
+        let actions = Actions::new(policy.clone(), desktop.clone()).with_approvals(Approvals::new(
+            dir.path().join("home"),
+            profile.clone(),
+            None,
+        ));
+        let r = actions.run(&cmd(
+            "openFile",
+            "agent",
+            json!({ "path": path(&profile.join("notes.md")) }),
+        ));
+        // A forged "Always allow" for a prompt without that button runs once
+        // and saves nothing.
+        assert_eq!(r.response, "Opened.");
+        let a = desktop.done.lock().unwrap()[0].clone();
+        assert!(a.ends_with("|Allow once,Deny"), "{a}");
+        assert!(a.contains("Always allow is off"), "{a}");
+        assert!(!dir
+            .path()
+            .join("home")
+            .join(crate::policy::POLICY_FILE)
+            .exists());
     }
 
     #[test]

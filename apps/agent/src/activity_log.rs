@@ -100,6 +100,9 @@ pub enum Event {
     /// An update was downloaded. The version is digits and dots only
     /// (updater::clean_version).
     UpdateReady(String),
+    /// The approval bar's outcome. The choice is a fixed word
+    /// (approval::Choice::as_str); the path never reaches the log.
+    Approval(CommandKind, CommandId, &'static str),
 }
 
 impl Event {
@@ -110,6 +113,9 @@ impl Event {
             Self::Received(k, id) => format!("received {} {}", k.as_str(), id.0),
             Self::Finished(k, id, o) => format!("finished {} {} {}", k.as_str(), id.0, o.as_str()),
             Self::UpdateReady(v) => format!("update ready {v}"),
+            Self::Approval(k, id, choice) => {
+                format!("approval {} {} {choice}", k.as_str(), id.0)
+            }
         }
     }
 }

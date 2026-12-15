@@ -167,6 +167,22 @@ impl Desktop for WindowsDesktop {
         cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
     }
 
+    fn idle_time(&self) -> Duration {
+        use windows_sys::Win32::System::SystemInformation::GetTickCount;
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+        let mut info = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        // SAFETY: info is a valid LASTINPUTINFO with cbSize set.
+        if unsafe { GetLastInputInfo(&mut info) } == 0 {
+            return Duration::ZERO;
+        }
+        // Both are milliseconds since start; the subtraction wraps as they do.
+        let now = unsafe { GetTickCount() };
+        Duration::from_millis(u64::from(now.wrapping_sub(info.dwTime)))
+    }
+
     fn open_terminal(&self, folder: &Path) -> Result<(), String> {
         // The folder is the working directory, never text on a command line,
         // so Windows Terminal's own parsing (`;` starts a new tab) never sees it.
