@@ -4,14 +4,21 @@
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command as Process;
+use std::sync::mpsc::channel;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tauri_winrt_notification::Toast;
 
 use crate::actions::Desktop;
-use crate::question::QuestionBox;
-use crate::question_toast::QuestionToast;
+use crate::question::{Deliver, QuestionBox, WindowAnswer};
+use crate::question_toast::{QuestionToast, ToastEvent};
+
+/// Where an answer to a button question came from.
+enum Reply {
+    Toast(ToastEvent),
+    Window(usize),
+}
 
 /// A new console window for the PowerShell fallback.
 const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
@@ -69,15 +76,57 @@ impl Desktop for WindowsDesktop {
             return Ok(self.questions.ask(title, question, timeout, show));
         }
         // Buttons carry their index, never the option text, as the action.
-        let (toast, rx) = QuestionToast::show(&self.app_id, title, question, options)
-            .map_err(|e| e.to_string())?;
-        let answer = match rx.recv_timeout(timeout) {
-            Ok(Some(i)) => options.get(i).cloned(),
-            _ => None,
+        let deadline = Instant::now() + timeout;
+        let (tx, rx) = channel::<Reply>();
+        let toast_tx = tx.clone();
+        let on_toast = move |e| {
+            let _ = toast_tx.send(Reply::Toast(e));
         };
-        // The question has ended either way: no button may stay up that
-        // answers nothing.
-        toast.remove();
+        let show_toast =
+            || QuestionToast::show(&self.app_id, title, question, options, on_toast.clone());
+        let mut toast = Some(show_toast().map_err(|e| e.to_string())?);
+        let mut window = None;
+        let answer = loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(Reply::Toast(ToastEvent::Button(i))) | Ok(Reply::Window(i)) => {
+                    break options.get(i).cloned()
+                }
+                Ok(Reply::Toast(ToastEvent::Closed)) => break None,
+                Ok(Reply::Toast(ToastEvent::Body)) => {
+                    // Windows closed the toast. The buttons move to the window.
+                    if let Some(t) = toast.take() {
+                        t.remove();
+                    }
+                    if window.is_some() {
+                        continue;
+                    }
+                    let window_tx = tx.clone();
+                    let deliver: Deliver = Box::new(move |a| match a {
+                        WindowAnswer::Choice(i) => window_tx.send(Reply::Window(i)).is_ok(),
+                        WindowAnswer::Text(_) => false,
+                    });
+                    match self
+                        .questions
+                        .try_open(title, question, options.to_vec(), deliver)
+                    {
+                        Some(open) => {
+                            window = Some(open);
+                            (self.show_question)();
+                        }
+                        // Another question holds the window: put the toast back.
+                        None => toast = show_toast().ok(),
+                    }
+                }
+                Err(_) => break None,
+            }
+        };
+        // The question has ended either way: no button may stay up, on a
+        // toast or in the window, that answers nothing.
+        if let Some(t) = toast {
+            t.remove();
+        }
+        drop(window);
         Ok(answer)
     }
 

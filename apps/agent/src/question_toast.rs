@@ -8,7 +8,6 @@
 //! a click on its buttons reaches nothing.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Receiver};
 
 use windows::core::{h, Interface, HSTRING};
 use windows::Data::Xml::Dom::XmlDocument;
@@ -30,9 +29,20 @@ pub struct QuestionToast {
     toast: ToastNotification,
 }
 
-/// What came back from the toast: a button index, or `None` when the person
-/// closed it.
-pub type Answer = Option<usize>;
+/// The launch argument of a click on the toast body (not on a button).
+pub const BODY_ARGUMENT: &str = "body";
+
+/// What the person did with the toast.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastEvent {
+    /// Clicked the button with this index.
+    Button(usize),
+    /// Clicked the toast body. Windows closes the toast, so the question
+    /// has to go somewhere else to be answered.
+    Body,
+    /// Closed the toast.
+    Closed,
+}
 
 /// The toast XML: title and question as text nodes (so markup stays plain
 /// text), the Reminder scenario, and one button per option whose argument
@@ -45,6 +55,7 @@ pub fn template(
     let doc = XmlDocument::new()?;
     let toast = doc.CreateElement(h!("toast"))?;
     toast.SetAttribute(h!("scenario"), h!("reminder"))?;
+    toast.SetAttribute(h!("launch"), &HSTRING::from(BODY_ARGUMENT))?;
     let visual = doc.CreateElement(h!("visual"))?;
     let binding = doc.CreateElement(h!("binding"))?;
     binding.SetAttribute(h!("template"), h!("ToastGeneric"))?;
@@ -75,33 +86,44 @@ pub fn parse_answer(argument: &str) -> Option<usize> {
     argument.strip_prefix("option")?.parse().ok()
 }
 
+/// What an activation argument means: a button, the body (its launch
+/// argument, or none), or nothing we sent.
+pub fn parse_activation(argument: &str) -> Option<ToastEvent> {
+    if argument.is_empty() || argument == BODY_ARGUMENT {
+        return Some(ToastEvent::Body);
+    }
+    parse_answer(argument).map(ToastEvent::Button)
+}
+
 impl QuestionToast {
-    /// Shows the question. The receiver gets one answer: a button index, or
-    /// `None` when the person closes the toast. A click on the body is not
-    /// an answer and sends nothing.
-    pub fn show(
+    /// Shows the question. `on_event` hears each button click, body click
+    /// and close, on a Windows thread.
+    pub fn show<F>(
         app_id: &str,
         title: &str,
         question: &str,
         options: &[String],
-    ) -> windows::core::Result<(Self, Receiver<Answer>)> {
+        on_event: F,
+    ) -> windows::core::Result<Self>
+    where
+        F: Fn(ToastEvent) + Clone + Send + 'static,
+    {
         let toast =
             ToastNotification::CreateToastNotification(&template(title, question, options)?)?;
         let tag = format!("q{}", NEXT_TAG.fetch_add(1, Ordering::Relaxed));
         toast.SetTag(&HSTRING::from(tag.as_str()))?;
         toast.SetGroup(&HSTRING::from(QUESTION_GROUP))?;
 
-        let (tx, rx) = channel::<Answer>();
-        let closed = tx.clone();
+        let closed = on_event.clone();
         toast.Activated(&TypedEventHandler::new(
             move |_, args: windows::core::Ref<windows::core::IInspectable>| {
-                let answer = args
+                let event = args
                     .as_ref()
                     .and_then(|a| a.cast::<ToastActivatedEventArgs>().ok())
                     .and_then(|a| a.Arguments().ok())
-                    .and_then(|s| parse_answer(&s.to_string()));
-                if let Some(i) = answer {
-                    let _ = tx.send(Some(i));
+                    .and_then(|s| parse_activation(&s.to_string()));
+                if let Some(e) = event {
+                    on_event(e);
                 }
                 Ok(())
             },
@@ -117,7 +139,7 @@ impl QuestionToast {
                         .and_then(|a| a.Reason().ok())
                         .is_some_and(|r| r == ToastDismissalReason::UserCanceled);
                     if user {
-                        let _ = closed.send(None);
+                        closed(ToastEvent::Closed);
                     }
                     Ok(())
                 },
@@ -126,14 +148,11 @@ impl QuestionToast {
 
         ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id))?
             .Show(&toast)?;
-        Ok((
-            Self {
-                app_id: app_id.to_owned(),
-                tag,
-                toast,
-            },
-            rx,
-        ))
+        Ok(Self {
+            app_id: app_id.to_owned(),
+            tag,
+            toast,
+        })
     }
 
     /// Takes the toast off the screen and out of the notification centre.
@@ -179,6 +198,7 @@ mod tests {
         assert!(xml.contains("content=\"&lt;No&gt;\""), "{xml}");
         assert!(xml.contains("arguments=\"option1\""), "{xml}");
         assert!(xml.contains("scenario=\"reminder\""), "{xml}");
+        assert!(xml.contains("launch=\"body\""), "{xml}");
     }
 
     #[test]
@@ -188,5 +208,13 @@ mod tests {
         assert_eq!(parse_answer("Yes"), None);
         assert_eq!(parse_answer("option"), None);
         assert_eq!(parse_answer("optionx"), None);
+    }
+
+    #[test]
+    fn a_body_click_is_told_apart_from_a_button() {
+        assert_eq!(parse_activation("body"), Some(ToastEvent::Body));
+        assert_eq!(parse_activation(""), Some(ToastEvent::Body));
+        assert_eq!(parse_activation("option2"), Some(ToastEvent::Button(2)));
+        assert_eq!(parse_activation("Yes"), None);
     }
 }
