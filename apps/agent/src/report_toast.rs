@@ -53,7 +53,27 @@ impl ReportToasts {
     where
         F: Fn() + Send + 'static,
     {
+        self.show_tagged(app_id, title, body, None, on_click)
+    }
+
+    /// [`Self::show`] with a tag: a newer toast with the same tag replaces
+    /// the older one in the notification centre.
+    pub fn show_tagged<F>(
+        &self,
+        app_id: &str,
+        title: &str,
+        body: &str,
+        tag: Option<&str>,
+        on_click: F,
+    ) -> windows::core::Result<()>
+    where
+        F: Fn() + Send + 'static,
+    {
         let toast = ToastNotification::CreateToastNotification(&template(title, body)?)?;
+        if let Some(tag) = tag {
+            toast.SetTag(&HSTRING::from(tag))?;
+            toast.SetGroup(h!("session-reports"))?;
+        }
         toast.Activated(&TypedEventHandler::new(
             move |_, _: windows::core::Ref<windows::core::IInspectable>| {
                 on_click();

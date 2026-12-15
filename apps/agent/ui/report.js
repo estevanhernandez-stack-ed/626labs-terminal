@@ -7,7 +7,7 @@
   var el = function (id) { return document.getElementById(id); };
   if (!invoke) return;
 
-  var KINDS = { oauth: 'connected app', agent: 'agent key' };
+  var KINDS = { oauth: 'connected app', agent: 'agent key', session: 'session on this machine' };
   var shown = '';
   // Report viewer spec: at most 20 diagrams a report, 50,000 characters each.
   var MAX_DIAGRAMS = 20;

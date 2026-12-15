@@ -181,13 +181,31 @@ pub fn command_line(exe: &Path, args: &[String]) -> Result<String, StartError> {
         let safe = !a.is_empty()
             && a.chars()
                 .all(|c| c.is_ascii_alphanumeric() || "-_/.:".contains(c));
-        if !safe {
+        line.push(' ');
+        if safe {
+            line.push_str(a);
+        } else if quotable_path(a) {
+            // A path the Agent built (the settings file): quoted whole.
+            line.push('"');
+            line.push_str(a);
+            line.push('"');
+        } else {
             return Err(StartError::BadName);
         }
-        line.push(' ');
-        line.push_str(a);
     }
     Ok(line)
+}
+
+/// An absolute path that quoting keeps as one argument: no quote, no
+/// control character, no trailing backslash (it would escape the closing
+/// quote), not a network or device path.
+fn quotable_path(a: &str) -> bool {
+    let b = a.as_bytes();
+    b.len() > 3
+        && b[0].is_ascii_alphabetic()
+        && &b[1..3] == b":\\"
+        && !a.ends_with('\\')
+        && !a.chars().any(|c| c == '"' || c.is_control())
 }
 
 /// A started process.
@@ -200,7 +218,53 @@ pub trait Running: Send {
 
 /// Starts a process in its own console. The real one is [`job::JobLauncher`].
 pub trait Launch: Send + Sync {
-    fn launch(&self, exe: &Path, args: &[String], dir: &Path) -> io::Result<Box<dyn Running>>;
+    /// `env` is added to the Agent's own environment for the child.
+    fn launch(
+        &self,
+        exe: &Path,
+        args: &[String],
+        dir: &Path,
+        env: &[(String, String)],
+    ) -> io::Result<Box<dyn Running>>;
+}
+
+/// The folder for session settings files under the Agent home.
+pub const SETTINGS_DIR: &str = "sessions";
+
+/// The settings file for one session: a single `Stop` hook in exec form
+/// (no shell) that runs this Agent in hook mode with the session id.
+/// With `--settings`, Remote Control stops turning auto-compact on for the
+/// session, so the file turns it back on.
+pub fn hook_settings(agent_exe: &Path, id: u64) -> serde_json::Value {
+    serde_json::json!({
+        "autoCompactEnabled": true,
+        "hooks": {
+            "Stop": [{
+                "hooks": [{
+                    "type": "command",
+                    "command": agent_exe.to_string_lossy(),
+                    "args": [crate::session_inbox::FLAG, id.to_string()],
+                    "timeout": 10
+                }]
+            }]
+        }
+    })
+}
+
+/// A new session token: 32 random bytes as hex.
+fn new_token() -> io::Result<String> {
+    let mut b = [0u8; 32];
+    getrandom::getrandom(&mut b).map_err(|e| io::Error::other(e.to_string()))?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// Equal in time that does not depend on where the strings differ.
+fn same_token(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+            == 0
 }
 
 /// One start in sessions.json.
@@ -214,6 +278,9 @@ pub struct Record {
     pub started_at_ms: u64,
     pub ended_at_ms: Option<u64>,
     pub exit_code: Option<i64>,
+    /// Started with "Send replies as reports".
+    #[serde(default)]
+    pub reports: bool,
 }
 
 /// A session for the Sessions view.
@@ -228,6 +295,8 @@ pub struct View {
 struct Live {
     id: u64,
     process: Box<dyn Running>,
+    /// Only for a session that sends replies as reports. Never on disk.
+    token: Option<String>,
 }
 
 /// The sessions this Agent started.
@@ -247,6 +316,8 @@ impl Sessions {
     /// Reads sessions.json. A start still open there ended with the last
     /// run of the Agent (its job ended it): it is closed now, with no code.
     pub fn new(home: PathBuf, launcher: Box<dyn Launch>) -> Self {
+        // Settings files from the last run belong to ended sessions.
+        let _ = fs::remove_dir_all(home.join(SETTINGS_DIR));
         let mut records = load(&home);
         let now = now_ms();
         for r in records.iter_mut().filter(|r| r.ended_at_ms.is_none()) {
@@ -271,16 +342,34 @@ impl Sessions {
         self
     }
 
-    fn record_ended(&self, ended: Vec<(String, i64)>) {
+    fn record_ended(&self, ended: Vec<(u64, String, i64)>) {
         if ended.is_empty() {
             return;
         }
         self.save();
-        if let Some(log) = &self.log {
-            for (name, code) in ended {
+        for (id, name, code) in ended {
+            let _ = fs::remove_dir_all(self.settings_dir(id));
+            if let Some(log) = &self.log {
                 log.record(&Event::SessionEnded(name, Some(code)));
             }
         }
+    }
+
+    fn settings_dir(&self, id: u64) -> PathBuf {
+        self.home.join(SETTINGS_DIR).join(id.to_string())
+    }
+
+    /// The session name when `id` is running and `token` is its token.
+    pub fn check_drop(&self, id: u64, token: &str) -> Option<String> {
+        let st = self.state.lock().unwrap();
+        let live = st.live.iter().find(|l| l.id == id)?;
+        let ok = live.token.as_deref().is_some_and(|t| same_token(t, token));
+        ok.then(|| {
+            st.records
+                .iter()
+                .find(|r| r.id == id)
+                .map(|r| r.name.clone())
+        })?
     }
 
     /// Starts a session after every check passes. `hhmm` names it.
@@ -291,6 +380,21 @@ impl Sessions {
         mode: &str,
         claude: Option<&Path>,
         hhmm: &str,
+    ) -> Result<View, StartError> {
+        self.start_with(policy, raw_folder, mode, claude, hhmm, None)
+    }
+
+    /// [`Self::start`], and with `report_hook` (this Agent's exe) the
+    /// session sends each reply back as a report: a new token, a settings
+    /// file with the Stop hook, and `--settings` on the command line.
+    pub fn start_with(
+        &self,
+        policy: &Policy,
+        raw_folder: &str,
+        mode: &str,
+        claude: Option<&Path>,
+        hhmm: &str,
+        report_hook: Option<&Path>,
     ) -> Result<View, StartError> {
         let folder = check_folder(policy, raw_folder)?;
         let repo = folder
@@ -308,11 +412,30 @@ impl Sessions {
             self.record_ended(ended);
             return Err(StartError::TooMany);
         }
-        let process = self
-            .launcher
-            .launch(claude, &args, &folder)
-            .map_err(|e| StartError::Launch(e.to_string()))?;
         let id = st.records.iter().map(|r| r.id).max().unwrap_or(0) + 1;
+        let mut args = args;
+        let mut env = Vec::new();
+        let mut token = None;
+        if let Some(exe) = report_hook {
+            let fail = |e: io::Error| StartError::Launch(e.to_string());
+            let t = new_token().map_err(fail)?;
+            let dir = self.settings_dir(id);
+            fs::create_dir_all(&dir).map_err(fail)?;
+            let file = dir.join("settings.json");
+            let body = serde_json::to_vec_pretty(&hook_settings(exe, id)).map_err(io::Error::other);
+            fs::write(&file, body.map_err(fail)?).map_err(fail)?;
+            args.push("--settings".to_owned());
+            args.push(file.to_string_lossy().into_owned());
+            env.push((crate::session_inbox::TOKEN_ENV.to_owned(), t.clone()));
+            token = Some(t);
+        }
+        let process = match self.launcher.launch(claude, &args, &folder, &env) {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = fs::remove_dir_all(self.settings_dir(id));
+                return Err(StartError::Launch(e.to_string()));
+            }
+        };
         let record = Record {
             id,
             repo,
@@ -321,11 +444,12 @@ impl Sessions {
             started_at_ms: now_ms(),
             ended_at_ms: None,
             exit_code: None,
+            reports: token.is_some(),
         };
         st.records.push(record.clone());
         let over = st.records.len().saturating_sub(KEEP);
         st.records.drain(..over);
-        st.live.push(Live { id, process });
+        st.live.push(Live { id, process, token });
         drop(st);
         self.record_ended(ended);
         self.save();
@@ -396,8 +520,8 @@ impl Sessions {
 }
 
 /// Moves ended processes out of `live` and closes their records. Returns
-/// the names and exit codes of those that ended.
-fn reap(st: &mut State) -> Vec<(String, i64)> {
+/// the ids, names and exit codes of those that ended.
+fn reap(st: &mut State) -> Vec<(u64, String, i64)> {
     let mut ended = Vec::new();
     st.live.retain_mut(|l| match l.process.exit_code() {
         Some(code) => {
@@ -412,7 +536,7 @@ fn reap(st: &mut State) -> Vec<(String, i64)> {
         if let Some(r) = st.records.iter_mut().find(|r| r.id == id) {
             r.ended_at_ms = Some(now);
             r.exit_code = Some(code);
-            out.push((r.name.clone(), code));
+            out.push((id, r.name.clone(), code));
         }
     }
     out
@@ -477,6 +601,29 @@ pub mod job {
     fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
         use std::os::windows::ffi::OsStrExt;
         s.encode_wide().chain(Some(0)).collect()
+    }
+
+    /// The Agent's environment plus `extra`, as a sorted UTF-16 block.
+    /// `None` (inherit as is) when there is nothing to add.
+    pub(super) fn env_block(extra: &[(String, String)]) -> Option<Vec<u16>> {
+        use std::os::windows::ffi::OsStrExt;
+        if extra.is_empty() {
+            return None;
+        }
+        let mut vars: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os()
+            .filter(|(k, _)| !extra.iter().any(|(e, _)| k.eq_ignore_ascii_case(e)))
+            .collect();
+        vars.extend(extra.iter().map(|(k, v)| (k.into(), v.into())));
+        vars.sort_by_key(|(k, _)| k.to_ascii_uppercase());
+        let mut block = Vec::new();
+        for (k, v) in vars {
+            block.extend(k.encode_wide());
+            block.push(u16::from(b'='));
+            block.extend(v.encode_wide());
+            block.push(0);
+        }
+        block.push(0);
+        Some(block)
     }
 
     /// One job for the Agent's life. The handle closes when the Agent
@@ -569,7 +716,14 @@ pub mod job {
     }
 
     impl Launch for JobLauncher {
-        fn launch(&self, exe: &Path, args: &[String], dir: &Path) -> io::Result<Box<dyn Running>> {
+        fn launch(
+            &self,
+            exe: &Path,
+            args: &[String],
+            dir: &Path,
+            env: &[(String, String)],
+        ) -> io::Result<Box<dyn Running>> {
+            let block = env_block(env);
             let line = command_line(exe, args)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.reason()))?;
             let app = wide(exe.as_os_str());
@@ -588,7 +742,9 @@ pub mod job {
                     std::ptr::null(),
                     0,
                     CREATE_NEW_CONSOLE | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
-                    std::ptr::null(),
+                    block
+                        .as_ref()
+                        .map_or(std::ptr::null(), |b| b.as_ptr().cast()),
                     dir.as_ptr(),
                     &si,
                     &mut pi,
@@ -625,6 +781,7 @@ mod tests {
     #[derive(Default)]
     struct FakeState {
         launched: Vec<(PathBuf, Vec<String>, PathBuf)>,
+        envs: Vec<Vec<(String, String)>>,
         ended: Vec<u32>,
     }
 
@@ -654,13 +811,18 @@ mod tests {
     }
 
     impl Launch for Fake {
-        fn launch(&self, exe: &Path, args: &[String], dir: &Path) -> io::Result<Box<dyn Running>> {
+        fn launch(
+            &self,
+            exe: &Path,
+            args: &[String],
+            dir: &Path,
+            env: &[(String, String)],
+        ) -> io::Result<Box<dyn Running>> {
             let pid = self.1.fetch_add(1, Ordering::SeqCst) + 100;
-            self.0
-                .lock()
-                .unwrap()
-                .launched
-                .push((exe.into(), args.to_vec(), dir.into()));
+            let mut st = self.0.lock().unwrap();
+            st.launched.push((exe.into(), args.to_vec(), dir.into()));
+            st.envs.push(env.to_vec());
+            drop(st);
             Ok(Box::new(FakeProcess {
                 pid,
                 state: self.0.clone(),
@@ -811,6 +973,158 @@ mod tests {
     }
 
     #[test]
+    fn only_a_plain_absolute_path_is_quoted() {
+        let exe = Path::new(r"C:\c.exe");
+        let ok = r"C:\Users\A B\.626labs\agent\sessions\3\settings.json";
+        assert_eq!(
+            command_line(exe, &["--settings".into(), ok.into()]).unwrap(),
+            format!("\"C:\\c.exe\" --settings \"{ok}\"")
+        );
+        for bad in [
+            "C:\\a\\",
+            "C:\\a\"b",
+            "\\\\server\\share\\x",
+            "\\\\?\\C:\\x",
+            "relative\\x",
+            "C:\\a\nb",
+        ] {
+            assert!(command_line(exe, &[bad.to_owned()]).is_err(), "{bad}");
+        }
+    }
+
+    fn start_reports(s: &Setup) -> View {
+        s.sessions
+            .start_with(
+                &s.policy,
+                &s.root.join("repo-a").display().to_string(),
+                "default",
+                Some(&s.claude),
+                "0942",
+                Some(Path::new(r"C:\Agent\agent.exe")),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn replies_as_reports_add_a_hook_file_and_a_token_in_the_environment() {
+        let s = setup();
+        let v = start_reports(&s);
+        assert!(v.record.reports);
+        let st = s.fake.0.lock().unwrap();
+        let args = &st.launched[0].1;
+        let file = s
+            .home
+            .join("sessions")
+            .join(v.record.id.to_string())
+            .join("settings.json");
+        assert_eq!(
+            &args[args.len() - 2..],
+            ["--settings".to_owned(), file.display().to_string()]
+        );
+        let env = &st.envs[0];
+        assert_eq!(env.len(), 1);
+        assert_eq!(env[0].0, "AGENT_REPORT_TOKEN");
+        let token = env[0].1.clone();
+        assert_eq!(token.len(), 64);
+        drop(st);
+        let body = fs::read_to_string(&file).unwrap();
+        assert!(!body.contains(&token), "the token is never on disk");
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            json,
+            hook_settings(Path::new(r"C:\Agent\agent.exe"), v.record.id)
+        );
+        let hook = &json["hooks"]["Stop"][0]["hooks"][0];
+        assert_eq!(
+            hook["args"],
+            serde_json::json!(["--session-report", v.record.id.to_string()])
+        );
+        assert_eq!(json["autoCompactEnabled"], true);
+        let saved = fs::read_to_string(s.home.join(FILE)).unwrap();
+        assert!(!saved.contains(&token));
+        assert_eq!(
+            s.sessions.check_drop(v.record.id, &token),
+            Some(v.record.name.clone())
+        );
+    }
+
+    #[test]
+    fn a_drop_passes_only_with_the_running_sessions_own_token() {
+        let s = setup();
+        let a = start_reports(&s);
+        let b = start_reports(&s);
+        let plain = start(&s, &s.root.join("repo-a"), "default").unwrap();
+        let tok = |i: usize| s.fake.0.lock().unwrap().envs[i][0].1.clone();
+        let (ta, tb) = (tok(0), tok(1));
+        assert!(
+            s.fake.0.lock().unwrap().envs[2].is_empty(),
+            "no token when off"
+        );
+        assert_eq!(
+            s.sessions.check_drop(a.record.id, &tb),
+            None,
+            "another session's token"
+        );
+        assert_eq!(s.sessions.check_drop(a.record.id, ""), None);
+        assert_eq!(s.sessions.check_drop(99, &ta), None, "unknown id");
+        assert_eq!(
+            s.sessions.check_drop(plain.record.id, ""),
+            None,
+            "a session with the switch off"
+        );
+        assert!(s.sessions.check_drop(b.record.id, &tb).is_some());
+        assert!(s.sessions.stop(a.record.id));
+        assert_eq!(
+            s.sessions.check_drop(a.record.id, &ta),
+            None,
+            "an ended session"
+        );
+        assert!(
+            !s.home
+                .join("sessions")
+                .join(a.record.id.to_string())
+                .exists(),
+            "its file is removed"
+        );
+        assert!(s
+            .home
+            .join("sessions")
+            .join(b.record.id.to_string())
+            .exists());
+    }
+
+    #[test]
+    fn settings_files_from_the_last_run_are_removed_at_start() {
+        let s = setup();
+        start_reports(&s);
+        assert!(s.home.join("sessions").exists());
+        let _again = Sessions::new(s.home.clone(), Box::new(Fake::default()));
+        assert!(!s.home.join("sessions").exists());
+    }
+
+    #[test]
+    fn tokens_are_new_each_time_and_compared_whole() {
+        assert_ne!(new_token().unwrap(), new_token().unwrap());
+        assert!(same_token("abc", "abc"));
+        assert!(!same_token("abc", "abd"));
+        assert!(!same_token("abc", "ab"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_environment_block_adds_the_token_and_keeps_the_rest() {
+        assert!(job::env_block(&[]).is_none());
+        let block = job::env_block(&[("AGENT_REPORT_TOKEN".into(), "abc".into())]).unwrap();
+        let text = String::from_utf16_lossy(&block);
+        assert!(text.ends_with("\0\0"));
+        let vars: Vec<&str> = text.split('\0').filter(|v| !v.is_empty()).collect();
+        assert!(vars.contains(&"AGENT_REPORT_TOKEN=abc"));
+        assert!(vars
+            .iter()
+            .any(|v| v.to_ascii_uppercase().starts_with("PATH=")));
+    }
+
+    #[test]
     fn a_fifth_running_session_is_refused() {
         let s = setup();
         for _ in 0..MAX_RUNNING {
@@ -949,7 +1263,7 @@ mod tests {
         let cmd = PathBuf::from(std::env::var("ComSpec").unwrap());
         let dir = std::env::temp_dir();
         let mut quick = launcher
-            .launch(&cmd, &["/c".into(), "exit".into(), "3".into()], &dir)
+            .launch(&cmd, &["/c".into(), "exit".into(), "3".into()], &dir, &[])
             .unwrap();
         let t = std::time::Instant::now();
         while quick.exit_code().is_none() && t.elapsed().as_secs() < 10 {
@@ -967,6 +1281,7 @@ mod tests {
                     "127.0.0.1".into(),
                 ],
                 &dir,
+                &[],
             )
             .unwrap();
         assert_eq!(slow.exit_code(), None);
@@ -991,6 +1306,7 @@ mod tests {
                     "127.0.0.1".into(),
                 ],
                 &std::env::temp_dir(),
+                &[],
             )
             .unwrap();
         drop(launcher);

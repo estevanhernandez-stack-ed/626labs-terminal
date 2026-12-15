@@ -5,7 +5,7 @@
   var el = function (id) { return document.getElementById(id); };
   if (!invoke) return;
 
-  var KINDS = { oauth: 'connected app', agent: 'agent key' };
+  var KINDS = { oauth: 'connected app', agent: 'agent key', session: 'session on this machine' };
   var last = '';
 
   function when(ms) {

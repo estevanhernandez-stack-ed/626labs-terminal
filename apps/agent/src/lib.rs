@@ -296,6 +296,7 @@ fn list_sessions(app: AppHandle) -> Vec<sessions::View> {
 fn start_session(
     folder: String,
     mode: String,
+    reports: bool,
     policy: State<'_, Arc<RwLock<policy::Loaded>>>,
     app: AppHandle,
 ) -> Result<sessions::View, String> {
@@ -304,13 +305,20 @@ fn start_session(
         .ok_or("sessions are not available on this machine")?;
     let profile = std::env::var_os("USERPROFILE").ok_or("USERPROFILE is not set")?;
     let claude = sessions::find_claude(Path::new(&profile), std::env::var_os("PATH"));
+    // The Stop hook runs this same exe in hook mode.
+    let hook = if reports {
+        Some(std::env::current_exe().map_err(|_| "this Agent's path is not known")?)
+    } else {
+        None
+    };
     let view = s
-        .start(
+        .start_with(
             policy.read().unwrap().policy(),
             &folder,
             &mode,
             claude.as_deref(),
             &sessions::local_hhmm(),
+            hook.as_deref(),
         )
         .map_err(|e| e.reason())?;
     tray::set_sessions(&app, s.running());
@@ -333,6 +341,75 @@ fn stop_all_sessions(app: AppHandle) {
         s.stop_all();
     }
     tray::set_sessions(&app, 0);
+}
+
+/// Every second: show the replies that sessions dropped in the inbox. A
+/// reply passes only with a running session's id and token; every file is
+/// deleted once read.
+#[cfg(windows)]
+fn watch_inbox(app: AppHandle) {
+    use session_inbox::{Refusal, ToastGate};
+    let Some(home) = app.try_state::<AgentHome>().map(|h| h.0.clone()) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let toasts = report_toast::ReportToasts::default();
+        let gate = ToastGate::default();
+        let inbox = home.join(session_inbox::INBOX_DIR);
+        // Replies left from the last run have no session to check against.
+        let _ = std::fs::remove_dir_all(&inbox);
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let Some(sessions) = app.try_state::<Arc<sessions::Sessions>>() else {
+                continue;
+            };
+            let log = app.try_state::<Arc<ActivityLog>>();
+            for drop in session_inbox::take(&inbox) {
+                let shown = drop.and_then(|d| {
+                    let name = sessions.check_drop(d.id, &d.token).ok_or(Refusal::Token)?;
+                    Ok((d, name))
+                });
+                let (d, name) = match shown {
+                    Ok(x) => x,
+                    Err(why) => {
+                        if let Some(log) = &log {
+                            log.record(&Event::SessionReportRefused(why.as_str()));
+                        }
+                        continue;
+                    }
+                };
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|t| t.as_millis())
+                    .unwrap_or(0);
+                let id = format!("session-{}", d.id);
+                let stored = report::Stored {
+                    id: id.clone(),
+                    title: name.clone(),
+                    sender_kind: "session".to_owned(),
+                    sender_name: name.clone(),
+                    at_ms: now as u64,
+                    markdown: session_inbox::report_markdown(&d.text),
+                };
+                if report::save(&home, &stored).is_err() {
+                    continue;
+                }
+                if let Some(log) = &log {
+                    log.record(&Event::SessionReport(name.clone()));
+                }
+                if gate.allow(d.id, now) {
+                    let handle = app.clone();
+                    let _ = toasts.show_tagged(
+                        startup::TOAST_APP_ID,
+                        &format!("New reply: {name}"),
+                        "From a session on this machine. Click to read it.",
+                        Some(&format!("s{}", d.id)),
+                        move || open_report_window(&handle, &id),
+                    );
+                }
+            }
+        }
+    });
 }
 
 /// Every 5 s: notice sessions that ended on their own (logged, saved) and
@@ -431,6 +508,8 @@ pub fn run() {
             app.manage(updater::Pending::default());
             tray::build(app.handle())?;
             watch_sessions(app.handle().clone());
+            #[cfg(windows)]
+            watch_inbox(app.handle().clone());
             updater::spawn(app.handle());
             match connect_home {
                 Some(home) => connect(app.handle(), &home),

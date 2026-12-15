@@ -111,6 +111,10 @@ pub enum Event {
     SessionStarted(String),
     /// It ended, with its exit code when Windows gave one.
     SessionEnded(String, Option<i64>),
+    /// A session's reply was shown as its report. Name only, never text.
+    SessionReport(String),
+    /// An inbox file was refused, with a fixed reason word.
+    SessionReportRefused(&'static str),
 }
 
 impl Event {
@@ -125,6 +129,8 @@ impl Event {
                 format!("approval {} {} {choice}", k.as_str(), id.0)
             }
             Self::SessionStarted(name) => format!("session started {}", log_name(name)),
+            Self::SessionReport(name) => format!("session report {}", log_name(name)),
+            Self::SessionReportRefused(why) => format!("session report refused {why}"),
             Self::SessionEnded(name, code) => match code {
                 Some(c) => format!("session ended {} {c}", log_name(name)),
                 None => format!("session ended {}", log_name(name)),
