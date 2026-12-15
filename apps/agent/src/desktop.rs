@@ -95,7 +95,9 @@ impl Desktop for WindowsDesktop {
                 })
                 .ok();
             };
-            let answer = self.questions.ask(title, question, timeout, show);
+            let answer =
+                self.questions
+                    .ask(title, question, timeout, crate::question::TYPING_HOLD, show);
             if let Some(t) = toast {
                 t.remove();
             }
