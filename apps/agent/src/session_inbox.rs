@@ -1,0 +1,288 @@
+//! The hook side of session reports.
+//!
+//! A Remote Control session started with "Send replies as reports" runs a
+//! Claude Code `Stop` hook: `agent.exe --session-report <id>`, in exec form
+//! (no shell). That process never builds a window. It reads the hook's JSON
+//! on stdin, takes `last_assistant_message`, and drops one file in the
+//! inbox under the Agent home with the session id, the session's token
+//! (from [`TOKEN_ENV`]) and the text. The running Agent checks the token
+//! and shows the text as that session's report.
+//!
+//! Nothing from the hook input is used as a path: the file name is built
+//! from the numeric id and the time. The hook always exits 0 and prints
+//! nothing, so Claude never sees it and never keeps working because of it.
+
+use serde::{Deserialize, Serialize};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+/// The argument that starts the hook mode.
+pub const FLAG: &str = "--session-report";
+/// The environment variable that carries the session's token to the hook.
+pub const TOKEN_ENV: &str = "AGENT_REPORT_TOKEN";
+/// The inbox folder under the Agent home.
+pub const INBOX_DIR: &str = "inbox";
+/// The most stdin the hook reads. A larger input is dropped whole.
+pub const MAX_STDIN: u64 = 1 << 20;
+
+/// One reply, as the hook writes it and the Agent reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Drop {
+    pub id: u64,
+    pub token: String,
+    pub text: String,
+}
+
+#[derive(Deserialize)]
+struct HookInput {
+    #[serde(default)]
+    stop_hook_active: bool,
+    #[serde(default)]
+    last_assistant_message: Option<String>,
+}
+
+/// The reply text from a `Stop` hook's input, or `None` when there is
+/// nothing to send: bad JSON, no text, blank text, or a stop that another
+/// hook forced to continue.
+pub fn reply_text(input: &[u8]) -> Option<String> {
+    let parsed: HookInput = serde_json::from_slice(input).ok()?;
+    if parsed.stop_hook_active {
+        return None;
+    }
+    parsed
+        .last_assistant_message
+        .filter(|t| !t.trim().is_empty())
+}
+
+/// The session id from the argument after [`FLAG`]: digits only.
+pub fn parse_id(raw: &str) -> Option<u64> {
+    if raw.is_empty() || raw.len() > 20 || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse().ok()
+}
+
+/// Writes the drop as `<id>-<ms>.json` in `inbox`. It writes a temp file
+/// first and renames it, so the Agent never reads half a file.
+pub fn write_drop(inbox: &Path, drop: &Drop, now_ms: u128) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(inbox)?;
+    let stem = format!("{}-{}", drop.id, now_ms);
+    let tmp = inbox.join(format!("{stem}.tmp"));
+    let done = inbox.join(format!("{stem}.json"));
+    std::fs::write(&tmp, serde_json::to_vec(drop)?)?;
+    if let Err(e) = std::fs::rename(&tmp, &done) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(done)
+}
+
+/// Reads at most [`MAX_STDIN`] bytes. `None` when the input is larger.
+fn read_capped(mut input: impl Read) -> Option<Vec<u8>> {
+    let mut buf = Vec::new();
+    input
+        .by_ref()
+        .take(MAX_STDIN + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    (buf.len() as u64 <= MAX_STDIN).then_some(buf)
+}
+
+/// One hook run with its inputs passed in, for tests.
+pub fn handle(
+    id_arg: Option<&str>,
+    token: Option<String>,
+    stdin: impl Read,
+    home: &Path,
+    now_ms: u128,
+) -> Option<PathBuf> {
+    let id = parse_id(id_arg?)?;
+    let token = token.filter(|t| !t.is_empty())?;
+    let text = reply_text(&read_capped(stdin)?)?;
+    write_drop(&home.join(INBOX_DIR), &Drop { id, token, text }, now_ms).ok()
+}
+
+/// Returns `Some(exit code)` when the process was started as the hook. Then
+/// the caller exits at once and the app never starts.
+pub fn hook_main(args: impl IntoIterator<Item = String>) -> Option<i32> {
+    let mut args = args.into_iter().skip(1);
+    if args.next().as_deref() != Some(FLAG) {
+        return None;
+    }
+    let id = args.next();
+    if let Some(home) = crate::paths::agent_home_dir_from_env() {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let _ = handle(
+            id.as_deref(),
+            std::env::var(TOKEN_ENV).ok(),
+            std::io::stdin().lock(),
+            &home,
+            now_ms,
+        );
+    }
+    Some(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input(active: bool, text: Option<&str>) -> Vec<u8> {
+        serde_json::json!({
+            "session_id": "abc",
+            "cwd": "C:\\elsewhere",
+            "hook_event_name": "Stop",
+            "stop_hook_active": active,
+            "last_assistant_message": text,
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    #[test]
+    fn takes_the_reply_text() {
+        assert_eq!(
+            reply_text(&input(false, Some("Done. **3** files."))).as_deref(),
+            Some("Done. **3** files.")
+        );
+    }
+
+    #[test]
+    fn sends_nothing_for_a_forced_continue_blank_text_or_bad_json() {
+        assert_eq!(reply_text(&input(true, Some("text"))), None);
+        assert_eq!(reply_text(&input(false, Some("  \n"))), None);
+        assert_eq!(reply_text(&input(false, None)), None);
+        assert_eq!(reply_text(b"not json"), None);
+        assert_eq!(reply_text(b"{}"), None);
+    }
+
+    #[test]
+    fn the_id_is_digits_only() {
+        assert_eq!(parse_id("7"), Some(7));
+        for bad in ["", "-1", "7a", "..\\x", "1 2", "123456789012345678901"] {
+            assert_eq!(parse_id(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn writes_one_finished_file_named_from_the_id_and_time() {
+        let home = tempfile::tempdir().unwrap();
+        let out = handle(
+            Some("4"),
+            Some("tok".into()),
+            &input(false, Some("hi"))[..],
+            home.path(),
+            1234,
+        )
+        .unwrap();
+        assert_eq!(out, home.path().join("inbox").join("4-1234.json"));
+        let names: Vec<_> = std::fs::read_dir(home.path().join("inbox"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names.len(), 1, "no temp file is left");
+        let drop: Drop = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
+        assert_eq!(
+            drop,
+            Drop {
+                id: 4,
+                token: "tok".into(),
+                text: "hi".into()
+            }
+        );
+        let raw = std::fs::read_to_string(&out).unwrap();
+        assert!(!raw.contains("elsewhere"), "the hook's cwd is not kept");
+    }
+
+    #[test]
+    fn writes_nothing_without_a_token_an_id_or_text() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(handle(
+            Some("4"),
+            None,
+            &input(false, Some("hi"))[..],
+            home.path(),
+            1
+        )
+        .is_none());
+        assert!(handle(
+            Some("4"),
+            Some(String::new()),
+            &input(false, Some("hi"))[..],
+            home.path(),
+            1
+        )
+        .is_none());
+        assert!(handle(
+            None,
+            Some("t".into()),
+            &input(false, Some("hi"))[..],
+            home.path(),
+            1
+        )
+        .is_none());
+        assert!(handle(
+            Some("x"),
+            Some("t".into()),
+            &input(false, Some("hi"))[..],
+            home.path(),
+            1
+        )
+        .is_none());
+        assert!(handle(
+            Some("4"),
+            Some("t".into()),
+            &input(true, Some("hi"))[..],
+            home.path(),
+            1
+        )
+        .is_none());
+        assert!(!home.path().join("inbox").exists());
+    }
+
+    #[test]
+    fn drops_an_input_over_the_cap() {
+        let home = tempfile::tempdir().unwrap();
+        let big = "x".repeat(MAX_STDIN as usize);
+        assert!(handle(
+            Some("4"),
+            Some("t".into()),
+            &input(false, Some(&big))[..],
+            home.path(),
+            1
+        )
+        .is_none());
+        let fits = "x".repeat(1000);
+        assert!(handle(
+            Some("4"),
+            Some("t".into()),
+            &input(false, Some(&fits))[..],
+            home.path(),
+            1
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn only_the_flag_starts_the_hook_mode() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(hook_main(args(&["agent.exe"])), None);
+        assert_eq!(hook_main(args(&["agent.exe", "--autostart"])), None);
+        assert_eq!(hook_main(args(&["agent.exe", "x", FLAG])), None);
+    }
+
+    #[test]
+    fn main_exits_in_hook_mode_before_the_app_starts() {
+        let main = include_str!("main.rs").replace("\r\n", "\n");
+        let hook = main
+            .find("session_inbox::hook_main")
+            .expect("main calls hook_main");
+        let run = main.find("agent_lib::run()").expect("main runs the app");
+        assert!(hook < run, "the hook check comes before the app");
+        assert!(main.contains("std::process::exit(code)"));
+    }
+}
