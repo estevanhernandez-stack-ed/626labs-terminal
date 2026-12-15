@@ -24,8 +24,12 @@ pub const DENY: &str = "Deny";
 /// The wait when the person was at the machine.
 pub const WAIT_AT_DESK: Duration = Duration::from_secs(45);
 /// The wait when there was no keyboard or mouse input for [`AWAY_AFTER`].
-/// The most the Lab's 90 s command lease allows, with room for the poll.
-pub const WAIT_AWAY: Duration = Duration::from_secs(80);
+/// The Lab's lease is 90 s from the claim. 70 s leaves 20 s for the
+/// report and its retries, so a prompt never outlasts the lease (no second
+/// delivery, no expired command for an action that ran).
+pub const WAIT_AWAY: Duration = Duration::from_secs(70);
+/// The Lab's command lease, counted from the poll that claims it.
+pub const LAB_LEASE: Duration = Duration::from_secs(90);
 pub const AWAY_AFTER: Duration = Duration::from_secs(120);
 
 /// At most this many prompts per sender kind in [`RATE_WINDOW`].
@@ -194,6 +198,12 @@ mod tests {
         assert!(p
             .body
             .contains("Always allow is off: this is your whole profile"));
+    }
+
+    #[test]
+    fn the_longest_wait_leaves_room_for_the_report_inside_the_lease() {
+        // Report: up to 5 s per call, plus at least one retry.
+        assert!(WAIT_AWAY.max(WAIT_AT_DESK) + Duration::from_secs(15) <= LAB_LEASE);
     }
 
     #[test]
