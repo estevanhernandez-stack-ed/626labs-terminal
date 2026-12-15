@@ -27,7 +27,7 @@ pub const POLICY_FILE: &str = "policy.json";
 pub const POLICY_VERSION: u32 = 1;
 const MAX_PATH_CHARS: usize = 1024;
 
-/// Which of the four actions a sender kind may run.
+/// Which of the five actions a sender kind may run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionSet {
@@ -35,6 +35,14 @@ pub struct ActionSet {
     pub ask_user: bool,
     pub open_file: bool,
     pub open_terminal: bool,
+    /// Added in 0.3.0. A policy.json written before has no field: on, since
+    /// a report only shows text (report viewer spec, decision 2).
+    #[serde(default = "on")]
+    pub show_report: bool,
+}
+
+fn on() -> bool {
+    true
 }
 
 impl ActionSet {
@@ -43,12 +51,14 @@ impl ActionSet {
         ask_user: true,
         open_file: true,
         open_terminal: true,
+        show_report: true,
     };
     pub const NONE: Self = Self {
         show_notification: false,
         ask_user: false,
         open_file: false,
         open_terminal: false,
+        show_report: false,
     };
 
     fn allows(&self, kind: CommandKind) -> bool {
@@ -57,6 +67,7 @@ impl ActionSet {
             CommandKind::AskUser => self.ask_user,
             CommandKind::OpenFile => self.open_file,
             CommandKind::OpenTerminal => self.open_terminal,
+            CommandKind::ShowReport => self.show_report,
             CommandKind::Other => false,
         }
     }
@@ -758,6 +769,20 @@ mod tests {
         fs::write(home.join(POLICY_FILE), r#"{"version":99,"allowedFolders":[],"senders":{"connectedApps":{"showNotification":true,"askUser":true,"openFile":true,"openTerminal":true},"agentKeys":{"showNotification":true,"askUser":true,"openFile":true,"openTerminal":true}}}"#).unwrap();
         assert!(matches!(load_or_create(&home, profile), Loaded::Damaged(_)));
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_policy_from_before_show_report_reads_it_as_on() {
+        let old = r#"{"version":1,"allowedFolders":[],"senders":{"connectedApps":{"showNotification":true,"askUser":true,"openFile":false,"openTerminal":true},"agentKeys":{"showNotification":true,"askUser":true,"openFile":true,"openTerminal":true}}}"#;
+        let p: Policy = serde_json::from_str(old).unwrap();
+        assert!(p.senders.connected_apps.show_report);
+        assert!(p.senders.agent_keys.show_report);
+        assert!(!p.senders.connected_apps.open_file);
+        assert_eq!(p.check_sender("oauth", CommandKind::ShowReport), Ok(()));
+        // Written back, the field is there and the format stays version 1.
+        let text = serde_json::to_string(&p).unwrap();
+        assert!(text.contains("\"showReport\":true"), "{text}");
+        assert!(text.contains("\"version\":1"), "{text}");
     }
 
     #[test]

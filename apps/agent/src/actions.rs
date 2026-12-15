@@ -25,6 +25,7 @@ use crate::approval::{self, Ask, Choice, RateLimit};
 use crate::approval_history;
 use crate::connection::{Command, Executor, Reply};
 use crate::policy::{Loaded, PathKind, Placed, Refusal};
+use crate::report;
 use crate::settings::{self, Grant};
 
 /// How long the Lab's blocking askUser call waits, counted from the send.
@@ -63,6 +64,9 @@ pub trait Desktop: Send + Sync {
     /// Errors when VS Code is not installed.
     fn open_in_vscode(&self, file: &Path, line: Option<u32>) -> Result<(), String>;
     fn open_terminal(&self, folder: &Path) -> Result<(), String>;
+    /// Announces a stored report: a toast whose click opens it in the
+    /// report window.
+    fn announce_report(&self, title: &str, body: &str, report_id: &str) -> Result<(), String>;
     /// Time since the last keyboard or mouse input. Zero when unknown.
     fn idle_time(&self) -> Duration {
         Duration::ZERO
@@ -167,6 +171,25 @@ pub struct Actions {
     policy: Arc<RwLock<Loaded>>,
     desktop: Arc<dyn Desktop>,
     approvals: Option<Approvals>,
+    reports: Option<Reports>,
+}
+
+/// Where reports are kept, and their cap per sender kind.
+pub struct Reports {
+    home: PathBuf,
+    limit: RateLimit,
+}
+
+/// Reports a minute per sender kind (report viewer spec).
+pub const REPORTS_PER_MINUTE: usize = 10;
+
+impl Reports {
+    pub fn new(home: PathBuf) -> Self {
+        Self {
+            home,
+            limit: RateLimit::new(REPORTS_PER_MINUTE),
+        }
+    }
 }
 
 impl Actions {
@@ -176,11 +199,17 @@ impl Actions {
             policy,
             desktop,
             approvals: None,
+            reports: None,
         }
     }
 
     pub fn with_approvals(mut self, approvals: Approvals) -> Self {
         self.approvals = Some(approvals);
+        self
+    }
+
+    pub fn with_reports(mut self, reports: Reports) -> Self {
+        self.reports = Some(reports);
         self
     }
 
@@ -298,6 +327,53 @@ impl Actions {
         match self.desktop.notify(&title, &message) {
             Ok(()) => answered("Shown."),
             Err(_) => failed("The notification"),
+        }
+    }
+
+    fn show_report(&self, c: &Command) -> Reply {
+        let extra = c
+            .args
+            .as_object()
+            .is_some_and(|o| o.keys().any(|k| k != "title" && k != "markdown"));
+        if extra {
+            return refused("showReport takes only title and markdown");
+        }
+        let title = c.args["title"].as_str().unwrap_or("");
+        let markdown = c.args["markdown"].as_str().unwrap_or("");
+        if let Err(reason) = report::check(title, markdown) {
+            return refused(reason);
+        }
+        let Some(reports) = &self.reports else {
+            return refused("this Agent has no reports folder");
+        };
+        if !reports.limit.admit(&c.sender_kind, Instant::now()) {
+            return refused("too many reports; try again in a minute");
+        }
+        let at_ms = approval_history::now_ms();
+        // The Lab's command id when it is a plain id, so a re-delivery saves
+        // over the same file; else one made here.
+        let id = if report::valid_id(&c.id) {
+            c.id.clone()
+        } else {
+            format!("r{at_ms}")
+        };
+        let stored = report::Stored {
+            id: id.clone(),
+            title: title.trim().to_owned(),
+            sender_kind: c.sender_kind.clone(),
+            sender_name: display_text(&c.sender_name, 60),
+            at_ms,
+            markdown: markdown.to_owned(),
+        };
+        if report::save(&reports.home, &stored).is_err() {
+            return failed("Saving the report");
+        }
+        let toast_title = format!("New report: {}", stored.title);
+        let body = format!("From {}. Click to read it.", sender_words(c));
+        match self.desktop.announce_report(&toast_title, &body, &id) {
+            Ok(()) => answered("Shown."),
+            // Stored: the Reports view still has it.
+            Err(_) => answered("Stored. The toast did not show; it is in Reports."),
         }
     }
 
@@ -429,6 +505,7 @@ impl Executor for Actions {
             CommandKind::AskUser => self.ask_user(c),
             CommandKind::OpenFile => self.open_file(c),
             CommandKind::OpenTerminal => self.open_terminal(c),
+            CommandKind::ShowReport => self.show_report(c),
             CommandKind::Other => refused("the Agent does not run that command"),
         }
     }
@@ -499,6 +576,13 @@ mod tests {
         }
         fn idle_time(&self) -> Duration {
             self.idle
+        }
+        fn announce_report(&self, title: &str, body: &str, id: &str) -> Result<(), String> {
+            self.done
+                .lock()
+                .unwrap()
+                .push(format!("report|{title}|{body}|{id}"));
+            Ok(())
         }
     }
 
@@ -1184,6 +1268,123 @@ mod tests {
             .join("home")
             .join(crate::policy::POLICY_FILE)
             .exists());
+    }
+
+    fn reporting(
+        policy: impl FnOnce(&Path) -> Policy,
+    ) -> (tempfile::TempDir, Arc<FakeDesktop>, Actions) {
+        let dir = tempfile::tempdir().unwrap();
+        let desktop = Arc::new(FakeDesktop::default());
+        let policy = Arc::new(RwLock::new(Loaded::Read(policy(dir.path()))));
+        let actions = Actions::new(policy, desktop.clone())
+            .with_reports(Reports::new(dir.path().join("home")));
+        (dir, desktop, actions)
+    }
+
+    fn report_cmd(id: &str, kind: &str, args: Value) -> Command {
+        Command {
+            id: id.into(),
+            ..cmd("showReport", kind, args)
+        }
+    }
+
+    #[test]
+    fn a_report_is_stored_announced_and_answered() {
+        let (dir, desktop, actions) = reporting(Policy::default_for);
+        let r = actions.run(&report_cmd(
+            "abc123",
+            "oauth",
+            json!({ "title": " Weekly ", "markdown": "# Week\n\nAll green." }),
+        ));
+        assert_eq!(r.outcome, Outcome::Answered, "{}", r.response);
+        assert_eq!(r.response, "Shown.");
+        let done = desktop.done.lock().unwrap().clone();
+        assert_eq!(done.len(), 1);
+        assert!(
+            done[0].starts_with("report|New report: Weekly|From "),
+            "{}",
+            done[0]
+        );
+        assert!(done[0].ends_with("|abc123"), "{}", done[0]);
+        let home = dir.path().join("home");
+        let list = report::list(&home);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].title, "Weekly");
+        assert_eq!(list[0].sender_kind, "oauth");
+        let opened = report::open(&home, "abc123").unwrap();
+        assert!(opened.html.contains("<h1>Week</h1>"), "{}", opened.html);
+    }
+
+    #[test]
+    fn bad_reports_are_refused_and_nothing_is_stored() {
+        let (dir, desktop, actions) = reporting(Policy::default_for);
+        for args in [
+            json!({ "markdown": "x" }),
+            json!({ "title": "x" }),
+            json!({ "title": "two\nlines", "markdown": "x" }),
+            json!({ "title": "x", "markdown": "nul\u{0}" }),
+            json!({ "title": "x", "markdown": "x".repeat(report::MARKDOWN_MAX_BYTES + 1) }),
+            json!({ "title": "x", "markdown": "x", "path": "C:\\x" }),
+        ] {
+            let r = actions.run(&report_cmd("a1", "agent", args.clone()));
+            assert_eq!(r.outcome, Outcome::Refused, "{args}");
+        }
+        assert!(desktop.done.lock().unwrap().is_empty());
+        assert!(report::list(&dir.path().join("home")).is_empty());
+    }
+
+    #[test]
+    fn a_report_switched_off_is_refused_before_its_args_are_read() {
+        let (dir, desktop, actions) = reporting(|d| {
+            let mut p = Policy::default_for(d);
+            p.senders.connected_apps.show_report = false;
+            p
+        });
+        let r = actions.run(&report_cmd(
+            "a1",
+            "oauth",
+            json!({ "title": "x", "markdown": "x" }),
+        ));
+        assert_eq!(r.outcome, Outcome::Refused);
+        assert!(
+            r.response.contains("turns that action off"),
+            "{}",
+            r.response
+        );
+        let r = actions.run(&report_cmd(
+            "a2",
+            "agent",
+            json!({ "title": "x", "markdown": "x" }),
+        ));
+        assert_eq!(r.response, "Shown.");
+        assert_eq!(desktop.done.lock().unwrap().len(), 1);
+        assert_eq!(report::list(&dir.path().join("home")).len(), 1);
+    }
+
+    #[test]
+    fn an_eleventh_report_in_a_minute_is_refused() {
+        let (_dir, _desktop, actions) = reporting(Policy::default_for);
+        for i in 0..REPORTS_PER_MINUTE {
+            let r = actions.run(&report_cmd(
+                &format!("r{i}"),
+                "agent",
+                json!({ "title": "x", "markdown": "x" }),
+            ));
+            assert_eq!(r.response, "Shown.");
+        }
+        let r = actions.run(&report_cmd(
+            "r99",
+            "agent",
+            json!({ "title": "x", "markdown": "x" }),
+        ));
+        assert!(r.response.contains("too many reports"), "{}", r.response);
+        // The other sender kind has its own count.
+        let r = actions.run(&report_cmd(
+            "r100",
+            "oauth",
+            json!({ "title": "x", "markdown": "x" }),
+        ));
+        assert_eq!(r.response, "Shown.");
     }
 
     #[test]

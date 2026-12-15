@@ -23,6 +23,9 @@ pub mod policy;
 pub mod question;
 #[cfg(windows)]
 pub mod question_toast;
+pub mod report;
+#[cfg(windows)]
+pub mod report_toast;
 pub mod settings;
 pub mod startup;
 pub mod tray;
@@ -36,7 +39,48 @@ use connection::{Connection, ConnectionView, Executor, Finished, RefuseAll, Timi
 use enroll_flow::{EnrollFlow, EnrollView};
 use identity::KeyStore;
 use question::{PendingQuestion, QuestionBox};
-use tauri::{AppHandle, Manager, State, WindowEvent};
+use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+
+/// The report the report window shows (an id checked by report::valid_id).
+#[derive(Default)]
+pub struct CurrentReport(Mutex<Option<String>>);
+
+/// The report window's label. It is a second window, larger than the main one.
+pub const REPORT_WINDOW: &str = "report";
+
+/// Opens report `id` in the report window, creating the window the first
+/// time. Runs on the main thread: a toast click arrives on a Windows thread.
+fn open_report_window(app: &AppHandle, id: &str) {
+    if !report::valid_id(id) {
+        return;
+    }
+    if let Some(current) = app.try_state::<CurrentReport>() {
+        *current.0.lock().unwrap() = Some(id.to_owned());
+    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let window = match handle.get_webview_window(REPORT_WINDOW) {
+            Some(w) => Some(w),
+            None => WebviewWindowBuilder::new(
+                &handle,
+                REPORT_WINDOW,
+                WebviewUrl::App("report.html".into()),
+            )
+            .title("626 Labs Agent: report")
+            .inner_size(900.0, 700.0)
+            .resizable(true)
+            .build()
+            .ok(),
+        };
+        if let Some(w) = window {
+            // The page asks for the current report again on this event.
+            let _ = w.eval("window.dispatchEvent(new Event('report-changed'));");
+            let _ = w.show();
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+        }
+    });
+}
 
 /// The running connection for the enrolled machine, if any.
 #[derive(Default)]
@@ -100,15 +144,20 @@ fn executor_for(app: &AppHandle) -> Arc<dyn Executor> {
     if let Some(policy) = app.try_state::<Arc<RwLock<policy::Loaded>>>() {
         let questions = Arc::clone(app.state::<Arc<QuestionBox>>().inner());
         let handle = app.clone();
+        let report_handle = app.clone();
         let desktop = desktop::WindowsDesktop::new(
             startup::TOAST_APP_ID,
             questions,
             Box::new(move || tray::show_view(&handle, tray::View::Question)),
+            Arc::new(move |id: &str| open_report_window(&report_handle, id)),
         );
         let mut actions = actions::Actions::new(Arc::clone(policy.inner()), Arc::new(desktop));
         // The approval bar needs the Agent home (to save policy.json) and
         // the profile (for the broad-folder rule).
         let home = app.try_state::<AgentHome>().map(|h| h.0.clone());
+        if let Some(home) = &home {
+            actions = actions.with_reports(actions::Reports::new(home.clone()));
+        }
         if let (Some(home), Some(profile)) = (home, std::env::var_os("USERPROFILE")) {
             let log = app
                 .try_state::<Arc<ActivityLog>>()
@@ -168,6 +217,38 @@ fn recent_approvals(home: State<'_, AgentHome>) -> Vec<approval_history::Entry> 
     approval_history::recent(&home.0)
 }
 
+/// The kept reports for the Reports view, newest first.
+#[tauri::command]
+fn list_reports(home: State<'_, AgentHome>) -> Vec<report::Summary> {
+    report::list(&home.0)
+}
+
+/// Opens a kept report in the report window.
+#[tauri::command]
+fn show_report(id: String, app: AppHandle) {
+    open_report_window(&app, &id);
+}
+
+/// The report the report window should show, rendered and cleaned.
+#[tauri::command]
+fn current_report(
+    home: State<'_, AgentHome>,
+    current: State<'_, CurrentReport>,
+) -> Option<report::Opened> {
+    let id = current.0.lock().unwrap().clone()?;
+    report::open(&home.0, &id)
+}
+
+#[tauri::command]
+fn delete_report(id: String, home: State<'_, AgentHome>) {
+    report::delete(&home.0, &id);
+}
+
+#[tauri::command]
+fn delete_all_reports(home: State<'_, AgentHome>) {
+    report::delete_all(&home.0);
+}
+
 #[tauri::command]
 fn connection_status(slot: State<'_, ConnectionSlot>) -> ConnectionView {
     slot.view()
@@ -206,6 +287,7 @@ pub fn run() {
         }))
         .setup(move |app| {
             app.manage(ConnectionSlot::default());
+            app.manage(CurrentReport::default());
             app.manage(Arc::new(QuestionBox::default()));
             let mut connect_home: Option<PathBuf> = None;
             if let Some(home) = paths::agent_home_dir_from_env() {
@@ -263,6 +345,11 @@ pub fn run() {
             answer_question,
             choose_answer,
             recent_approvals,
+            list_reports,
+            show_report,
+            current_report,
+            delete_report,
+            delete_all_reports,
             get_settings,
             save_settings
         ])

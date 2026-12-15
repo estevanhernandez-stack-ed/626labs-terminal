@@ -9,7 +9,8 @@
     ['showNotification', 'Show a notification'],
     ['askUser', 'Ask a question'],
     ['openFile', 'Open a file in an allowed folder'],
-    ['openTerminal', 'Open a terminal at a folder']
+    ['openTerminal', 'Open a terminal at a folder'],
+    ['showReport', 'Show a report']
   ];
   var KINDS = ['connectedApps', 'agentKeys'];
   var STATUS = {
