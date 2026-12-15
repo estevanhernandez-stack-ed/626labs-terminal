@@ -26,6 +26,7 @@ pub mod question_toast;
 pub mod report;
 #[cfg(windows)]
 pub mod report_toast;
+pub mod sessions;
 pub mod settings;
 pub mod startup;
 pub mod tray;
