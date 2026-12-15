@@ -30,7 +30,7 @@ pub type ShowReport = Arc<dyn Fn(&str) + Send + Sync>;
 pub struct WindowsDesktop {
     app_id: String,
     questions: Arc<QuestionBox>,
-    show_question: Box<dyn Fn() + Send + Sync>,
+    show_question: Arc<dyn Fn() + Send + Sync>,
     show_report: ShowReport,
     report_toasts: ReportToasts,
 }
@@ -45,7 +45,7 @@ impl WindowsDesktop {
         Self {
             app_id: app_id.to_owned(),
             questions,
-            show_question,
+            show_question: Arc::from(show_question),
             show_report,
             report_toasts: ReportToasts::default(),
         }
@@ -81,8 +81,25 @@ impl Desktop for WindowsDesktop {
         timeout: Duration,
     ) -> Result<Option<String>, String> {
         if options.is_empty() {
-            let show = || (self.show_question)();
-            return Ok(self.questions.ask(title, question, timeout, show));
+            // The window holds the text box. Once the question is in it, a
+            // toast points at it too; a click on the toast brings the window
+            // up. The toast goes when the question ends.
+            let mut toast = None;
+            let again = Arc::clone(&self.show_question);
+            let show = || {
+                (self.show_question)();
+                toast = QuestionToast::show(&self.app_id, title, question, &[], move |e| {
+                    if e == ToastEvent::Body {
+                        again();
+                    }
+                })
+                .ok();
+            };
+            let answer = self.questions.ask(title, question, timeout, show);
+            if let Some(t) = toast {
+                t.remove();
+            }
+            return Ok(answer);
         }
         // Buttons carry their index, never the option text, as the action.
         let deadline = Instant::now() + timeout;
