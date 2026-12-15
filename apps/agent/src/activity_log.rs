@@ -26,6 +26,7 @@ pub enum CommandKind {
     AskUser,
     OpenFile,
     OpenTerminal,
+    ShowReport,
     Other,
 }
 
@@ -38,6 +39,7 @@ impl CommandKind {
             "askUser" => Self::AskUser,
             "openFile" => Self::OpenFile,
             "openTerminal" => Self::OpenTerminal,
+            "showReport" => Self::ShowReport,
             _ => Self::Other,
         }
     }
@@ -48,6 +50,7 @@ impl CommandKind {
             Self::AskUser => "askUser",
             Self::OpenFile => "openFile",
             Self::OpenTerminal => "openTerminal",
+            Self::ShowReport => "showReport",
             Self::Other => "other",
         }
     }

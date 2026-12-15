@@ -13,6 +13,7 @@ use tauri_winrt_notification::Toast;
 use crate::actions::Desktop;
 use crate::question::{Deliver, QuestionBox, WindowAnswer};
 use crate::question_toast::{QuestionToast, ToastEvent};
+use crate::report_toast::ReportToasts;
 
 /// Where an answer to a button question came from.
 enum Reply {
@@ -23,10 +24,15 @@ enum Reply {
 /// A new console window for the PowerShell fallback.
 const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
 
+/// Opens a stored report by id in the report window.
+pub type ShowReport = Arc<dyn Fn(&str) + Send + Sync>;
+
 pub struct WindowsDesktop {
     app_id: String,
     questions: Arc<QuestionBox>,
     show_question: Box<dyn Fn() + Send + Sync>,
+    show_report: ShowReport,
+    report_toasts: ReportToasts,
 }
 
 impl WindowsDesktop {
@@ -34,11 +40,14 @@ impl WindowsDesktop {
         app_id: &str,
         questions: Arc<QuestionBox>,
         show_question: Box<dyn Fn() + Send + Sync>,
+        show_report: ShowReport,
     ) -> Self {
         Self {
             app_id: app_id.to_owned(),
             questions,
             show_question,
+            show_report,
+            report_toasts: ReportToasts::default(),
         }
     }
 }
@@ -181,6 +190,14 @@ impl Desktop for WindowsDesktop {
         // Both are milliseconds since start; the subtraction wraps as they do.
         let now = unsafe { GetTickCount() };
         Duration::from_millis(u64::from(now.wrapping_sub(info.dwTime)))
+    }
+
+    fn announce_report(&self, title: &str, body: &str, report_id: &str) -> Result<(), String> {
+        let open = Arc::clone(&self.show_report);
+        let id = report_id.to_owned();
+        self.report_toasts
+            .show(&self.app_id, title, body, move || open(&id))
+            .map_err(|e| e.to_string())
     }
 
     fn open_terminal(&self, folder: &Path) -> Result<(), String> {

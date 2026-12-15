@@ -119,13 +119,28 @@ pub fn prompt(ask: &Ask) -> Prompt {
     }
 }
 
-/// Caps prompts per sender kind, so a sender cannot flood the screen.
-#[derive(Default)]
+/// Caps prompts (or reports) per sender kind in [`RATE_WINDOW`], so a sender
+/// cannot flood the screen.
 pub struct RateLimit {
+    limit: usize,
     recent: Mutex<HashMap<String, VecDeque<Instant>>>,
 }
 
+impl Default for RateLimit {
+    /// The approval bar's cap, [`RATE_LIMIT`].
+    fn default() -> Self {
+        Self::new(RATE_LIMIT)
+    }
+}
+
 impl RateLimit {
+    pub fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            recent: Mutex::new(HashMap::new()),
+        }
+    }
+
     /// True when another prompt may open for this sender kind now; it then
     /// counts against the cap.
     pub fn admit(&self, lab_sender_kind: &str, now: Instant) -> bool {
@@ -137,7 +152,7 @@ impl RateLimit {
         {
             times.pop_front();
         }
-        if times.len() >= RATE_LIMIT {
+        if times.len() >= self.limit {
             return false;
         }
         times.push_back(now);

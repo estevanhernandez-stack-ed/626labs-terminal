@@ -9,6 +9,7 @@
   <body>
     <nav>
       <a href="#status">Status</a>
+      <a href="#reports">Reports</a>
       <a href="#settings">Settings</a>
     </nav>
     <main>
@@ -43,6 +44,15 @@
         <p id="question-sent" role="status" hidden></p>
         <p id="question-none" hidden>No question is waiting.</p>
       </section>
+      <section id="reports" data-view hidden>
+        <h1>Reports</h1>
+        <p id="rep-none" class="help">No reports yet. When an agent sends one, it shows here and opens in its own window.</p>
+        <ul id="rep-list" class="reports"></ul>
+        <div class="actions">
+          <button id="rep-clear" type="button" class="quiet" hidden>Delete all</button>
+        </div>
+      </section>
+
       <section id="settings" data-view hidden>
         <h1>Settings</h1>
 
@@ -86,6 +96,7 @@
     <script src="enroll.js"></script>
     <script src="question.js"></script>
     <script src="approvals.js"></script>
+    <script src="reports.js"></script>
     <script src="settings.js"></script>
   </body>
 </html>

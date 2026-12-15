@@ -1,4 +1,4 @@
-//! The tray icon: Status, Settings, the update item and Quit.
+//! The tray icon: Status, Reports, Settings, the update item and Quit.
 //!
 //! Status and Settings open the one main window at that view. Closing the
 //! window hides it; the Agent keeps running in the tray until Quit.
@@ -16,6 +16,7 @@ use crate::activity_log::{ActivityLog, Event};
 /// Menu item ids.
 pub const STATUS_ID: &str = "status";
 pub const SETTINGS_ID: &str = "settings";
+pub const REPORTS_ID: &str = "reports";
 pub const QUIT_ID: &str = "quit";
 
 /// The views of the main window, selected by the URL hash.
@@ -23,6 +24,8 @@ pub const QUIT_ID: &str = "quit";
 pub enum View {
     Status,
     Settings,
+    /// The kept reports.
+    Reports,
     /// A free-text question waiting for an answer.
     Question,
 }
@@ -32,6 +35,7 @@ impl View {
         match self {
             View::Status => "status",
             View::Settings => "settings",
+            View::Reports => "reports",
             View::Question => "question",
         }
     }
@@ -51,6 +55,7 @@ pub fn action_for(menu_id: &str) -> TrayAction {
     match menu_id {
         STATUS_ID => TrayAction::Show(View::Status),
         SETTINGS_ID => TrayAction::Show(View::Settings),
+        REPORTS_ID => TrayAction::Show(View::Reports),
         updater::UPDATE_ID => TrayAction::Update,
         QUIT_ID => TrayAction::Quit,
         _ => TrayAction::Ignore,
@@ -78,6 +83,7 @@ pub fn set_status<R: Runtime>(app: &AppHandle<R>, label: &str) {
 pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, STATUS_ID, "Status", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, SETTINGS_ID, "Settings", true, None::<&str>)?;
+    let reports = MenuItem::with_id(app, REPORTS_ID, "Reports", true, None::<&str>)?;
     // Disabled until an update is downloaded (updater.rs).
     let update = MenuItem::with_id(
         app,
@@ -88,7 +94,10 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     )?;
     let quit = MenuItem::with_id(app, QUIT_ID, "Quit", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&status, &settings, &update, &separator, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[&status, &reports, &settings, &update, &separator, &quit],
+    )?;
     app.manage(updater::UpdateItem(update));
 
     let mut tray = TrayIconBuilder::with_id("main")
@@ -121,6 +130,7 @@ mod tests {
     fn maps_each_menu_item() {
         assert_eq!(action_for("status"), TrayAction::Show(View::Status));
         assert_eq!(action_for("settings"), TrayAction::Show(View::Settings));
+        assert_eq!(action_for("reports"), TrayAction::Show(View::Reports));
         assert_eq!(action_for("quit"), TrayAction::Quit);
         assert_eq!(action_for("update"), TrayAction::Update);
         assert_eq!(action_for("anything else"), TrayAction::Ignore);
@@ -128,7 +138,7 @@ mod tests {
 
     #[test]
     fn view_hashes_are_fixed_words() {
-        for view in [View::Status, View::Settings, View::Question] {
+        for view in [View::Status, View::Settings, View::Reports, View::Question] {
             assert!(view.hash().bytes().all(|b| b.is_ascii_lowercase()));
         }
     }

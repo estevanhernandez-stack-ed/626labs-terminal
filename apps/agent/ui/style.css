@@ -57,3 +57,28 @@ ul.appr li { display: flex; justify-content: space-between; gap: 0.5rem; padding
 ul.appr li .when { color: var(--fg-3); font-family: var(--font-mono); font-size: 0.75rem; }
 ul.appr li .deny { color: var(--danger); }
 ul.appr li .always { color: var(--teal); }
+ul.reports { list-style: none; margin: 0; padding: 0; }
+ul.reports li { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; padding: 0.4rem 0; border-bottom: 1px solid var(--border-1); }
+button.link { background: transparent; color: var(--fg-1); border: 0; padding: 0; text-align: left; font-weight: 400; display: flex; flex-direction: column; gap: 0.1rem; flex: 1; }
+button.link:hover .rep-title { color: var(--cyan); }
+.rep-title { font-family: var(--font-display); }
+.when { color: var(--fg-3); font-family: var(--font-mono); font-size: 0.75rem; }
+/* The report window. */
+.report-page main { max-width: 860px; margin: 0 auto; }
+.report-head { border-bottom: 1px solid var(--border-1); margin-bottom: 1rem; }
+.report { line-height: 1.55; color: var(--fg-2); }
+.report h1, .report h2, .report h3, .report h4 { font-family: var(--font-display); color: var(--fg-1); margin: 1.2rem 0 0.5rem; }
+.report h1 { font-size: 1.35rem; }
+.report h2 { font-size: 1.15rem; }
+.report h3 { font-size: 1rem; }
+.report a { color: inherit; }
+.report code { font-family: var(--font-mono); font-size: 0.85em; background: var(--bg-1); padding: 0.05rem 0.3rem; border-radius: 4px; }
+.report pre { background: var(--bg-1); border: 1px solid var(--border-1); border-radius: 8px; padding: 0.75rem 1rem; overflow-x: auto; }
+.report pre code { background: none; padding: 0; }
+.report pre.mermaid { font-family: var(--font-mono); font-size: 0.85rem; white-space: pre; }
+.report table { border-collapse: collapse; margin: 0.75rem 0; }
+.report th, .report td { border: 1px solid var(--border-2); padding: 0.35rem 0.6rem; text-align: left; }
+.report th { color: var(--fg-1); background: var(--bg-1); }
+.report blockquote { margin: 0.75rem 0; padding: 0.25rem 1rem; border-left: 3px solid var(--cyan); color: var(--fg-3); }
+.report .address { color: var(--fg-3); font-family: var(--font-mono); font-size: 0.8em; word-break: break-all; user-select: all; }
+.report hr { border: 0; border-top: 1px solid var(--border-2); }

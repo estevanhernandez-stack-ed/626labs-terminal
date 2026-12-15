@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "report",
+  "description": "The report window. Core defaults only; it calls current_report to read the cleaned report.",
+  "windows": ["report"],
+  "permissions": ["core:default"]
+}
