@@ -289,6 +289,46 @@ fn lexically_within(path: &Path, root: &Path) -> bool {
     !r.is_empty() && p.len() >= r.len() && p[..r.len()] == r[..]
 }
 
+/// Folders under a drive that hold the system or installed programs.
+const SYSTEM_FOLDERS: [&str; 4] = [
+    "WINDOWS",
+    "PROGRAM FILES",
+    "PROGRAM FILES (X86)",
+    "PROGRAMDATA",
+];
+
+/// Why a folder is too broad to be an allowed folder, or `None` when it is
+/// fine. One click must never open a whole profile: the profile itself, a
+/// folder that holds it, anything in AppData or in a dot folder of the
+/// profile (`.ssh`, `.aws`, `.626labs`), a whole drive, and the system and
+/// program folders. Both paths should be resolved (canonical) forms.
+pub fn broad_folder_reason(folder: &Path, user_profile: &Path) -> Option<&'static str> {
+    let f = normalized_parts(folder);
+    let profile = normalized_parts(user_profile);
+    if f.len() <= 1 {
+        return Some("a whole drive cannot be an allowed folder");
+    }
+    if f.get(1)
+        .is_some_and(|top| SYSTEM_FOLDERS.contains(&top.as_str()))
+    {
+        return Some("system and program folders cannot be allowed folders");
+    }
+    if !profile.is_empty() && lexically_within(user_profile, folder) {
+        return Some("this is your whole profile, or a folder that holds it");
+    }
+    if lexically_within(folder, user_profile) {
+        if let Some(first) = f.get(profile.len()) {
+            if first == "APPDATA" {
+                return Some("folders in AppData cannot be allowed folders");
+            }
+            if first.starts_with('.') {
+                return Some("hidden dot folders in your profile cannot be allowed folders");
+            }
+        }
+    }
+    None
+}
+
 /// What loading found. The status line says which.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Loaded {
@@ -350,6 +390,45 @@ mod tests {
             allowed_folders: vec![folder.to_path_buf()],
             ..Policy::default_for(Path::new(r"C:\Users\someone"))
         }
+    }
+
+    #[test]
+    fn broad_folders_are_named_and_narrow_ones_pass() {
+        let profile = Path::new(r"C:\Users\someone");
+        for broad in [
+            r"C:\",
+            r"C:\Users",
+            r"C:\Users\someone",
+            r"C:\USERS\SOMEONE",
+            r"C:\Users\someone\AppData",
+            r"C:\Users\someone\AppData\Local\Temp",
+            r"C:\Users\someone\.ssh",
+            r"C:\Users\someone\.626labs\agent",
+            r"C:\Windows\System32",
+            r"D:\Program Files\App",
+            r"C:\Program Files (x86)",
+            r"C:\ProgramData\x",
+        ] {
+            assert!(
+                broad_folder_reason(Path::new(broad), profile).is_some(),
+                "{broad}"
+            );
+        }
+        for fine in [
+            r"C:\Users\someone\Projects",
+            r"C:\Users\someone\Projects\app\.github",
+            r"C:\Users\someone\Documents",
+            r"C:\Users\other",
+            r"D:\Work",
+        ] {
+            assert_eq!(
+                broad_folder_reason(Path::new(fine), profile),
+                None,
+                "{fine}"
+            );
+        }
+        // The long form compares the same.
+        assert!(broad_folder_reason(Path::new(r"\\?\C:\Users\someone"), profile).is_some());
     }
 
     #[test]

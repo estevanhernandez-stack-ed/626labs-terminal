@@ -128,7 +128,8 @@ fn save_settings(
     policy: State<'_, Arc<RwLock<policy::Loaded>>>,
     home: State<'_, AgentHome>,
 ) -> Result<settings::SettingsView, String> {
-    let saved = settings::save(&home.0, &change)?;
+    let profile = std::env::var_os("USERPROFILE").ok_or("USERPROFILE is not set")?;
+    let saved = settings::save(&home.0, &change, std::path::Path::new(&profile))?;
     let view = settings::view(&saved);
     *policy.write().unwrap() = saved;
     Ok(view)
