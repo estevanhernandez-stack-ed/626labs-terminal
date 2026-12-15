@@ -49,7 +49,13 @@ pub struct CurrentReport(Mutex<Option<String>>);
 pub const REPORT_WINDOW: &str = "report";
 
 /// Opens report `id` in the report window, creating the window the first
-/// time. Runs on the main thread: a toast click arrives on a Windows thread.
+/// time.
+///
+/// The work runs on its own thread, never on the main thread. On Windows a
+/// webview built from the main thread (a sync command, an event handler, or
+/// `run_on_main_thread`) comes up blank: WebView2 never attaches (found live
+/// on 0.3.0). Tauri's builder sends the work to the main thread itself and
+/// waits for it.
 fn open_report_window(app: &AppHandle, id: &str) {
     if !report::valid_id(id) {
         return;
@@ -58,7 +64,7 @@ fn open_report_window(app: &AppHandle, id: &str) {
         *current.0.lock().unwrap() = Some(id.to_owned());
     }
     let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
+    std::thread::spawn(move || {
         let window = match handle.get_webview_window(REPORT_WINDOW) {
             Some(w) => Some(w),
             None => WebviewWindowBuilder::new(
@@ -361,4 +367,21 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running the 626 Labs Agent");
+}
+
+#[cfg(test)]
+mod tests {
+    /// A webview built from the main thread comes up blank on Windows (0.3.0
+    /// shipped that way). The report window must be built off it.
+    #[test]
+    fn the_report_window_is_never_built_on_the_main_thread() {
+        let src = include_str!("lib.rs");
+        let start = src.find("fn open_report_window").unwrap();
+        let body = &src[start..start + src[start..].find("\n}\n").unwrap()];
+        assert!(body.contains("std::thread::spawn"), "{body}");
+        assert!(
+            !body.contains(&["run_on", "_main_thread"].concat()),
+            "{body}"
+        );
+    }
 }
