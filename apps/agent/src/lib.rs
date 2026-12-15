@@ -375,7 +375,8 @@ mod tests {
     /// shipped that way). The report window must be built off it.
     #[test]
     fn the_report_window_is_never_built_on_the_main_thread() {
-        let src = include_str!("lib.rs");
+        // CI checks out with CRLF line endings.
+        let src = include_str!("lib.rs").replace("\r\n", "\n");
         let start = src.find("fn open_report_window").unwrap();
         let body = &src[start..start + src[start..].find("\n}\n").unwrap()];
         assert!(body.contains("std::thread::spawn"), "{body}");
