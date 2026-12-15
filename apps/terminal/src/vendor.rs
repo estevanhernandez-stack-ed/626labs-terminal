@@ -1,0 +1,38 @@
+//! Pins the vendored xterm files. A changed byte fails the test.
+
+#[cfg(test)]
+mod tests {
+    use sha2::{Digest, Sha256};
+    use std::fs;
+    use std::path::Path;
+
+    const PINS: [(&str, &str); 3] = [
+        (
+            "xterm.js",
+            "1f991ac3b4b283ebf96e60ae23a00a52765dd3a2e46fa6fdda9f1aab032f7495",
+        ),
+        (
+            "xterm.css",
+            "ba8e6985669488981ccf40c0cefe3aba80722cb6c92de7ad628b0bd717faf2b6",
+        ),
+        (
+            "addon-fit.js",
+            "bdaefa370b1bfc42ee88d46fe6072400902a4d4b2d45cd93438dda9b23c97089",
+        ),
+    ];
+
+    #[test]
+    fn the_vendored_xterm_files_are_the_pinned_ones() {
+        for (name, want) in PINS {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("ui/vendor")
+                .join(name);
+            let bytes = fs::read(&path).unwrap_or_else(|_| panic!("ui/vendor/{name} is bundled"));
+            let hex: String = Sha256::digest(&bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            assert_eq!(hex, want, "ui/vendor/{name} changed");
+        }
+    }
+}
