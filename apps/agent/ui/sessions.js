@@ -56,7 +56,7 @@
       title.appendChild(state);
       var meta = document.createElement('div');
       meta.className = 'when';
-      meta.textContent = s.repo + ', ' + (MODES[s.mode] || s.mode) + ', ' + when(s.startedAtMs);
+      meta.textContent = s.repo + ', ' + (MODES[s.mode] || s.mode) + (s.reports ? ', replies as reports' : '') + ', ' + when(s.startedAtMs);
       info.appendChild(title);
       info.appendChild(meta);
       li.appendChild(info);
@@ -84,7 +84,7 @@
     busy = true;
     el('ses-start').disabled = true;
     say('Starting.');
-    invoke('start_session', { folder: folder, mode: el('ses-mode').value }).then(function (s) {
+    invoke('start_session', { folder: folder, mode: el('ses-mode').value, reports: el('ses-reports').checked }).then(function (s) {
       say('Started ' + s.name + '. Answer any prompt in its console, then open it in the Claude app.');
     }, function (e) {
       say('Not started: ' + e + '.');

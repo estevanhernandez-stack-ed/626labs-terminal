@@ -78,6 +78,90 @@ pub fn write_drop(inbox: &Path, drop: &Drop, now_ms: u128) -> std::io::Result<Pa
     Ok(done)
 }
 
+/// The most inbox files read in one pass. The rest wait for the next.
+pub const MAX_PER_PASS: usize = 50;
+/// An inbox file larger than this is deleted unread.
+pub const MAX_FILE: u64 = 2 * MAX_STDIN;
+/// The most toasts per session in a minute. Reports still update.
+pub const TOASTS_PER_MINUTE: usize = 6;
+
+/// Why an inbox file was not shown. Fixed words for the log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// Too large, unreadable or not a drop.
+    BadFile,
+    /// No running session with that id and that token.
+    Token,
+}
+
+impl Refusal {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BadFile => "bad-file",
+            Self::Token => "token",
+        }
+    }
+}
+
+/// Takes up to [`MAX_PER_PASS`] finished files from the inbox, oldest name
+/// first, and deletes each one it reads, good or bad. Temp files are left
+/// for the hook to finish.
+pub fn take(inbox: &Path) -> Vec<Result<Drop, Refusal>> {
+    let Ok(entries) = std::fs::read_dir(inbox) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    files.sort();
+    files.truncate(MAX_PER_PASS);
+    files
+        .into_iter()
+        .map(|p| {
+            let small =
+                std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file() && m.len() <= MAX_FILE);
+            let read = small.then(|| std::fs::read(&p).ok()).flatten();
+            let _ = std::fs::remove_file(&p);
+            read.and_then(|b| serde_json::from_slice::<Drop>(&b).ok())
+                .ok_or(Refusal::BadFile)
+        })
+        .collect()
+}
+
+/// The reply as report Markdown: cut to the report limit at a character
+/// edge, with a line that says so.
+pub fn report_markdown(text: &str) -> String {
+    let max = crate::report::MARKDOWN_MAX_BYTES;
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let note = "\n\n*Cut to 256 KB.*";
+    let mut end = max - note.len();
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{note}", &text[..end])
+}
+
+/// At most [`TOASTS_PER_MINUTE`] toasts per session.
+#[derive(Default)]
+pub struct ToastGate(std::sync::Mutex<std::collections::HashMap<u64, Vec<u128>>>);
+
+impl ToastGate {
+    pub fn allow(&self, id: u64, now_ms: u128) -> bool {
+        let mut map = self.0.lock().unwrap();
+        let times = map.entry(id).or_default();
+        times.retain(|t| now_ms.saturating_sub(*t) < 60_000);
+        if times.len() >= TOASTS_PER_MINUTE {
+            return false;
+        }
+        times.push(now_ms);
+        true
+    }
+}
+
 /// Reads at most [`MAX_STDIN`] bytes. `None` when the input is larger.
 fn read_capped(mut input: impl Read) -> Option<Vec<u8>> {
     let mut buf = Vec::new();
@@ -273,6 +357,80 @@ mod tests {
         assert_eq!(hook_main(args(&["agent.exe"])), None);
         assert_eq!(hook_main(args(&["agent.exe", "--autostart"])), None);
         assert_eq!(hook_main(args(&["agent.exe", "x", FLAG])), None);
+    }
+
+    #[test]
+    fn take_reads_and_deletes_every_finished_file() {
+        let home = tempfile::tempdir().unwrap();
+        let inbox = home.path().join("inbox");
+        let d = Drop {
+            id: 1,
+            token: "t".into(),
+            text: "a".into(),
+        };
+        write_drop(&inbox, &d, 5).unwrap();
+        std::fs::write(inbox.join("2-6.json"), b"not a drop").unwrap();
+        std::fs::write(inbox.join("3-7.tmp"), b"half").unwrap();
+        let got = take(&inbox);
+        assert_eq!(got, vec![Ok(d), Err(Refusal::BadFile)]);
+        let left: Vec<_> = std::fs::read_dir(&inbox)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["3-7.tmp"], "the unfinished temp file waits");
+        assert!(take(&home.path().join("none")).is_empty());
+    }
+
+    #[test]
+    fn a_large_file_is_deleted_unread() {
+        let home = tempfile::tempdir().unwrap();
+        let inbox = home.path().join("inbox");
+        std::fs::create_dir_all(&inbox).unwrap();
+        std::fs::write(inbox.join("1-1.json"), vec![b' '; MAX_FILE as usize + 1]).unwrap();
+        assert_eq!(take(&inbox), vec![Err(Refusal::BadFile)]);
+        assert_eq!(std::fs::read_dir(&inbox).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_flood_is_read_in_passes_of_fifty() {
+        let home = tempfile::tempdir().unwrap();
+        let inbox = home.path().join("inbox");
+        for i in 0..200u128 {
+            write_drop(
+                &inbox,
+                &Drop {
+                    id: 1,
+                    token: "t".into(),
+                    text: "x".into(),
+                },
+                1000 + i,
+            )
+            .unwrap();
+        }
+        assert_eq!(take(&inbox).len(), MAX_PER_PASS);
+        assert_eq!(std::fs::read_dir(&inbox).unwrap().count(), 150);
+    }
+
+    #[test]
+    fn a_long_reply_is_cut_with_a_note() {
+        let short = "hello";
+        assert_eq!(report_markdown(short), short);
+        let long = "é".repeat(crate::report::MARKDOWN_MAX_BYTES);
+        let cut = report_markdown(&long);
+        assert!(cut.len() <= crate::report::MARKDOWN_MAX_BYTES);
+        assert!(cut.ends_with("*Cut to 256 KB.*"));
+        assert!(crate::report::check("t", &cut).is_ok());
+    }
+
+    #[test]
+    fn toasts_are_capped_per_session_per_minute() {
+        let gate = ToastGate::default();
+        for i in 0..TOASTS_PER_MINUTE as u128 {
+            assert!(gate.allow(1, i));
+        }
+        assert!(!gate.allow(1, 100));
+        assert!(gate.allow(2, 100), "another session has its own count");
+        assert!(gate.allow(1, 60_001), "a minute later it shows again");
     }
 
     #[test]
