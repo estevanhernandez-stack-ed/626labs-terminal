@@ -3,7 +3,9 @@
 //! policy.json changes only here, from the window on this machine. The Lab
 //! never writes it. A save checks every folder before anything is written:
 //! the same path text rules as a command's path, then the folder must exist,
-//! must not be a drive root, and must not lead elsewhere through a link.
+//! must not be too broad (a drive, the profile or a folder holding it,
+//! AppData, a dot folder of the profile, system folders), and must not lead
+//! elsewhere through a link.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,7 +13,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::actions::plain_path;
-use crate::policy::{self, check_path_text, Loaded, Policy, Senders, POLICY_VERSION};
+use crate::policy::{
+    self, broad_folder_reason, check_path_text, Loaded, Policy, Senders, POLICY_VERSION,
+};
 
 /// At most this many allowed folders.
 pub const MAX_FOLDERS: usize = 20;
@@ -52,9 +56,16 @@ pub fn view(loaded: &Loaded) -> SettingsView {
     }
 }
 
+/// The profile in its resolved form, so it compares with resolved folders.
+fn resolved_profile(user_profile: &Path) -> PathBuf {
+    fs::canonicalize(user_profile)
+        .map(|p| plain_path(&p))
+        .unwrap_or_else(|_| user_profile.to_path_buf())
+}
+
 /// Checks one folder typed in the window. The reason is shown in the window,
 /// on this machine, so it may name the folder.
-pub fn check_folder(raw: &str) -> Result<PathBuf, String> {
+pub fn check_folder(raw: &str, user_profile: &Path) -> Result<PathBuf, String> {
     let path =
         check_path_text(raw.trim()).map_err(|r| format!("{}: {}", raw.trim(), r.reason()))?;
     if path.parent().is_none() {
@@ -83,8 +94,12 @@ pub fn check_folder(raw: &str) -> Result<PathBuf, String> {
             resolved.display()
         ));
     }
-    // Saved in its resolved form (short 8.3 names expanded, links in parent
-    // folders followed), so the folder shown is the folder enforced.
+    // Checked and saved in its resolved form (short 8.3 names expanded,
+    // links in parent folders followed), so the folder shown is the folder
+    // enforced, and a link cannot dress up a broad folder as a narrow one.
+    if let Some(reason) = broad_folder_reason(&resolved, &resolved_profile(user_profile)) {
+        return Err(format!("{}: {reason}", resolved.display()));
+    }
     Ok(resolved)
 }
 
@@ -99,7 +114,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
 }
 
 /// Checks a change from the window and returns the policy to save.
-pub fn checked(change: &SettingsChange) -> Result<Policy, String> {
+pub fn checked(change: &SettingsChange, user_profile: &Path) -> Result<Policy, String> {
     if change.allowed_folders.len() > MAX_FOLDERS {
         return Err(format!("at most {MAX_FOLDERS} allowed folders"));
     }
@@ -109,7 +124,7 @@ pub fn checked(change: &SettingsChange) -> Result<Policy, String> {
         .iter()
         .filter(|r| !r.trim().is_empty())
     {
-        let folder = check_folder(raw)?;
+        let folder = check_folder(raw, user_profile)?;
         if !folders.iter().any(|f| same_path(f, &folder)) {
             folders.push(folder);
         }
@@ -122,8 +137,8 @@ pub fn checked(change: &SettingsChange) -> Result<Policy, String> {
 }
 
 /// Checks, saves and returns the new state. Nothing is written on a failure.
-pub fn save(home: &Path, change: &SettingsChange) -> Result<Loaded, String> {
-    let policy = checked(change)?;
+pub fn save(home: &Path, change: &SettingsChange, user_profile: &Path) -> Result<Loaded, String> {
+    let policy = checked(change, user_profile)?;
     policy::save(home, &policy).map_err(|e| format!("policy.json could not be saved: {e}"))?;
     Ok(Loaded::Read(policy))
 }
@@ -132,6 +147,13 @@ pub fn save(home: &Path, change: &SettingsChange) -> Result<Loaded, String> {
 mod tests {
     use super::*;
     use crate::policy::ActionSet;
+
+    /// A profile that holds none of the test folders.
+    const PROFILE: &str = r"C:\Users\nobody-626";
+
+    fn profile() -> &'static Path {
+        Path::new(PROFILE)
+    }
 
     fn change(folders: &[&str]) -> SettingsChange {
         SettingsChange {
@@ -143,6 +165,30 @@ mod tests {
         }
     }
 
+    fn save_in(home: &Path, change: &SettingsChange) -> Result<Loaded, String> {
+        save(home, change, profile())
+    }
+
+    #[test]
+    fn refuses_the_profile_and_its_broad_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("someone");
+        for sub in ["Projects", "AppData\\Local", ".ssh"] {
+            fs::create_dir_all(profile.join(sub)).unwrap();
+        }
+        let ok = check_folder(&profile.join("Projects").display().to_string(), &profile);
+        assert!(ok.is_ok(), "{ok:?}");
+        for bad in [
+            profile.clone(),
+            dir.path().to_path_buf(),
+            profile.join("AppData").join("Local"),
+            profile.join(".ssh"),
+        ] {
+            let err = check_folder(&bad.display().to_string(), &profile).unwrap_err();
+            assert!(err.contains("cannot") || err.contains("profile"), "{err}");
+        }
+    }
+
     #[test]
     fn saves_checked_folders_and_the_sender_table() {
         let dir = tempfile::tempdir().unwrap();
@@ -150,7 +196,7 @@ mod tests {
         fs::create_dir_all(&a).unwrap();
         let a_text = a.display().to_string();
         let upper = a_text.to_uppercase();
-        let loaded = save(dir.path(), &change(&[&a_text, &upper, "  "])).unwrap();
+        let loaded = save_in(dir.path(), &change(&[&a_text, &upper, "  "])).unwrap();
         let p = loaded.policy();
         // Duplicates (case-insensitive) and blank lines are dropped.
         assert_eq!(p.allowed_folders.len(), 1);
@@ -177,7 +223,7 @@ mod tests {
             missing.display().to_string(),
             format!("{}\\..\\x", dir.path().display()),
         ] {
-            assert!(save(dir.path(), &change(&[&bad])).is_err(), "{bad}");
+            assert!(save_in(dir.path(), &change(&[&bad])).is_err(), "{bad}");
         }
         assert!(!dir.path().join(policy::POLICY_FILE).exists());
     }
@@ -198,7 +244,7 @@ mod tests {
         if !ok {
             return;
         }
-        let err = check_folder(&link.display().to_string()).unwrap_err();
+        let err = check_folder(&link.display().to_string(), profile()).unwrap_err();
         assert!(err.contains("link"), "{err}");
     }
 
@@ -222,7 +268,7 @@ mod tests {
             return;
         }
         eprintln!("short name: {short}");
-        let saved = check_folder(&short).unwrap();
+        let saved = check_folder(&short, profile()).unwrap();
         assert!(saved.to_string_lossy().ends_with("A Long Folder Name"));
     }
 
@@ -231,7 +277,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let one = dir.path().display().to_string();
         let many: Vec<&str> = std::iter::repeat_n(one.as_str(), MAX_FOLDERS + 1).collect();
-        assert!(save(dir.path(), &change(&many)).is_err());
+        assert!(save_in(dir.path(), &change(&many)).is_err());
     }
 
     #[test]
