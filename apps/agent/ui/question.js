@@ -1,5 +1,5 @@
 // The Question view. Two kinds of askUser wait here for up to 50 seconds
-// (85 seconds from arrival once the person starts typing a free-text answer):
+// (75 seconds from arrival once the person starts typing a free-text answer):
 // free text (no options), and a question with buttons whose toast body was
 // clicked. Text is set with textContent only; nothing from the Lab is read
 // as HTML. A button answers with its index, never its text.
@@ -87,10 +87,21 @@
     }
   }
 
+  // The draft goes to the Agent at most once a second, so a question that
+  // runs out of time keeps what was typed in its Missed entry.
+  var draftTimer = null;
   el('question-answer').addEventListener('input', function () {
-    if (token === null || heldFor === token) return;
-    heldFor = token;
-    invoke('question_typing', { token: token }).then(function () {}, function () {});
+    if (token === null) return;
+    if (heldFor !== token) {
+      heldFor = token;
+      invoke('question_typing', { token: token }).then(function () {}, function () {});
+    }
+    if (draftTimer) return;
+    var t = token;
+    draftTimer = setTimeout(function () {
+      draftTimer = null;
+      invoke('question_draft', { token: t, text: el('question-answer').value }).then(function () {}, function () {});
+    }, 1000);
   });
 
   el('question-send').addEventListener('click', function () {

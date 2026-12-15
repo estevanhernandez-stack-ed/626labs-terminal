@@ -1,4 +1,5 @@
-//! The tray icon: Status, Sessions (with the running count), Stop all
+//! The tray icon: Status, Missed (with the open count), Sessions (with the
+//! running count), Stop all
 //! sessions, Reports, Settings, the update item and Quit.
 //!
 //! Status and Settings open the one main window at that view. Closing the
@@ -19,6 +20,7 @@ pub const STATUS_ID: &str = "status";
 pub const SETTINGS_ID: &str = "settings";
 pub const REPORTS_ID: &str = "reports";
 pub const SESSIONS_ID: &str = "sessions";
+pub const MISSED_ID: &str = "missed";
 pub const STOP_SESSIONS_ID: &str = "stop-sessions";
 pub const QUIT_ID: &str = "quit";
 
@@ -31,6 +33,8 @@ pub enum View {
     Reports,
     /// Remote Control sessions started here.
     Sessions,
+    /// Questions and approval prompts nobody answered in time.
+    Missed,
     /// A free-text question waiting for an answer.
     Question,
 }
@@ -42,6 +46,7 @@ impl View {
             View::Settings => "settings",
             View::Reports => "reports",
             View::Sessions => "sessions",
+            View::Missed => "missed",
             View::Question => "question",
         }
     }
@@ -64,6 +69,7 @@ pub fn action_for(menu_id: &str) -> TrayAction {
         SETTINGS_ID => TrayAction::Show(View::Settings),
         REPORTS_ID => TrayAction::Show(View::Reports),
         SESSIONS_ID => TrayAction::Show(View::Sessions),
+        MISSED_ID => TrayAction::Show(View::Missed),
         STOP_SESSIONS_ID => TrayAction::StopSessions,
         updater::UPDATE_ID => TrayAction::Update,
         QUIT_ID => TrayAction::Quit,
@@ -86,6 +92,23 @@ pub fn show_view<R: Runtime>(app: &AppHandle<R>, view: View) {
 pub fn set_status<R: Runtime>(app: &AppHandle<R>, label: &str) {
     if let Some(tray) = app.tray_by_id("main") {
         let _ = tray.set_tooltip(Some(format!("626 Labs Agent: {label}")));
+    }
+}
+
+/// The tray's Missed item, so the count stays true.
+pub struct MissedItem(MenuItem<tauri::Wry>);
+
+pub fn missed_label(open: usize) -> String {
+    match open {
+        0 => "Missed".to_owned(),
+        n => format!("Missed ({n})"),
+    }
+}
+
+/// Shows how many missed prompts still wait.
+pub fn set_missed<R: Runtime>(app: &AppHandle<R>, open: usize) {
+    if let Some(item) = app.try_state::<MissedItem>() {
+        let _ = item.0.set_text(missed_label(open));
     }
 }
 
@@ -116,6 +139,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let settings = MenuItem::with_id(app, SETTINGS_ID, "Settings", true, None::<&str>)?;
     let reports = MenuItem::with_id(app, REPORTS_ID, "Reports", true, None::<&str>)?;
     let sessions = MenuItem::with_id(app, SESSIONS_ID, sessions_label(0), true, None::<&str>)?;
+    let missed = MenuItem::with_id(app, MISSED_ID, missed_label(0), true, None::<&str>)?;
     let stop_sessions = MenuItem::with_id(
         app,
         STOP_SESSIONS_ID,
@@ -137,6 +161,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         app,
         &[
             &status,
+            &missed,
             &sessions,
             &stop_sessions,
             &reports,
@@ -147,6 +172,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         ],
     )?;
     app.manage(updater::UpdateItem(update));
+    app.manage(MissedItem(missed));
     app.manage(SessionItems {
         view: sessions,
         stop: stop_sessions,
@@ -194,10 +220,17 @@ mod tests {
         assert_eq!(action_for("settings"), TrayAction::Show(View::Settings));
         assert_eq!(action_for("reports"), TrayAction::Show(View::Reports));
         assert_eq!(action_for("sessions"), TrayAction::Show(View::Sessions));
+        assert_eq!(action_for("missed"), TrayAction::Show(View::Missed));
         assert_eq!(action_for("stop-sessions"), TrayAction::StopSessions);
         assert_eq!(action_for("quit"), TrayAction::Quit);
         assert_eq!(action_for("update"), TrayAction::Update);
         assert_eq!(action_for("anything else"), TrayAction::Ignore);
+    }
+
+    #[test]
+    fn the_missed_item_shows_the_open_count() {
+        assert_eq!(missed_label(0), "Missed");
+        assert_eq!(missed_label(3), "Missed (3)");
     }
 
     #[test]
@@ -213,6 +246,7 @@ mod tests {
             View::Settings,
             View::Reports,
             View::Sessions,
+            View::Missed,
             View::Question,
         ] {
             assert!(view.hash().bytes().all(|b| b.is_ascii_lowercase()));

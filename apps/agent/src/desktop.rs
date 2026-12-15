@@ -33,6 +33,8 @@ pub struct WindowsDesktop {
     show_question: Arc<dyn Fn() + Send + Sync>,
     show_report: ShowReport,
     report_toasts: ReportToasts,
+    show_missed: Arc<dyn Fn() + Send + Sync>,
+    missed_toasts: ReportToasts,
 }
 
 impl WindowsDesktop {
@@ -41,6 +43,7 @@ impl WindowsDesktop {
         questions: Arc<QuestionBox>,
         show_question: Box<dyn Fn() + Send + Sync>,
         show_report: ShowReport,
+        show_missed: Box<dyn Fn() + Send + Sync>,
     ) -> Self {
         Self {
             app_id: app_id.to_owned(),
@@ -48,6 +51,8 @@ impl WindowsDesktop {
             show_question: Arc::from(show_question),
             show_report,
             report_toasts: ReportToasts::default(),
+            show_missed: Arc::from(show_missed),
+            missed_toasts: ReportToasts::default(),
         }
     }
 }
@@ -217,6 +222,18 @@ impl Desktop for WindowsDesktop {
         self.report_toasts
             .show(&self.app_id, title, body, move || open(&id))
             .map_err(|e| e.to_string())
+    }
+
+    fn announce_missed(&self, title: &str, body: &str) -> Result<(), String> {
+        // One tag for every miss: a newer toast replaces the older one.
+        let open = Arc::clone(&self.show_missed);
+        self.missed_toasts
+            .show_tagged(&self.app_id, title, body, Some("missed"), move || open())
+            .map_err(|e| e.to_string())
+    }
+
+    fn take_missed_draft(&self) -> Option<String> {
+        self.questions.take_missed_draft()
     }
 
     fn open_terminal(&self, folder: &Path) -> Result<(), String> {

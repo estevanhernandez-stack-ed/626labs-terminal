@@ -15,9 +15,11 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// How long a free-text question can stay open once the person starts
-/// typing, counted from when the Agent got it. It stays inside the Lab's
-/// 90 s lease, so the Lab never hands the same command out twice.
-pub const TYPING_HOLD: Duration = Duration::from_secs(85);
+/// typing, counted from when the Agent got it. With the time to fetch the
+/// command (3 s) and to report the reply (5 s) it stays under the Lab's
+/// 90 s lease, so the Lab never hands the same command out a second time.
+/// The Lab pins the same sum in its tests (Project-626Labs PR #254).
+pub const TYPING_HOLD: Duration = Duration::from_secs(75);
 /// How often the wait looks at the question's deadline again.
 const RECHECK: Duration = Duration::from_millis(200);
 
@@ -52,6 +54,8 @@ pub type Deliver = Box<dyn Fn(WindowAnswer) -> bool + Send>;
 struct Clock {
     deadline: Instant,
     hold: Option<Instant>,
+    /// What the person has typed so far, for the Missed entry.
+    draft: Option<String>,
 }
 
 #[derive(Default)]
@@ -59,6 +63,8 @@ pub struct QuestionBox {
     turn: Mutex<()>,
     pending: Mutex<Option<(PendingQuestion, Deliver)>>,
     clock: Mutex<Option<(u64, Clock)>>,
+    /// The draft of the last free-text question that ran out of time.
+    missed_draft: Mutex<Option<String>>,
     next: AtomicU64,
 }
 
@@ -133,6 +139,7 @@ impl QuestionBox {
             Clock {
                 deadline,
                 hold: Some(hold),
+                draft: None,
             },
         ));
         show();
@@ -148,8 +155,31 @@ impl QuestionBox {
                 Err(RecvTimeoutError::Disconnected) => break None,
             }
         };
-        *self.clock.lock().unwrap() = None;
+        let clock = self.clock.lock().unwrap().take();
+        *self.missed_draft.lock().unwrap() = match (&answer, clock) {
+            (None, Some((_, c))) => c.draft,
+            _ => None,
+        };
         answer
+    }
+
+    /// Keeps what the person has typed for the open free-text question.
+    /// False when that question is not open.
+    pub fn draft(&self, token: u64, text: &str) -> bool {
+        let mut clock = self.clock.lock().unwrap();
+        match clock.as_mut() {
+            Some((t, c)) if *t == token => {
+                c.draft = Some(text.chars().take(crate::missed::DRAFT_MAX).collect());
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The draft of the last free-text question that ran out of time,
+    /// taken once.
+    pub fn take_missed_draft(&self) -> Option<String> {
+        self.missed_draft.lock().unwrap().take()
     }
 
     fn deadline(&self, token: u64) -> Option<Instant> {
@@ -390,8 +420,51 @@ mod tests {
     }
 
     #[test]
+    fn a_draft_is_handed_over_only_when_time_runs_out() {
+        let b = Arc::new(QuestionBox::default());
+        let asker = b.clone();
+        let t = std::thread::spawn(move || {
+            asker.ask(
+                "t",
+                "q",
+                Duration::from_millis(200),
+                Duration::from_millis(200),
+                || {},
+            )
+        });
+        let q = wait_pending(&b);
+        assert!(b.draft(q.token, "half"));
+        assert!(!b.draft(q.token + 1, "other"));
+        assert_eq!(t.join().unwrap(), None);
+        assert_eq!(b.take_missed_draft().as_deref(), Some("half"));
+        assert_eq!(b.take_missed_draft(), None, "taken once");
+
+        let asker = b.clone();
+        let t = std::thread::spawn(move || {
+            asker.ask(
+                "t",
+                "q",
+                Duration::from_secs(5),
+                Duration::from_secs(5),
+                || {},
+            )
+        });
+        let q = wait_pending(&b);
+        assert!(b.draft(q.token, "full"));
+        assert!(b.answer(q.token, "full"));
+        assert_eq!(t.join().unwrap(), Some("full".to_owned()));
+        assert_eq!(
+            b.take_missed_draft(),
+            None,
+            "an answered question leaves no draft"
+        );
+    }
+
+    #[test]
     fn the_hold_stays_inside_the_labs_lease() {
-        assert!(TYPING_HOLD < Duration::from_secs(90));
+        let fetch = Duration::from_secs(3);
+        let report = Duration::from_secs(5);
+        assert!(fetch + TYPING_HOLD + report <= Duration::from_secs(83));
     }
 
     #[test]

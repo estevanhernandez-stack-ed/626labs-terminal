@@ -18,6 +18,7 @@ pub mod enroll_flow;
 pub mod enrollment;
 pub mod identity;
 pub mod machine_call;
+pub mod missed;
 pub mod paths;
 pub mod policy;
 pub mod question;
@@ -158,13 +159,18 @@ fn executor_for(app: &AppHandle) -> Arc<dyn Executor> {
         let questions = Arc::clone(app.state::<Arc<QuestionBox>>().inner());
         let handle = app.clone();
         let report_handle = app.clone();
+        let missed_handle = app.clone();
         let desktop = desktop::WindowsDesktop::new(
             startup::TOAST_APP_ID,
             questions,
             Box::new(move || tray::show_view(&handle, tray::View::Question)),
             Arc::new(move |id: &str| open_report_window(&report_handle, id)),
+            Box::new(move || tray::show_view(&missed_handle, tray::View::Missed)),
         );
         let mut actions = actions::Actions::new(Arc::clone(policy.inner()), Arc::new(desktop));
+        if let Some(m) = app.try_state::<Arc<missed::Missed>>() {
+            actions = actions.with_missed(Arc::clone(m.inner()));
+        }
         // The approval bar needs the Agent home (to save policy.json) and
         // the profile (for the broad-folder rule).
         let home = app.try_state::<AgentHome>().map(|h| h.0.clone());
@@ -210,6 +216,38 @@ fn save_settings(
 #[tauri::command]
 fn pending_question(questions: State<'_, Arc<QuestionBox>>) -> Option<PendingQuestion> {
     questions.pending()
+}
+
+/// What the person has typed so far, kept for the Missed entry if time runs out.
+#[tauri::command]
+fn question_draft(questions: State<'_, Arc<QuestionBox>>, token: u64, text: String) -> bool {
+    questions.draft(token, &text)
+}
+
+#[tauri::command]
+fn list_missed(app: AppHandle) -> Vec<missed::View> {
+    let views = app
+        .try_state::<Arc<missed::Missed>>()
+        .map(|m| m.list())
+        .unwrap_or_default();
+    tray::set_missed(
+        &app,
+        views
+            .iter()
+            .filter(|v| v.entry.state == missed::MISSED)
+            .count(),
+    );
+    views
+}
+
+#[tauri::command]
+fn dismiss_missed(command_id: String, app: AppHandle) -> bool {
+    let Some(m) = app.try_state::<Arc<missed::Missed>>() else {
+        return false;
+    };
+    let done = m.set_state(&command_id, missed::DISMISSED);
+    tray::set_missed(&app, m.open_count());
+    done
 }
 
 /// The person started typing: hold the free-text question open longer.
@@ -431,6 +469,9 @@ fn watch_sessions(app: AppHandle) {
         if let Some(s) = app.try_state::<Arc<sessions::Sessions>>() {
             tray::set_sessions(&app, s.running());
         }
+        if let Some(m) = app.try_state::<Arc<missed::Missed>>() {
+            tray::set_missed(&app, m.open_count());
+        }
     });
 }
 
@@ -491,6 +532,7 @@ pub fn run() {
                     app.manage(Arc::new(s));
                 }
                 app.manage(log);
+                app.manage(Arc::new(missed::Missed::new(home.clone())));
                 app.manage(AgentHome(home.clone()));
                 if let Some(profile) = std::env::var_os("USERPROFILE") {
                     // Read once at start. Only the Settings window changes it (B7).
@@ -540,6 +582,9 @@ pub fn run() {
             pending_question,
             answer_question,
             question_typing,
+            question_draft,
+            list_missed,
+            dismiss_missed,
             choose_answer,
             recent_approvals,
             list_reports,

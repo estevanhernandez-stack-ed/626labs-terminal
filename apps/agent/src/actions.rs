@@ -24,6 +24,7 @@ use crate::activity_log::{ActivityLog, CommandId, CommandKind, Event, Outcome};
 use crate::approval::{self, Ask, Choice, RateLimit};
 use crate::approval_history;
 use crate::connection::{Command, Executor, Reply};
+use crate::missed::{self, Missed};
 use crate::policy::{Loaded, PathKind, Placed, Refusal};
 use crate::report;
 use crate::settings::{self, Grant};
@@ -67,6 +68,15 @@ pub trait Desktop: Send + Sync {
     /// Announces a stored report: a toast whose click opens it in the
     /// report window.
     fn announce_report(&self, title: &str, body: &str, report_id: &str) -> Result<(), String>;
+    /// A toast that says a prompt was missed; a click opens the Missed view.
+    fn announce_missed(&self, _title: &str, _body: &str) -> Result<(), String> {
+        Ok(())
+    }
+    /// What the person typed into the last free-text question that ran out
+    /// of time, taken once.
+    fn take_missed_draft(&self) -> Option<String> {
+        None
+    }
     /// Time since the last keyboard or mouse input. Zero when unknown.
     fn idle_time(&self) -> Duration {
         Duration::ZERO
@@ -172,6 +182,7 @@ pub struct Actions {
     desktop: Arc<dyn Desktop>,
     approvals: Option<Approvals>,
     reports: Option<Reports>,
+    missed: Option<Arc<Missed>>,
 }
 
 /// Where reports are kept, and their cap per sender kind.
@@ -200,6 +211,29 @@ impl Actions {
             desktop,
             approvals: None,
             reports: None,
+            missed: None,
+        }
+    }
+
+    /// Records missed prompts and announces them.
+    pub fn with_missed(mut self, missed: Arc<Missed>) -> Self {
+        self.missed = Some(missed);
+        self
+    }
+
+    /// Stores a missed prompt and shows the toast. Never fails the command.
+    fn record_missed(&self, entry: missed::Entry, draft: Option<String>) {
+        let Some(m) = &self.missed else { return };
+        let what = if entry.kind == missed::QUESTION {
+            "a question"
+        } else {
+            "an approval prompt"
+        };
+        let title = format!("You missed {what} from {}", entry.sender);
+        if m.add(entry, draft).is_ok() {
+            let _ = self
+                .desktop
+                .announce_missed(&title, "Open Missed to see it.");
         }
     }
 
@@ -314,7 +348,24 @@ impl Actions {
                 None => Ok(""),
             },
             Choice::Deny => Err(refused("the person at this machine denied it")),
-            Choice::NoAnswer => Err(refused("no one approved it in time")),
+            Choice::NoAnswer => {
+                // Never granted late: the entry offers Dismiss only.
+                self.record_missed(
+                    missed::Entry {
+                        command_id: c.id.clone(),
+                        kind: missed::APPROVAL.to_owned(),
+                        sender,
+                        at_ms: missed::now_ms(),
+                        question: String::new(),
+                        options: Vec::new(),
+                        action: c.name.clone(),
+                        repo: approval_history::repo_name(path, kind),
+                        state: missed::MISSED.to_owned(),
+                    },
+                    None,
+                );
+                Err(refused("no one approved it in time"))
+            }
         }
     }
 
@@ -407,7 +458,24 @@ impl Actions {
         let title = format!("Question from {}", sender_words(c));
         match self.desktop.ask(&title, &question, &options, ASK_TIMEOUT) {
             Ok(Some(answer)) => answered(&display_text(&answer, 1000)),
-            Ok(None) => answered(NO_RESPONSE),
+            Ok(None) => {
+                let draft = self.desktop.take_missed_draft();
+                self.record_missed(
+                    missed::Entry {
+                        command_id: c.id.clone(),
+                        kind: missed::QUESTION.to_owned(),
+                        sender: sender_words(c),
+                        at_ms: missed::now_ms(),
+                        question,
+                        options,
+                        action: String::new(),
+                        repo: String::new(),
+                        state: missed::MISSED.to_owned(),
+                    },
+                    draft,
+                );
+                answered(NO_RESPONSE)
+            }
             Err(_) => failed("The question"),
         }
     }
@@ -526,6 +594,7 @@ mod tests {
         no_vscode: bool,
         idle: Duration,
         waits: Mutex<Vec<Duration>>,
+        draft: Mutex<Option<String>>,
     }
 
     impl Desktop for FakeDesktop {
@@ -583,6 +652,16 @@ mod tests {
                 .unwrap()
                 .push(format!("report|{title}|{body}|{id}"));
             Ok(())
+        }
+        fn announce_missed(&self, title: &str, body: &str) -> Result<(), String> {
+            self.done
+                .lock()
+                .unwrap()
+                .push(format!("missed|{title}|{body}"));
+            Ok(())
+        }
+        fn take_missed_draft(&self) -> Option<String> {
+            self.draft.lock().unwrap().take()
         }
     }
 
@@ -999,6 +1078,126 @@ mod tests {
 
     fn saved_policy(b: &Bar) -> Option<String> {
         fs::read_to_string(b.dir.path().join("home").join(crate::policy::POLICY_FILE)).ok()
+    }
+
+    fn missed_toasts(d: &FakeDesktop) -> Vec<String> {
+        d.done
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|x| x.starts_with("missed|"))
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn an_unanswered_question_is_recorded_as_missed_with_its_draft() {
+        let s = setup();
+        *s.desktop.draft.lock().unwrap() = Some("half typed".into());
+        let home = s._dir.path().join("home");
+        let m = Arc::new(Missed::new(home.clone()));
+        let actions = Actions::new(
+            Arc::new(RwLock::new(Loaded::Read(Policy::default_for(
+                s._dir.path(),
+            )))),
+            s.desktop.clone(),
+        )
+        .with_missed(m.clone());
+        let r = actions.run(&cmd(
+            "askUser",
+            "oauth",
+            json!({"question": "Ship it?", "options": ["Yes", "No"]}),
+        ));
+        assert_eq!(r.response, NO_RESPONSE);
+        let list = m.list();
+        assert_eq!(list.len(), 1);
+        let e = &list[0].entry;
+        assert_eq!(
+            (e.command_id.as_str(), e.kind.as_str(), e.state.as_str()),
+            ("c1", "question", "missed")
+        );
+        assert_eq!(e.question, "Ship it?");
+        assert_eq!(e.options, vec!["Yes".to_owned(), "No".to_owned()]);
+        assert_eq!(e.sender, "Duet (connected app)");
+        assert_eq!(list[0].draft.as_deref(), Some("half typed"));
+        assert_eq!(
+            missed_toasts(&s.desktop),
+            vec![
+                "missed|You missed a question from Duet (connected app)|Open Missed to see it."
+                    .to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn an_answered_question_is_not_missed() {
+        let s = setup_with(
+            Policy::default_for,
+            FakeDesktop {
+                answer: Mutex::new(Some("yes".into())),
+                ..FakeDesktop::default()
+            },
+        );
+        let m = Arc::new(Missed::new(s._dir.path().join("home")));
+        let actions = Actions::new(
+            Arc::new(RwLock::new(Loaded::Read(Policy::default_for(
+                s._dir.path(),
+            )))),
+            s.desktop.clone(),
+        )
+        .with_missed(m.clone());
+        let r = actions.run(&cmd("askUser", "oauth", json!({"question": "Ship it?"})));
+        assert_eq!(r.response, "yes");
+        assert!(m.list().is_empty());
+        assert!(missed_toasts(&s.desktop).is_empty());
+    }
+
+    #[test]
+    fn an_unanswered_approval_is_missed_with_the_repo_never_the_path() {
+        let b = bar(None);
+        let m = Arc::new(Missed::new(b.dir.path().join("home")));
+        let actions = Actions::new(b.policy.clone(), b.desktop.clone())
+            .with_approvals(Approvals::new(
+                b.dir.path().join("home"),
+                PathBuf::from(r"C:\Users\nobody-626"),
+                None,
+            ))
+            .with_missed(m.clone());
+        let r = actions.run(&cmd(
+            "openFile",
+            "oauth",
+            json!({"path": secret(&b).display().to_string()}),
+        ));
+        assert_eq!(r.outcome, Outcome::Refused);
+        let list = m.list();
+        assert_eq!(list.len(), 1);
+        let e = &list[0].entry;
+        assert_eq!(
+            (e.kind.as_str(), e.action.as_str(), e.repo.as_str()),
+            ("approval", "openFile", "Secret")
+        );
+        let disk = fs::read_to_string(b.dir.path().join("home").join(crate::missed::FILE)).unwrap();
+        assert!(!disk.contains("notes.md"), "no path on disk: {disk}");
+        assert_eq!(missed_toasts(&b.desktop).len(), 1);
+    }
+
+    #[test]
+    fn a_denied_approval_is_not_missed() {
+        let b = bar(Some("Deny"));
+        let m = Arc::new(Missed::new(b.dir.path().join("home")));
+        let actions = Actions::new(b.policy.clone(), b.desktop.clone())
+            .with_approvals(Approvals::new(
+                b.dir.path().join("home"),
+                PathBuf::from(r"C:\Users\nobody-626"),
+                None,
+            ))
+            .with_missed(m.clone());
+        actions.run(&cmd(
+            "openFile",
+            "oauth",
+            json!({"path": secret(&b).display().to_string()}),
+        ));
+        assert!(m.list().is_empty());
     }
 
     #[test]
