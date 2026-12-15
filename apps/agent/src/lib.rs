@@ -145,6 +145,12 @@ fn answer_question(questions: State<'_, Arc<QuestionBox>>, token: u64, text: Str
     questions.answer(token, &actions::display_text(&text, 1000))
 }
 
+/// Answers a button question in the window by the button's index.
+#[tauri::command]
+fn choose_answer(questions: State<'_, Arc<QuestionBox>>, token: u64, index: usize) -> bool {
+    questions.choose(token, index)
+}
+
 #[tauri::command]
 fn connection_status(slot: State<'_, ConnectionSlot>) -> ConnectionView {
     slot.view()
@@ -238,6 +244,7 @@ pub fn run() {
             connection_status,
             pending_question,
             answer_question,
+            choose_answer,
             get_settings,
             save_settings
         ])
