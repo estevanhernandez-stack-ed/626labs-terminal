@@ -10,9 +10,16 @@
 //! from landing on a later one.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// How long a free-text question can stay open once the person starts
+/// typing, counted from when the Agent got it. It stays inside the Lab's
+/// 90 s lease, so the Lab never hands the same command out twice.
+pub const TYPING_HOLD: Duration = Duration::from_secs(85);
+/// How often the wait looks at the question's deadline again.
+const RECHECK: Duration = Duration::from_millis(200);
 
 use serde::Serialize;
 
@@ -25,6 +32,9 @@ pub struct PendingQuestion {
     pub title: String,
     pub question: String,
     pub options: Vec<String>,
+    /// Milliseconds until a free-text question closes; none for a question
+    /// with buttons, whose caller keeps its own time.
+    pub closes_in_ms: Option<u64>,
 }
 
 /// An answer from the window.
@@ -37,10 +47,18 @@ pub enum WindowAnswer {
 /// Hands a window answer to whoever asked. False when nobody is waiting.
 pub type Deliver = Box<dyn Fn(WindowAnswer) -> bool + Send>;
 
+/// The deadline of a free-text question, and the later one that typing
+/// can move it to (once).
+struct Clock {
+    deadline: Instant,
+    hold: Option<Instant>,
+}
+
 #[derive(Default)]
 pub struct QuestionBox {
     turn: Mutex<()>,
     pending: Mutex<Option<(PendingQuestion, Deliver)>>,
+    clock: Mutex<Option<(u64, Clock)>>,
     next: AtomicU64,
 }
 
@@ -77,6 +95,7 @@ impl QuestionBox {
                 title: title.to_owned(),
                 question: question.to_owned(),
                 options,
+                closes_in_ms: None,
             },
             deliver,
         ));
@@ -88,23 +107,73 @@ impl QuestionBox {
     }
 
     /// Shows a free-text question (through `show`) and waits for an answer.
-    /// `None` when the time runs out.
+    /// `None` when the time runs out. The time is `timeout` from the start
+    /// of the question; once the person types, it becomes `hold` from the
+    /// moment this call began (see [`Self::typing`]).
     pub fn ask(
         &self,
         title: &str,
         question: &str,
         timeout: Duration,
+        hold: Duration,
         show: impl FnOnce(),
     ) -> Option<String> {
+        let received = Instant::now();
         let turn = self.turn.lock().unwrap();
         let (tx, rx) = channel();
         let deliver: Deliver = Box::new(move |a| match a {
             WindowAnswer::Text(t) => tx.send(t).is_ok(),
             WindowAnswer::Choice(_) => false,
         });
-        let _open = self.open(turn, title, question, Vec::new(), deliver);
+        let open = self.open(turn, title, question, Vec::new(), deliver);
+        let deadline = Instant::now() + timeout;
+        let hold = (received + hold).max(deadline);
+        *self.clock.lock().unwrap() = Some((
+            open.token,
+            Clock {
+                deadline,
+                hold: Some(hold),
+            },
+        ));
         show();
-        rx.recv_timeout(timeout).ok()
+        let answer = loop {
+            let deadline = self.deadline(open.token).unwrap_or_else(Instant::now);
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break None;
+            }
+            match rx.recv_timeout(left.min(RECHECK)) {
+                Ok(text) => break Some(text),
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => break None,
+            }
+        };
+        *self.clock.lock().unwrap() = None;
+        answer
+    }
+
+    fn deadline(&self, token: u64) -> Option<Instant> {
+        match self.clock.lock().unwrap().as_ref() {
+            Some((t, c)) if *t == token => Some(c.deadline),
+            _ => None,
+        }
+    }
+
+    /// The person started typing an answer to the free-text question with
+    /// this token: its deadline moves to the hold, once. False when it is
+    /// not open, has buttons, or was already moved.
+    pub fn typing(&self, token: u64) -> bool {
+        let mut clock = self.clock.lock().unwrap();
+        match clock.as_mut() {
+            Some((t, c)) if *t == token => match c.hold.take() {
+                Some(h) => {
+                    c.deadline = c.deadline.max(h);
+                    true
+                }
+                None => false,
+            },
+            _ => false,
+        }
     }
 
     /// Puts a question with buttons in the window, unless another question
@@ -122,11 +191,16 @@ impl QuestionBox {
     }
 
     pub fn pending(&self) -> Option<PendingQuestion> {
-        self.pending
+        let mut q = self
+            .pending
             .lock()
             .unwrap()
             .as_ref()
-            .map(|(q, _)| q.clone())
+            .map(|(q, _)| q.clone())?;
+        q.closes_in_ms = self
+            .deadline(q.token)
+            .map(|d| d.saturating_duration_since(Instant::now()).as_millis() as u64);
+        Some(q)
     }
 
     /// Answers the free-text question with this token. False when it is no
@@ -174,7 +248,13 @@ mod tests {
         let b = Arc::new(QuestionBox::default());
         let asker = b.clone();
         let t = std::thread::spawn(move || {
-            asker.ask("From Duet", "Name?", Duration::from_secs(5), || {})
+            asker.ask(
+                "From Duet",
+                "Name?",
+                Duration::from_secs(5),
+                Duration::from_secs(5),
+                || {},
+            )
         });
         let q = wait_pending(&b);
         assert_eq!(q.question, "Name?");
@@ -190,7 +270,13 @@ mod tests {
     fn no_answer_in_time_is_none_and_clears_the_window() {
         let b = QuestionBox::default();
         let shown = std::cell::Cell::new(false);
-        let got = b.ask("t", "q", Duration::from_millis(30), || shown.set(true));
+        let got = b.ask(
+            "t",
+            "q",
+            Duration::from_millis(30),
+            Duration::from_millis(30),
+            || shown.set(true),
+        );
         assert!(shown.get());
         assert_eq!(got, None);
         assert_eq!(b.pending(), None);
@@ -239,11 +325,88 @@ mod tests {
     }
 
     #[test]
+    fn typing_holds_the_question_open_until_the_hold() {
+        let b = Arc::new(QuestionBox::default());
+        let asker = b.clone();
+        let start = Instant::now();
+        let t = std::thread::spawn(move || {
+            asker.ask(
+                "t",
+                "Name?",
+                Duration::from_millis(300),
+                Duration::from_millis(900),
+                || {},
+            )
+        });
+        let q = wait_pending(&b);
+        let first = q.closes_in_ms.expect("a free-text question has a clock");
+        assert!(first <= 300, "{first}");
+        assert!(b.typing(q.token));
+        assert!(!b.typing(q.token), "the hold applies once");
+        assert!(!b.typing(q.token + 1));
+        let later = b.pending().unwrap().closes_in_ms.unwrap();
+        assert!(later > 300, "{later}");
+        std::thread::sleep(Duration::from_millis(450));
+        assert!(b.pending().is_some(), "still open past the first limit");
+        assert!(b.answer(q.token, "Neb"));
+        assert_eq!(t.join().unwrap(), Some("Neb".to_owned()));
+        assert!(start.elapsed() >= Duration::from_millis(450));
+    }
+
+    #[test]
+    fn the_hold_also_ends() {
+        let b = Arc::new(QuestionBox::default());
+        let asker = b.clone();
+        let start = Instant::now();
+        let t = std::thread::spawn(move || {
+            asker.ask(
+                "t",
+                "Name?",
+                Duration::from_millis(100),
+                Duration::from_millis(400),
+                || {},
+            )
+        });
+        let q = wait_pending(&b);
+        assert!(b.typing(q.token));
+        assert_eq!(t.join().unwrap(), None);
+        let took = start.elapsed();
+        assert!(
+            took >= Duration::from_millis(380) && took < Duration::from_millis(1500),
+            "{took:?}"
+        );
+        assert_eq!(b.pending(), None);
+        assert!(!b.typing(q.token), "a closed question cannot be held");
+    }
+
+    #[test]
+    fn a_button_question_has_no_clock_and_cannot_be_held() {
+        let b = QuestionBox::default();
+        let open = b.try_open("t", "q", vec!["A".into()], Box::new(|_| true));
+        let q = b.pending().unwrap();
+        assert_eq!(q.closes_in_ms, None);
+        assert!(!b.typing(q.token));
+        drop(open);
+    }
+
+    #[test]
+    fn the_hold_stays_inside_the_labs_lease() {
+        assert!(TYPING_HOLD < Duration::from_secs(90));
+    }
+
+    #[test]
     fn a_free_text_question_ignores_a_button_index() {
         let b = Arc::new(QuestionBox::default());
         let asker = b.clone();
-        let t =
-            std::thread::spawn(move || asker.ask("t", "Name?", Duration::from_millis(300), || {}));
+        let t = std::thread::spawn(move || {
+            asker.ask(
+                "t",
+                "Name?",
+                Duration::from_millis(300),
+                Duration::from_millis(300),
+                || {},
+            )
+        });
         let q = wait_pending(&b);
         assert!(q.options.is_empty());
         assert!(!b.choose(q.token, 0));

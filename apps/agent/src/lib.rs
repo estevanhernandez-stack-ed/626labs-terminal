@@ -212,6 +212,12 @@ fn pending_question(questions: State<'_, Arc<QuestionBox>>) -> Option<PendingQue
     questions.pending()
 }
 
+/// The person started typing: hold the free-text question open longer.
+#[tauri::command]
+fn question_typing(questions: State<'_, Arc<QuestionBox>>, token: u64) -> bool {
+    questions.typing(token)
+}
+
 #[tauri::command]
 fn answer_question(questions: State<'_, Arc<QuestionBox>>, token: u64, text: String) -> bool {
     // Kept to what the Lab's reply shows; the sender gets plain text.
@@ -533,6 +539,7 @@ pub fn run() {
             connection_status,
             pending_question,
             answer_question,
+            question_typing,
             choose_answer,
             recent_approvals,
             list_reports,
