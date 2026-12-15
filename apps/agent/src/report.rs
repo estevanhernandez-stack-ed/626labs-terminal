@@ -33,6 +33,8 @@ pub const MARKDOWN_MAX_BYTES: usize = 256 * 1024;
 pub const KEEP: usize = 20;
 /// The folder under the Agent home.
 pub const FOLDER: &str = "reports";
+/// The bundled Mermaid (ui/vendor/mermaid.min.js, 12.4.1). A test pins it.
+pub const MERMAID_SHA256: &str = "9b5293fd4b93ee841010d1089147c585d2a29a7f9605070d2a0d8d3c32f90820";
 
 /// The tags a report may hold after cleaning.
 pub const ALLOWED_TAGS: &[&str] = &[
@@ -318,6 +320,38 @@ pub fn delete_all(home: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bundled_mermaid_is_the_pinned_one() {
+        use sha2::{Digest, Sha256};
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/vendor/mermaid.min.js");
+        let bytes = fs::read(&path).expect("ui/vendor/mermaid.min.js is bundled");
+        let hex: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(hex, MERMAID_SHA256, "ui/vendor/mermaid.min.js changed");
+    }
+
+    #[test]
+    fn report_html_loads_mermaid_from_the_app_only() {
+        let page = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/report.html"))
+            .unwrap();
+        assert!(
+            page.contains("<script src=\"vendor/mermaid.min.js\"></script>"),
+            "{page}"
+        );
+        assert!(!page.contains("http"), "{page}");
+        let conf =
+            fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tauri.conf.json"))
+                .unwrap();
+        // Script stays 'self' only; inline style is the one widening.
+        assert!(
+            conf.contains("\"csp\": \"default-src 'self'; style-src 'self' 'unsafe-inline'\""),
+            "{conf}"
+        );
+        assert!(!conf.contains("unsafe-eval"), "{conf}");
+    }
 
     #[test]
     fn raw_html_and_script_show_as_text() {
