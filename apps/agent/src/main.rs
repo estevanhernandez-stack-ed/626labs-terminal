@@ -8,5 +8,10 @@ fn main() {
     velopack::VelopackApp::build()
         .on_before_uninstall_fast_callback(|_version| agent_lib::startup::remove_all())
         .run();
+    // A session's Stop hook starts agent.exe with --session-report: drop the
+    // reply in the inbox and exit, with no window and no tray icon.
+    if let Some(code) = agent_lib::session_inbox::hook_main(std::env::args()) {
+        std::process::exit(code);
+    }
     agent_lib::run();
 }
