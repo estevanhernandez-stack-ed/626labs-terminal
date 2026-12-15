@@ -256,6 +256,95 @@ fn delete_all_reports(home: State<'_, AgentHome>) {
     report::delete_all(&home.0);
 }
 
+/// A repo the Sessions view offers: its folder name and its path.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RepoChoice {
+    name: String,
+    path: String,
+}
+
+/// The git repos in the allowed folders, one level down.
+#[tauri::command]
+fn session_repos(policy: State<'_, Arc<RwLock<policy::Loaded>>>) -> Vec<RepoChoice> {
+    sessions::repos_in(policy.read().unwrap().policy())
+        .into_iter()
+        .map(|p| RepoChoice {
+            name: p
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            path: p.display().to_string(),
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn list_sessions(app: AppHandle) -> Vec<sessions::View> {
+    let views = app
+        .try_state::<Arc<sessions::Sessions>>()
+        .map(|s| s.list())
+        .unwrap_or_default();
+    tray::set_sessions(&app, views.iter().filter(|v| v.running).count());
+    views
+}
+
+/// Starts a Remote Control session. Only this window calls it: no Lab
+/// command reaches sessions.rs.
+#[tauri::command]
+fn start_session(
+    folder: String,
+    mode: String,
+    policy: State<'_, Arc<RwLock<policy::Loaded>>>,
+    app: AppHandle,
+) -> Result<sessions::View, String> {
+    let s = app
+        .try_state::<Arc<sessions::Sessions>>()
+        .ok_or("sessions are not available on this machine")?;
+    let profile = std::env::var_os("USERPROFILE").ok_or("USERPROFILE is not set")?;
+    let claude = sessions::find_claude(Path::new(&profile), std::env::var_os("PATH"));
+    let view = s
+        .start(
+            policy.read().unwrap().policy(),
+            &folder,
+            &mode,
+            claude.as_deref(),
+            &sessions::local_hhmm(),
+        )
+        .map_err(|e| e.reason())?;
+    tray::set_sessions(&app, s.running());
+    Ok(view)
+}
+
+#[tauri::command]
+fn stop_session(id: u64, app: AppHandle) -> bool {
+    let Some(s) = app.try_state::<Arc<sessions::Sessions>>() else {
+        return false;
+    };
+    let stopped = s.stop(id);
+    tray::set_sessions(&app, s.running());
+    stopped
+}
+
+#[tauri::command]
+fn stop_all_sessions(app: AppHandle) {
+    if let Some(s) = app.try_state::<Arc<sessions::Sessions>>() {
+        s.stop_all();
+    }
+    tray::set_sessions(&app, 0);
+}
+
+/// Every 5 s: notice sessions that ended on their own (logged, saved) and
+/// keep the tray's count true.
+fn watch_sessions(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        if let Some(s) = app.try_state::<Arc<sessions::Sessions>>() {
+            tray::set_sessions(&app, s.running());
+        }
+    });
+}
+
 #[tauri::command]
 fn connection_status(slot: State<'_, ConnectionSlot>) -> ConnectionView {
     slot.view()
@@ -304,6 +393,14 @@ pub fn run() {
                     DEFAULT_KEEP,
                 ));
                 log.record(&Event::Started);
+                // Sessions run in one Job Object for the Agent's life:
+                // when the Agent exits, Windows ends them.
+                #[cfg(windows)]
+                if let Ok(launcher) = sessions::job::JobLauncher::new() {
+                    let s = sessions::Sessions::new(home.clone(), Box::new(launcher))
+                        .with_log(Arc::clone(&log));
+                    app.manage(Arc::new(s));
+                }
                 app.manage(log);
                 app.manage(AgentHome(home.clone()));
                 if let Some(profile) = std::env::var_os("USERPROFILE") {
@@ -332,6 +429,7 @@ pub fn run() {
             }
             app.manage(updater::Pending::default());
             tray::build(app.handle())?;
+            watch_sessions(app.handle().clone());
             updater::spawn(app.handle());
             match connect_home {
                 Some(home) => connect(app.handle(), &home),
@@ -357,6 +455,11 @@ pub fn run() {
             current_report,
             delete_report,
             delete_all_reports,
+            session_repos,
+            list_sessions,
+            start_session,
+            stop_session,
+            stop_all_sessions,
             get_settings,
             save_settings
         ])

@@ -16,6 +16,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::actions::plain_path;
+use crate::activity_log::{ActivityLog, Event};
 use crate::approval_history::now_ms;
 use crate::policy::{PathKind, Policy, Refusal};
 
@@ -234,6 +235,7 @@ pub struct Sessions {
     home: PathBuf,
     launcher: Box<dyn Launch>,
     state: Mutex<State>,
+    log: Option<std::sync::Arc<ActivityLog>>,
 }
 
 struct State {
@@ -257,9 +259,28 @@ impl Sessions {
                 records,
                 live: Vec::new(),
             }),
+            log: None,
         };
         s.save();
         s
+    }
+
+    /// Records starts and ends in the activity log (names only).
+    pub fn with_log(mut self, log: std::sync::Arc<ActivityLog>) -> Self {
+        self.log = Some(log);
+        self
+    }
+
+    fn record_ended(&self, ended: Vec<(String, i64)>) {
+        if ended.is_empty() {
+            return;
+        }
+        self.save();
+        if let Some(log) = &self.log {
+            for (name, code) in ended {
+                log.record(&Event::SessionEnded(name, Some(code)));
+            }
+        }
     }
 
     /// Starts a session after every check passes. `hhmm` names it.
@@ -281,8 +302,10 @@ impl Sessions {
         let claude = claude.ok_or(StartError::NoClaude)?;
         command_line(claude, &args)?;
         let mut st = self.state.lock().unwrap();
-        reap(&mut st);
+        let ended = reap(&mut st);
         if st.live.len() >= MAX_RUNNING {
+            drop(st);
+            self.record_ended(ended);
             return Err(StartError::TooMany);
         }
         let process = self
@@ -304,7 +327,11 @@ impl Sessions {
         st.records.drain(..over);
         st.live.push(Live { id, process });
         drop(st);
+        self.record_ended(ended);
         self.save();
+        if let Some(log) = &self.log {
+            log.record(&Event::SessionStarted(record.name.clone()));
+        }
         Ok(View {
             record,
             running: true,
@@ -314,7 +341,7 @@ impl Sessions {
     /// Newest first. Ended processes are noticed here.
     pub fn list(&self) -> Vec<View> {
         let mut st = self.state.lock().unwrap();
-        let changed = reap(&mut st);
+        let ended = reap(&mut st);
         let live: Vec<u64> = st.live.iter().map(|l| l.id).collect();
         let views = st
             .records
@@ -326,16 +353,17 @@ impl Sessions {
             })
             .collect();
         drop(st);
-        if changed {
-            self.save();
-        }
+        self.record_ended(ended);
         views
     }
 
     pub fn running(&self) -> usize {
         let mut st = self.state.lock().unwrap();
-        reap(&mut st);
-        st.live.len()
+        let ended = reap(&mut st);
+        let n = st.live.len();
+        drop(st);
+        self.record_ended(ended);
+        n
     }
 
     /// Ends one session. False when it is not running.
@@ -345,9 +373,9 @@ impl Sessions {
             return false;
         };
         st.live[i].process.kill();
-        reap(&mut st);
+        let ended = reap(&mut st);
         drop(st);
-        self.save();
+        self.record_ended(ended);
         true
     }
 
@@ -356,9 +384,9 @@ impl Sessions {
         for l in st.live.iter_mut() {
             l.process.kill();
         }
-        reap(&mut st);
+        let ended = reap(&mut st);
         drop(st);
-        self.save();
+        self.record_ended(ended);
     }
 
     fn save(&self) {
@@ -367,9 +395,9 @@ impl Sessions {
     }
 }
 
-/// Moves ended processes out of `live` and closes their records. True when
-/// anything changed.
-fn reap(st: &mut State) -> bool {
+/// Moves ended processes out of `live` and closes their records. Returns
+/// the names and exit codes of those that ended.
+fn reap(st: &mut State) -> Vec<(String, i64)> {
     let mut ended = Vec::new();
     st.live.retain_mut(|l| match l.process.exit_code() {
         Some(code) => {
@@ -379,13 +407,15 @@ fn reap(st: &mut State) -> bool {
         None => true,
     });
     let now = now_ms();
-    for (id, code) in &ended {
-        if let Some(r) = st.records.iter_mut().find(|r| r.id == *id) {
+    let mut out = Vec::new();
+    for (id, code) in ended {
+        if let Some(r) = st.records.iter_mut().find(|r| r.id == id) {
             r.ended_at_ms = Some(now);
-            r.exit_code = Some(*code);
+            r.exit_code = Some(code);
+            out.push((r.name.clone(), code));
         }
     }
-    !ended.is_empty()
+    out
 }
 
 fn load(home: &Path) -> Vec<Record> {
@@ -400,6 +430,12 @@ fn save(home: &Path, records: &[Record]) -> io::Result<()> {
     let tmp = home.join(format!("{FILE}.tmp"));
     fs::write(&tmp, serde_json::to_vec_pretty(records)?)?;
     fs::rename(tmp, home.join(FILE))
+}
+
+/// Local time as `HHMM`, for session names.
+#[cfg(not(windows))]
+pub fn local_hhmm() -> String {
+    "0000".to_owned()
 }
 
 /// Local time as `HHMM`, for session names.
@@ -820,6 +856,32 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert!(!list[0].running);
         assert!(list[0].record.ended_at_ms.is_some());
+    }
+
+    #[test]
+    fn starts_and_ends_reach_the_log_by_name_only() {
+        let s = setup();
+        let logs = s.root.parent().unwrap().join("logs");
+        let log = Arc::new(ActivityLog::new(&logs, 1 << 20, 2));
+        let sessions = Sessions::new(s.home.clone(), Box::new(s.fake.clone())).with_log(log);
+        let v = sessions
+            .start(
+                &s.policy,
+                &s.root.join("repo-a").display().to_string(),
+                "plan",
+                Some(&s.claude),
+                "0942",
+            )
+            .unwrap();
+        sessions.stop(v.record.id);
+        let text: String = fs::read_dir(&logs)
+            .unwrap()
+            .flatten()
+            .map(|e| fs::read_to_string(e.path()).unwrap())
+            .collect();
+        assert!(text.contains("session started repo-a-0942"), "{text}");
+        assert!(text.contains("session ended repo-a-0942 0"), "{text}");
+        assert!(!text.contains("Projects"), "{text}");
     }
 
     #[test]

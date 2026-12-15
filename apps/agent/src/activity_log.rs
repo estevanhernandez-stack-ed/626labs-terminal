@@ -106,6 +106,11 @@ pub enum Event {
     /// The approval bar's outcome. The choice is a fixed word
     /// (approval::Choice::as_str); the path never reaches the log.
     Approval(CommandKind, CommandId, &'static str),
+    /// A Remote Control session started from the window. The name is
+    /// letters, digits, `-` and `_` only (sessions::valid_name).
+    SessionStarted(String),
+    /// It ended, with its exit code when Windows gave one.
+    SessionEnded(String, Option<i64>),
 }
 
 impl Event {
@@ -119,7 +124,22 @@ impl Event {
             Self::Approval(k, id, choice) => {
                 format!("approval {} {} {choice}", k.as_str(), id.0)
             }
+            Self::SessionStarted(name) => format!("session started {}", log_name(name)),
+            Self::SessionEnded(name, code) => match code {
+                Some(c) => format!("session ended {} {c}", log_name(name)),
+                None => format!("session ended {}", log_name(name)),
+            },
         }
+    }
+}
+
+/// A session name for a log line: it is already checked, but the log never
+/// takes free text on trust.
+fn log_name(name: &str) -> &str {
+    if crate::sessions::valid_name(name) {
+        name
+    } else {
+        "?"
     }
 }
 
