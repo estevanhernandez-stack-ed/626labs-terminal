@@ -24,6 +24,12 @@
           <button id="enroll-start" type="button" hidden>Enroll this machine</button>
           <button id="enroll-reset" type="button" hidden>Reset enrollment</button>
         </div>
+
+        <h2 class="label">Recent approvals</h2>
+        <div class="card">
+          <p id="appr-none" class="help">No approvals yet. When a command needs your approval, it shows here by repo.</p>
+          <div id="appr-list"></div>
+        </div>
       </section>
       <section id="question" data-view hidden>
         <h1>Question</h1>
@@ -79,6 +85,7 @@
     <script src="views.js"></script>
     <script src="enroll.js"></script>
     <script src="question.js"></script>
+    <script src="approvals.js"></script>
     <script src="settings.js"></script>
   </body>
 </html>

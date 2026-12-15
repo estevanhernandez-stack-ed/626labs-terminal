@@ -50,3 +50,10 @@ table.senders th, table.senders td { text-align: left; padding: 0.4rem 0.25rem; 
 table.senders thead th { font-family: var(--font-mono); font-size: 0.7rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--fg-3); }
 table.senders td { text-align: center; }
 table.senders thead th:not(:first-child) { text-align: center; }
+.appr-repo { font-family: var(--font-mono); font-size: 0.8rem; color: var(--cyan); margin: 0.6rem 0 0.2rem; }
+.appr-repo:first-child { margin-top: 0.2rem; }
+ul.appr { list-style: none; margin: 0; padding: 0; }
+ul.appr li { display: flex; justify-content: space-between; gap: 0.5rem; padding: 0.3rem 0; border-bottom: 1px solid var(--border-1); font-size: 0.85rem; }
+ul.appr li .when { color: var(--fg-3); font-family: var(--font-mono); font-size: 0.75rem; }
+ul.appr li .deny { color: var(--danger); }
+ul.appr li .always { color: var(--teal); }
