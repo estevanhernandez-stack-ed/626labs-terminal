@@ -20,8 +20,13 @@ use crate::activity_log::{CommandKind, Outcome};
 use crate::connection::{Command, Executor, Reply};
 use crate::policy::{Loaded, PathKind};
 
-/// How long a question waits for an answer (the Lab's askUser waits 60 s).
-pub const ASK_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long the Lab's blocking askUser call waits, counted from the send.
+pub const LAB_ASK_WAIT: Duration = Duration::from_secs(60);
+/// How long a question waits for an answer, counted from when the Agent
+/// takes it. Shorter than [`LAB_ASK_WAIT`], so "[no response]" reaches a
+/// waiting caller before the Lab's own call gives up: the 3 s poll and the
+/// report back both happen inside the Lab's 60 s.
+pub const ASK_TIMEOUT: Duration = Duration::from_secs(50);
 /// The answer sent when nobody answered in time.
 pub const NO_RESPONSE: &str = "[no response]";
 /// A toast holds at most five buttons.
@@ -678,5 +683,13 @@ mod tests {
             assert_eq!(r.outcome, Outcome::Refused);
         }
         assert!(desktop.done.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn no_response_lands_inside_the_labs_wait() {
+        // Worst case: the command waits one 3 s poll, then a report retry.
+        let poll = Duration::from_secs(3);
+        let report = Duration::from_secs(5);
+        assert!(ASK_TIMEOUT + poll + report <= LAB_ASK_WAIT);
     }
 }
