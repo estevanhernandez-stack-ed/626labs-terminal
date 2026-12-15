@@ -1,4 +1,4 @@
-// The Question view. Two kinds of askUser wait here for up to 60 seconds:
+// The Question view. Two kinds of askUser wait here for up to 50 seconds:
 // free text (no options), and a question with buttons whose toast body was
 // clicked. Text is set with textContent only; nothing from the Lab is read
 // as HTML. A button answers with its index, never its text.
@@ -7,8 +7,19 @@
   var el = function (id) { return document.getElementById(id); };
   if (!invoke) return;
   var token = null;
+  var sentUntil = 0;
+  var SENT_MS = 4000;
 
-  function done() { render(null); }
+  // Says what happened to the answer for a few seconds, then the view goes
+  // back to "No question is waiting." `ok` is false when the question had
+  // already closed (answered elsewhere or timed out).
+  function sent(ok, label) {
+    el('question-sent').textContent = !ok
+      ? 'This question had already closed. Your answer was not sent.'
+      : label ? 'Sent: ' + label + '.' : 'Answer sent.';
+    sentUntil = Date.now() + SENT_MS;
+    render(null);
+  }
 
   function renderOptions(q) {
     var box = el('question-options');
@@ -19,7 +30,8 @@
       b.textContent = label;
       b.addEventListener('click', function () {
         if (token !== q.token) return;
-        invoke('choose_answer', { token: q.token, index: index }).then(done, function () {});
+        invoke('choose_answer', { token: q.token, index: index })
+          .then(function (ok) { sent(ok, label); }, function () { sent(false); });
       });
       box.appendChild(b);
     });
@@ -29,7 +41,9 @@
   function render(q) {
     var open = !!q;
     var buttons = open && q.options && q.options.length > 0;
-    el('question-none').hidden = open;
+    var showSent = !open && Date.now() < sentUntil;
+    el('question-sent').hidden = !showSent;
+    el('question-none').hidden = open || showSent;
     el('question-from').hidden = !open;
     el('question-text').hidden = !open;
     el('question-answer').hidden = !open || buttons;
@@ -52,7 +66,7 @@
   el('question-send').addEventListener('click', function () {
     if (token === null) return;
     invoke('answer_question', { token: token, text: el('question-answer').value })
-      .then(done, function () {});
+      .then(function (ok) { sent(ok); }, function () { sent(false); });
   });
 
   setInterval(function () {
