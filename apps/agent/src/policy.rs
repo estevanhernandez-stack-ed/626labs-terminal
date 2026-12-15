@@ -125,6 +125,16 @@ impl Refusal {
     }
 }
 
+/// Where a checked path stands against the allowed folders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Placed {
+    /// Inside an allowed folder. Runs with no prompt.
+    Inside(PathBuf),
+    /// A real local path of the right kind, outside every allowed folder.
+    /// Only the approval bar can let it run.
+    Outside(PathBuf),
+}
+
 /// What a command's path must be on disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathKind {
@@ -160,18 +170,79 @@ impl Policy {
 
     /// May a sender of this Lab-stamped kind run this action?
     pub fn check_sender(&self, lab_sender_kind: &str, action: CommandKind) -> Result<(), Refusal> {
+        self.check_known(lab_sender_kind, action)?;
+        self.check_action(lab_sender_kind, action)
+    }
+
+    /// The first check, before any argument is read: the action is one the
+    /// Agent runs and the stamped sender kind is in the policy. No prompt can
+    /// open either.
+    pub fn check_known(&self, lab_sender_kind: &str, action: CommandKind) -> Result<(), Refusal> {
         if action == CommandKind::Other {
             return Err(Refusal::UnknownAction);
         }
-        let set = match lab_sender_kind {
-            "oauth" => &self.senders.connected_apps,
-            "agent" => &self.senders.agent_keys,
-            _ => return Err(Refusal::UnknownSender),
-        };
+        self.actions_for(lab_sender_kind)
+            .map(|_| ())
+            .ok_or(Refusal::UnknownSender)
+    }
+
+    /// Is the action on for this sender kind? Off is final: no prompt.
+    pub fn check_action(&self, lab_sender_kind: &str, action: CommandKind) -> Result<(), Refusal> {
+        let set = self
+            .actions_for(lab_sender_kind)
+            .ok_or(Refusal::UnknownSender)?;
         if set.allows(action) {
             Ok(())
         } else {
             Err(Refusal::ActionOff)
+        }
+    }
+
+    fn actions_for(&self, lab_sender_kind: &str) -> Option<&ActionSet> {
+        match lab_sender_kind {
+            "oauth" => Some(&self.senders.connected_apps),
+            "agent" => Some(&self.senders.agent_keys),
+            _ => None,
+        }
+    }
+
+    /// Like [`Policy::check_path`], but a real path outside every allowed
+    /// folder comes back as [`Placed::Outside`] instead of a refusal, for
+    /// the approval bar. Every other refusal stays: the text checks run
+    /// first with no disk access, a path inside an allowed folder that leads
+    /// out through a link is refused, and the path must exist and be the
+    /// right kind.
+    ///
+    /// A path whose text is outside but whose resolved form is inside an
+    /// allowed folder (an 8.3 short name such as `C:\Users\RUNNER~1`, or a
+    /// link from outside into an allowed folder) is [`Placed::Inside`]: what
+    /// gets opened is the resolved path, and it is inside.
+    pub fn place_path(&self, raw: &str, kind: PathKind) -> Result<Placed, Refusal> {
+        match self.check_path(raw, kind) {
+            Ok(p) => Ok(Placed::Inside(p)),
+            Err(Refusal::OutsideAllowedFolders) => {
+                let path = check_path_text(raw)?;
+                let resolved = fs::canonicalize(&path).map_err(|_| Refusal::NotFound)?;
+                let meta = fs::metadata(&resolved).map_err(|_| Refusal::NotFound)?;
+                let ok = match kind {
+                    PathKind::File => meta.is_file(),
+                    PathKind::Folder => meta.is_dir(),
+                };
+                if !ok {
+                    return Err(Refusal::WrongKind);
+                }
+                let inside = self.allowed_folders.iter().any(|root| {
+                    fs::canonicalize(root)
+                        .map(|r| lexically_within(&resolved, &r))
+                        .unwrap_or(false)
+                });
+                Ok(if inside {
+                    Placed::Inside(resolved)
+                } else {
+                    Placed::Outside(resolved)
+                })
+            }
+            Err(r) => Err(r),
         }
     }
 
@@ -390,6 +461,68 @@ mod tests {
             allowed_folders: vec![folder.to_path_buf()],
             ..Policy::default_for(Path::new(r"C:\Users\someone"))
         }
+    }
+
+    #[test]
+    fn place_path_marks_outside_and_keeps_every_other_refusal() {
+        let dir = temp("place");
+        let inside = dir.join("Projects");
+        let outside = dir.join("Elsewhere");
+        fs::create_dir_all(&inside).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(inside.join("a.md"), "x").unwrap();
+        fs::write(outside.join("b.md"), "x").unwrap();
+        let p = policy_with(&inside);
+        let text = |p: &Path| p.display().to_string();
+        assert!(matches!(
+            p.place_path(&text(&inside.join("a.md")), PathKind::File),
+            Ok(Placed::Inside(_))
+        ));
+        match p.place_path(&text(&outside.join("b.md")), PathKind::File) {
+            Ok(Placed::Outside(r)) => assert!(r.ends_with("b.md")),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            p.place_path(&text(&outside), PathKind::File),
+            Err(Refusal::WrongKind)
+        );
+        assert_eq!(
+            p.place_path(&text(&outside.join("none.md")), PathKind::File),
+            Err(Refusal::NotFound)
+        );
+        for bad in [
+            r"\\host\share\x.md",
+            r"\\?\C:\x.md",
+            r"C:\a\..\b.md",
+            "x.md",
+        ] {
+            assert!(p.place_path(bad, PathKind::File).is_err(), "{bad}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_link_from_outside_into_an_allowed_folder_is_inside() {
+        let dir = temp("into");
+        let inside = dir.join("Projects");
+        fs::create_dir_all(&inside).unwrap();
+        fs::write(inside.join("a.md"), "x").unwrap();
+        let link = dir.join("Shortcut");
+        let ok = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&inside)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if ok {
+            let p = policy_with(&inside);
+            match p.place_path(&link.join("a.md").display().to_string(), PathKind::File) {
+                Ok(Placed::Inside(r)) => assert!(r.ends_with("a.md")),
+                other => panic!("{other:?}"),
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

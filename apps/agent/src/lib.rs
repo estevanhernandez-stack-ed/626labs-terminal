@@ -9,6 +9,7 @@
 
 pub mod actions;
 pub mod activity_log;
+pub mod approval;
 pub mod connection;
 #[cfg(windows)]
 pub mod desktop;
@@ -103,10 +104,18 @@ fn executor_for(app: &AppHandle) -> Arc<dyn Executor> {
             questions,
             Box::new(move || tray::show_view(&handle, tray::View::Question)),
         );
-        return Arc::new(actions::Actions::new(
-            Arc::clone(policy.inner()),
-            Arc::new(desktop),
-        ));
+        let mut actions = actions::Actions::new(Arc::clone(policy.inner()), Arc::new(desktop));
+        // The approval bar needs the Agent home (to save policy.json) and
+        // the profile (for the broad-folder rule).
+        let home = app.try_state::<AgentHome>().map(|h| h.0.clone());
+        if let (Some(home), Some(profile)) = (home, std::env::var_os("USERPROFILE")) {
+            let log = app
+                .try_state::<Arc<ActivityLog>>()
+                .map(|l| Arc::clone(l.inner()));
+            actions =
+                actions.with_approvals(actions::Approvals::new(home, PathBuf::from(profile), log));
+        }
+        return Arc::new(actions);
     }
     let _ = app;
     Arc::new(RefuseAll)
