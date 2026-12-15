@@ -240,6 +240,45 @@ fn list_missed(app: AppHandle) -> Vec<missed::View> {
     views
 }
 
+/// "Send answer" in Missed: checks the entry, then signs a late_answer call
+/// to the Lab. Runs off the window's thread: the call can take seconds.
+#[tauri::command(async)]
+fn send_late_answer(command_id: String, text: String, app: AppHandle) -> Result<String, String> {
+    let Some(m) = app.try_state::<Arc<missed::Missed>>() else {
+        return Err("Missed is not available.".into());
+    };
+    let m = Arc::clone(m.inner());
+    let clean = m
+        .check_late(&command_id, &text, missed::now_ms())
+        .map_err(|r| r.words().to_owned())?;
+    let home = app.state::<AgentHome>().0.clone();
+    let (Some(machine), Ok(Some(key))) = (
+        enrollment::load_machine(&home),
+        identity::CredentialManager.load(),
+    ) else {
+        return Err("This machine is not enrolled.".into());
+    };
+    let lab = machine_call::HttpsMachine::new(enrollment::LAB_BASE_URL, machine.machine_id, key);
+    let log = app.try_state::<Arc<ActivityLog>>();
+    let id = activity_log::CommandId::new(&command_id);
+    match missed::send_late(&lab, &command_id, &clean) {
+        Ok(()) => {
+            m.set_state(&command_id, missed::ANSWERED);
+            tray::set_missed(&app, m.open_count());
+            if let Some(l) = log {
+                l.record(&Event::LateAnswer(id, "sent"));
+            }
+            Ok("Sent. The asker reads it as a late answer.".into())
+        }
+        Err(words) => {
+            if let Some(l) = log {
+                l.record(&Event::LateAnswer(id, "refused"));
+            }
+            Err(words.into())
+        }
+    }
+}
+
 #[tauri::command]
 fn dismiss_missed(command_id: String, app: AppHandle) -> bool {
     let Some(m) = app.try_state::<Arc<missed::Missed>>() else {
@@ -585,6 +624,7 @@ pub fn run() {
             question_draft,
             list_missed,
             dismiss_missed,
+            send_late_answer,
             choose_answer,
             recent_approvals,
             list_reports,

@@ -117,6 +117,8 @@ pub enum Event {
     SessionReportRefused(&'static str),
     /// The report window could not be built. No error text is logged.
     ReportWindowFailed,
+    /// A late answer was sent from Missed, or not: id and a fixed word only.
+    LateAnswer(CommandId, &'static str),
 }
 
 impl Event {
@@ -132,6 +134,7 @@ impl Event {
             }
             Self::SessionStarted(name) => format!("session started {}", log_name(name)),
             Self::ReportWindowFailed => "report window failed".to_owned(),
+            Self::LateAnswer(id, how) => format!("late answer {} {how}", id.0),
             Self::SessionReport(name) => format!("session report {}", log_name(name)),
             Self::SessionReportRefused(why) => format!("session report refused {why}"),
             Self::SessionEnded(name, code) => match code {
