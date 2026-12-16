@@ -1,20 +1,61 @@
 //! The Terminal's link to the local Agent over the user-only pipe.
 //!
-//! One background thread connects, forwards every message to the window as
-//! the `agent-message` event, and reconnects with backoff (1 s doubling to
-//! 30 s) when the pipe drops or the Agent is not running. It is never fatal
-//! and never touches the Lab or any network address.
+//! One background thread connects and reconnects with backoff (1 s doubling
+//! to 30 s) when the pipe drops or the Agent is not running. Propose,
+//! RunApproved and Withdraw go to the approval machine (`approval.rs`) and
+//! never to the window as raw messages; other messages go to the window as
+//! the `agent-message` event. It is never fatal and never touches the Lab or
+//! any network address.
 
-use pipe::Backoff;
+use crate::approval::{self, Approvals, ProposeIn, ProposeOutcome};
+use crate::pty::Sessions;
+use pipe::{Backoff, Message};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use tauri::{AppHandle, Emitter};
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, Manager};
 
-/// Whether the pipe is up now. The window asks once at load and then follows
-/// the `agent-link` event.
+/// Whether the pipe is up now (the window asks once at load and then follows
+/// the `agent-link` event), and the stream to write Decisions to.
 #[derive(Clone, Default)]
-pub struct LinkState(pub Arc<AtomicBool>);
+pub struct LinkState {
+    pub up: Arc<AtomicBool>,
+    #[cfg(windows)]
+    pub stream: Arc<Mutex<Option<Arc<pipe::win::PipeStream>>>>,
+}
+
+impl LinkState {
+    /// Sends one message to the Agent, if the pipe is up.
+    #[cfg(windows)]
+    pub fn send(&self, msg: &Message) -> Result<(), String> {
+        let stream = self
+            .stream
+            .lock()
+            .map_err(|_| "link unavailable".to_owned())?
+            .clone()
+            .ok_or_else(|| "The Agent is not connected.".to_owned())?;
+        pipe::write_frame(&mut &*stream, msg).map_err(|_| "The Agent is not connected.".to_owned())
+    }
+
+    #[cfg(not(windows))]
+    pub fn send(&self, _msg: &Message) -> Result<(), String> {
+        Err("The Agent is not connected.".to_owned())
+    }
+}
+
+#[derive(Clone, Serialize)]
+struct Notice {
+    message: String,
+}
+
+/// What the window needs to open an approval tab: the bar and the tab id.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenBar {
+    bar: approval::BarView,
+    tab: u32,
+    folder: String,
+}
 
 #[derive(Clone, Serialize)]
 struct LinkEvent {
@@ -22,7 +63,7 @@ struct LinkEvent {
 }
 
 fn set(app: &AppHandle, state: &LinkState, connected: bool) {
-    state.0.store(connected, Ordering::SeqCst);
+    state.up.store(connected, Ordering::SeqCst);
     let _ = app.emit("agent-link", LinkEvent { connected });
 }
 
@@ -44,19 +85,237 @@ fn run(app: AppHandle, state: LinkState) {
         if let (Ok(name), Ok(agent)) = (pipe_name(), sibling_exe("agent.exe")) {
             if let Ok(stream) = connect_client(&name, &agent) {
                 backoff.reset();
+                if let Ok(mut slot) = state.stream.lock() {
+                    *slot = Some(stream.clone());
+                }
                 set(&app, &state, true);
                 loop {
                     match read_frame(&mut &*stream) {
-                        Ok(msg) => {
-                            let _ = app.emit("agent-message", msg);
-                        }
+                        Ok(msg) => handle(&app, &state, msg),
                         Err(FrameError::BadJson) => {}
                         Err(_) => break,
                     }
+                }
+                if let Ok(mut slot) = state.stream.lock() {
+                    *slot = None;
                 }
                 set(&app, &state, false);
             }
         }
         std::thread::sleep(backoff.next_delay());
     }
+}
+
+fn notice(app: &AppHandle, message: &str) {
+    let _ = app.emit(
+        "terminal-notice",
+        Notice {
+            message: message.to_owned(),
+        },
+    );
+}
+
+fn emit_state(app: &AppHandle, id: &str) {
+    let view = app
+        .state::<Approvals>()
+        .0
+        .lock()
+        .ok()
+        .and_then(|m| m.view(id));
+    if let Some(v) = view {
+        let _ = app.emit("approval-state", v);
+    }
+}
+
+/// Emits a state event for every id; used by the expiry tick and tab closes.
+pub fn emit_states(app: &AppHandle, ids: &[String]) {
+    for id in ids {
+        emit_state(app, id);
+    }
+}
+
+fn show_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+/// Opens a shell for a checked folder and tells the window to show the tab.
+/// Returns the pty id.
+fn open_tab(app: &AppHandle, id: &str, folder: &std::path::Path) -> Result<u32, String> {
+    let sessions = app.state::<Sessions>();
+    let spawned = sessions.spawn(
+        app.clone(),
+        Some(folder.to_string_lossy().into_owned()),
+        None,
+        80,
+        24,
+    )?;
+    let view = {
+        let approvals = app.state::<Approvals>();
+        let mut m = approvals.0.lock().map_err(|_| "approvals unavailable")?;
+        m.bind_tab(id, spawned.id);
+        m.view(id)
+    };
+    if let Some(bar) = view {
+        let _ = app.emit(
+            "approval-open",
+            OpenBar {
+                bar,
+                tab: spawned.id,
+                folder: spawned.folder.clone(),
+            },
+        );
+    }
+    show_window(app);
+    Ok(spawned.id)
+}
+
+/// The one place a command is written to a shell: the command and a carriage
+/// return, in one write. Callers pass only what `on_run_approved` or
+/// `on_timed_run` produced.
+fn run_in_tab(app: &AppHandle, tab: u32, command: &str) {
+    let mut line = String::with_capacity(command.len() + 1);
+    line.push_str(command);
+    line.push('\r');
+    if app.state::<Sessions>().write(tab, line.as_bytes()).is_err() {
+        notice(app, "An approved command could not be sent to its tab.");
+    }
+}
+
+fn handle(app: &AppHandle, link: &LinkState, msg: Message) {
+    let now = approval::now_ms();
+    match msg {
+        Message::Propose {
+            id,
+            sender_name,
+            sender_kind,
+            folder,
+            command,
+            recipe,
+            choices,
+            expires_at_ms,
+        } => {
+            let outcome = {
+                let approvals = app.state::<Approvals>();
+                let Ok(mut m) = approvals.0.lock() else {
+                    return;
+                };
+                m.on_propose(ProposeIn {
+                    id: id.clone(),
+                    sender_name,
+                    sender_kind,
+                    folder,
+                    command,
+                    recipe,
+                    choices,
+                    expires_at_ms,
+                })
+            };
+            match outcome {
+                ProposeOutcome::Duplicate => {}
+                ProposeOutcome::Refused(reason) => {
+                    let _ = link.send(&Message::Decision {
+                        id,
+                        choice: "deny".to_owned(),
+                    });
+                    notice(app, reason.message());
+                }
+                ProposeOutcome::Accepted { folder } => {
+                    if open_tab(app, &id, &folder).is_err() {
+                        let failed = {
+                            let approvals = app.state::<Approvals>();
+                            approvals
+                                .0
+                                .lock()
+                                .map(|mut m| m.on_spawn_failed(&id))
+                                .unwrap_or(false)
+                        };
+                        if failed {
+                            let _ = link.send(&Message::Decision {
+                                id,
+                                choice: "deny".to_owned(),
+                            });
+                        }
+                        notice(
+                            app,
+                            "A request to run a command was refused: no shell could start.",
+                        );
+                    }
+                }
+            }
+        }
+        Message::RunApproved {
+            id,
+            folder,
+            command,
+            label,
+        } => {
+            // One lock decides which path this is.
+            enum Next {
+                Proposal(Option<(u32, String)>),
+                Timed(std::path::PathBuf),
+                Refused,
+            }
+            let next = {
+                let approvals = app.state::<Approvals>();
+                let Ok(mut m) = approvals.0.lock() else {
+                    return;
+                };
+                if m.knows(&id) {
+                    Next::Proposal(m.on_run_approved(&id, &folder, &command, now))
+                } else {
+                    match m.on_timed_run(&id, &folder, &command, &label) {
+                        Some(f) => Next::Timed(f),
+                        None => Next::Refused,
+                    }
+                }
+            };
+            match next {
+                Next::Proposal(Some((tab, cmd))) => {
+                    run_in_tab(app, tab, &cmd);
+                    emit_state(app, &id);
+                }
+                Next::Proposal(None) => emit_state(app, &id),
+                Next::Timed(f) => {
+                    if let Ok(tab) = open_tab(app, &id, &f) {
+                        run_in_tab(app, tab, &command);
+                    }
+                }
+                Next::Refused => {
+                    notice(app, "A request to run a command was refused: the folder or command is not allowed.");
+                }
+            }
+        }
+        Message::Withdraw { id } => {
+            let changed = app
+                .state::<Approvals>()
+                .0
+                .lock()
+                .map(|mut m| m.on_withdraw(&id))
+                .unwrap_or(false);
+            if changed {
+                emit_state(app, &id);
+            }
+        }
+        other => {
+            let _ = app.emit("agent-message", other);
+        }
+    }
+}
+
+/// Starts the one-second expiry tick.
+pub fn start_ticker(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let changed = app
+            .state::<Approvals>()
+            .0
+            .lock()
+            .map(|mut m| m.tick(approval::now_ms()))
+            .unwrap_or_default();
+        emit_states(&app, &changed);
+    });
 }

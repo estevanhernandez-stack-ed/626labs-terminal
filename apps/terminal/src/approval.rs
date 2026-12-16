@@ -1,0 +1,915 @@
+//! The approval gate. One state machine per proposal; the machine is the only
+//! thing that decides whether a command may reach a shell.
+//!
+//! Flow: Proposed, then Decided(choice), then Running. A proposal can also
+//! end as Denied, Expired or Withdrawn. The only way a proposed command comes
+//! out of this module is `on_run_approved`, and it hands back the command and
+//! the tab recorded from the ORIGINAL Propose, never fields from RunApproved.
+//! `on_timed_run` is the one other path: a RunApproved the Terminal never saw
+//! a Propose for (a live timed approval the Agent already holds).
+//!
+//! Every method that depends on the clock takes `now` (ms since the epoch) so
+//! the tests need no clock.
+
+use crate::folder;
+use pipe::{is_valid_choice, Message, RecipeRef};
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+const MAX_COMMAND_CHARS: usize = 4096;
+const MAX_LABEL_CHARS: usize = 200;
+/// Proposals waiting for an answer at one time. More are denied unseen.
+const MAX_OPEN: usize = 8;
+/// Entries kept for the bar's view. Ids are remembered beyond this (see `seen`).
+const MAX_ENTRIES: usize = 200;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum State {
+    Proposed,
+    /// The person chose; the Agent has not sent RunApproved yet.
+    Decided(String),
+    /// The command was handed out once. Holds the choice, or "timed".
+    Running(String),
+    Denied,
+    Expired,
+    Withdrawn,
+}
+
+impl State {
+    fn word(&self) -> &'static str {
+        match self {
+            State::Proposed => "proposed",
+            State::Decided(_) => "decided",
+            State::Running(_) => "running",
+            State::Denied => "denied",
+            State::Expired => "expired",
+            State::Withdrawn => "withdrawn",
+        }
+    }
+    fn is_open(&self) -> bool {
+        matches!(self, State::Proposed | State::Decided(_))
+    }
+}
+
+struct Entry {
+    tab: Option<u32>,
+    sender_name: String,
+    sender_kind: String,
+    folder: String,
+    command: String,
+    recipe: Option<RecipeRef>,
+    choices: Vec<String>,
+    expires_at_ms: u64,
+    label: Option<String>,
+    state: State,
+}
+
+/// What the window draws. Plain text only; the window sets it with textContent.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BarView {
+    pub id: String,
+    pub tab: Option<u32>,
+    pub sender_name: String,
+    /// Words for the sender kind: "a connected app" or "your agent key".
+    pub sender_words: String,
+    pub command: String,
+    pub folder: String,
+    pub recipe_title: Option<String>,
+    pub choices: Vec<String>,
+    pub expires_at_ms: u64,
+    pub label: Option<String>,
+    pub state: String,
+    pub choice: Option<String>,
+}
+
+pub fn sender_words(kind: &str) -> &'static str {
+    match kind {
+        "oauth" => "a connected app",
+        "agent" => "your agent key",
+        _ => "an unknown sender",
+    }
+}
+
+/// Why a Propose never became a bar. Plain words for the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    BadCommand,
+    BadFolder,
+    TooMany,
+}
+
+impl Reason {
+    pub fn message(&self) -> &'static str {
+        match self {
+            Reason::BadCommand => {
+                "A request to run a command was refused: the command is not allowed."
+            }
+            Reason::BadFolder => {
+                "A request to run a command was refused: the folder is not allowed."
+            }
+            Reason::TooMany => "A request to run a command was refused: too many are waiting.",
+        }
+    }
+}
+
+/// The command must be one visible line of plain text.
+pub fn check_command(command: &str) -> Result<(), Reason> {
+    if command.trim().is_empty()
+        || command.chars().count() > MAX_COMMAND_CHARS
+        || command.chars().any(|c| c.is_control() && c != '\t')
+    {
+        return Err(Reason::BadCommand);
+    }
+    Ok(())
+}
+
+pub struct ProposeIn {
+    pub id: String,
+    pub sender_name: String,
+    pub sender_kind: String,
+    pub folder: String,
+    pub command: String,
+    pub recipe: Option<RecipeRef>,
+    pub choices: Vec<String>,
+    pub expires_at_ms: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ProposeOutcome {
+    /// Open a tab here, then call `bind_tab`.
+    Accepted { folder: PathBuf },
+    /// Nothing runnable exists. Send Decision deny.
+    Refused(Reason),
+    /// The id was seen before. Do nothing.
+    Duplicate,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum DecideError {
+    Unknown,
+    /// Not in Proposed (already decided, ended, or never offered).
+    WrongState,
+    NotOffered,
+    Expired,
+}
+
+impl DecideError {
+    pub fn message(&self) -> &'static str {
+        match self {
+            DecideError::Unknown => "That request is not known.",
+            DecideError::WrongState => "That request already has an answer.",
+            DecideError::NotOffered => "That choice is not offered.",
+            DecideError::Expired => "That request expired.",
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Machine {
+    entries: HashMap<String, Entry>,
+    order: Vec<String>,
+    /// Every id ever accepted or refused. Never pruned: a RunApproved for an
+    /// id here is never a timed run, however old the entry is.
+    seen: HashSet<String>,
+}
+
+impl Machine {
+    pub fn knows(&self, id: &str) -> bool {
+        self.seen.contains(id)
+    }
+
+    fn open_count(&self) -> usize {
+        self.entries.values().filter(|e| e.state.is_open()).count()
+    }
+
+    fn remember(&mut self, id: &str, entry: Entry) {
+        self.seen.insert(id.to_owned());
+        self.entries.insert(id.to_owned(), entry);
+        self.order.push(id.to_owned());
+        while self.order.len() > MAX_ENTRIES {
+            // Drop the oldest entry that is finished. Open ones stay.
+            let Some(pos) = self
+                .order
+                .iter()
+                .position(|k| self.entries.get(k).is_none_or(|e| !e.state.is_open()))
+            else {
+                break;
+            };
+            let k = self.order.remove(pos);
+            self.entries.remove(&k);
+        }
+    }
+
+    fn dead_entry(p: &ProposeIn, state: State) -> Entry {
+        Entry {
+            tab: None,
+            sender_name: p.sender_name.clone(),
+            sender_kind: p.sender_kind.clone(),
+            folder: p.folder.clone(),
+            command: p.command.clone(),
+            recipe: p.recipe.clone(),
+            choices: Vec::new(),
+            expires_at_ms: p.expires_at_ms,
+            label: None,
+            state,
+        }
+    }
+
+    pub fn on_propose(&mut self, p: ProposeIn) -> ProposeOutcome {
+        if self.seen.contains(&p.id) {
+            return ProposeOutcome::Duplicate;
+        }
+        if let Err(r) = check_command(&p.command) {
+            let e = Self::dead_entry(&p, State::Denied);
+            self.remember(&p.id, e);
+            return ProposeOutcome::Refused(r);
+        }
+        let folder = match folder::check_folder(&p.folder) {
+            Ok(f) => f,
+            Err(_) => {
+                let e = Self::dead_entry(&p, State::Denied);
+                self.remember(&p.id, e);
+                return ProposeOutcome::Refused(Reason::BadFolder);
+            }
+        };
+        if self.open_count() >= MAX_OPEN {
+            let e = Self::dead_entry(&p, State::Denied);
+            self.remember(&p.id, e);
+            return ProposeOutcome::Refused(Reason::TooMany);
+        }
+        let choices: Vec<String> = p
+            .choices
+            .iter()
+            .filter(|c| is_valid_choice(c))
+            .cloned()
+            .collect();
+        let id = p.id.clone();
+        self.remember(
+            &id,
+            Entry {
+                tab: None,
+                sender_name: p.sender_name,
+                sender_kind: p.sender_kind,
+                folder: p.folder,
+                command: p.command,
+                recipe: p.recipe,
+                choices,
+                expires_at_ms: p.expires_at_ms,
+                label: None,
+                state: State::Proposed,
+            },
+        );
+        ProposeOutcome::Accepted { folder }
+    }
+
+    /// Ties the proposal to the tab whose shell was just opened.
+    pub fn bind_tab(&mut self, id: &str, tab: u32) {
+        if let Some(e) = self.entries.get_mut(id) {
+            e.tab = Some(tab);
+        }
+    }
+
+    /// The shell could not start: nothing can run. True when the proposal
+    /// was still waiting (the caller then sends Decision deny).
+    pub fn on_spawn_failed(&mut self, id: &str) -> bool {
+        match self.entries.get_mut(id) {
+            Some(e) if e.state == State::Proposed => {
+                e.state = State::Denied;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The person's choice. Only from Proposed, and only a choice the proposal
+    /// offered or "deny". Returns the Decision to send.
+    pub fn decide(&mut self, id: &str, choice: &str, now: u64) -> Result<Message, DecideError> {
+        let e = self.entries.get_mut(id).ok_or(DecideError::Unknown)?;
+        if e.state != State::Proposed {
+            return Err(DecideError::WrongState);
+        }
+        if now >= e.expires_at_ms {
+            e.state = State::Expired;
+            return Err(DecideError::Expired);
+        }
+        let offered =
+            choice == "deny" || (is_valid_choice(choice) && e.choices.iter().any(|c| c == choice));
+        if !offered {
+            return Err(DecideError::NotOffered);
+        }
+        e.state = if choice == "deny" {
+            State::Denied
+        } else {
+            State::Decided(choice.to_owned())
+        };
+        Ok(Message::Decision {
+            id: id.to_owned(),
+            choice: choice.to_owned(),
+        })
+    }
+
+    /// The Agent says run it. Allowed once, only from Decided with a real
+    /// choice, only before expiry, and only when the folder and command match
+    /// the proposal. A mismatch ends the proposal as Withdrawn. The command
+    /// returned is the proposal's own.
+    pub fn on_run_approved(
+        &mut self,
+        id: &str,
+        folder: &str,
+        command: &str,
+        now: u64,
+    ) -> Option<(u32, String)> {
+        let e = self.entries.get_mut(id)?;
+        let choice = match &e.state {
+            State::Decided(c) if c != "deny" => c.clone(),
+            _ => return None,
+        };
+        if now >= e.expires_at_ms {
+            e.state = State::Expired;
+            return None;
+        }
+        if folder != e.folder || command != e.command {
+            e.state = State::Withdrawn;
+            return None;
+        }
+        let tab = e.tab?;
+        e.state = State::Running(choice);
+        Some((tab, e.command.clone()))
+    }
+
+    /// A RunApproved for an id never seen as a Propose: a live timed approval.
+    /// The folder gets the same checks as a proposal's. Returns the checked
+    /// folder to open a tab at; the caller then calls `bind_tab`.
+    pub fn on_timed_run(
+        &mut self,
+        id: &str,
+        folder_text: &str,
+        command: &str,
+        label: &str,
+    ) -> Option<PathBuf> {
+        if self.seen.contains(id) {
+            return None;
+        }
+        check_command(command).ok()?;
+        let folder = folder::check_folder(folder_text).ok()?;
+        let label: String = label
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(MAX_LABEL_CHARS)
+            .collect();
+        self.remember(
+            id,
+            Entry {
+                tab: None,
+                sender_name: String::new(),
+                sender_kind: String::new(),
+                folder: folder_text.to_owned(),
+                command: command.to_owned(),
+                recipe: None,
+                choices: Vec::new(),
+                expires_at_ms: 0,
+                label: Some(label),
+                state: State::Running("timed".to_owned()),
+            },
+        );
+        Some(folder)
+    }
+
+    /// Withdrawn only from Proposed or Decided. True when the state changed.
+    pub fn on_withdraw(&mut self, id: &str) -> bool {
+        match self.entries.get_mut(id) {
+            Some(e) if e.state.is_open() => {
+                e.state = State::Withdrawn;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The person closed the tab: whatever waited on it can no longer run.
+    pub fn on_tab_closed(&mut self, tab: u32) -> Vec<String> {
+        let mut changed = Vec::new();
+        for (id, e) in self.entries.iter_mut() {
+            if e.tab == Some(tab) && e.state.is_open() {
+                e.state = State::Withdrawn;
+                changed.push(id.clone());
+            }
+        }
+        changed
+    }
+
+    /// Expires what ran out of time. Returns the ids that changed.
+    pub fn tick(&mut self, now: u64) -> Vec<String> {
+        let mut changed = Vec::new();
+        for (id, e) in self.entries.iter_mut() {
+            if e.state.is_open() && now >= e.expires_at_ms {
+                e.state = State::Expired;
+                changed.push(id.clone());
+            }
+        }
+        changed
+    }
+
+    #[cfg(test)]
+    pub fn state_of(&self, id: &str) -> Option<State> {
+        self.entries.get(id).map(|e| e.state.clone())
+    }
+
+    pub fn view(&self, id: &str) -> Option<BarView> {
+        let e = self.entries.get(id)?;
+        let choice = match &e.state {
+            State::Decided(c) | State::Running(c) => Some(c.clone()),
+            State::Denied => Some("deny".to_owned()),
+            _ => None,
+        };
+        Some(BarView {
+            id: id.to_owned(),
+            tab: e.tab,
+            sender_name: e.sender_name.clone(),
+            sender_words: sender_words(&e.sender_kind).to_owned(),
+            command: e.command.clone(),
+            folder: e.folder.clone(),
+            recipe_title: e.recipe.as_ref().map(|r| r.title.clone()),
+            choices: e.choices.clone(),
+            expires_at_ms: e.expires_at_ms,
+            label: e.label.clone(),
+            state: e.state.word().to_owned(),
+            choice,
+        })
+    }
+}
+
+/// The managed state.
+#[derive(Default)]
+pub struct Approvals(pub Mutex<Machine>);
+
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// The Rust half of `approval_decide`: decide, then write the Decision frame.
+/// The state changes first; if the write fails the proposal stays Decided and
+/// ends as Expired when no RunApproved comes.
+pub fn decide_and_send<W: std::io::Write>(
+    approvals: &Approvals,
+    id: &str,
+    choice: &str,
+    now: u64,
+    out: &mut W,
+) -> Result<(), String> {
+    let msg = {
+        let mut m = approvals
+            .0
+            .lock()
+            .map_err(|_| "approvals are unavailable")?;
+        m.decide(id, choice, now)
+            .map_err(|e| e.message().to_owned())?
+    };
+    pipe::write_frame(out, &msg).map_err(|_| "The Agent is not connected.".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: u64 = 1_000;
+    const LATER: u64 = 10_000;
+
+    fn tmp() -> String {
+        std::env::temp_dir().to_string_lossy().into_owned()
+    }
+
+    fn pin(id: &str) -> ProposeIn {
+        ProposeIn {
+            id: id.into(),
+            sender_name: "Lab".into(),
+            sender_kind: "oauth".into(),
+            folder: tmp(),
+            command: "npm test".into(),
+            recipe: None,
+            choices: vec!["once".into(), "1d".into(), "deny".into()],
+            expires_at_ms: LATER,
+        }
+    }
+
+    fn proposed(m: &mut Machine, id: &str) {
+        assert!(matches!(
+            m.on_propose(pin(id)),
+            ProposeOutcome::Accepted { .. }
+        ));
+        m.bind_tab(id, 7);
+    }
+
+    #[test]
+    fn happy_path_runs_the_original_command_once() {
+        let mut m = Machine::default();
+        proposed(&mut m, "a");
+        let d = m.decide("a", "once", NOW).unwrap();
+        assert_eq!(
+            d,
+            Message::Decision {
+                id: "a".into(),
+                choice: "once".into()
+            }
+        );
+        assert_eq!(m.state_of("a"), Some(State::Decided("once".into())));
+        assert_eq!(
+            m.on_run_approved("a", &tmp(), "npm test", NOW),
+            Some((7, "npm test".to_owned()))
+        );
+        assert_eq!(m.state_of("a"), Some(State::Running("once".into())));
+        // A second RunApproved never writes again.
+        assert_eq!(m.on_run_approved("a", &tmp(), "npm test", NOW), None);
+    }
+
+    #[test]
+    fn decide_twice_is_refused() {
+        let mut m = Machine::default();
+        proposed(&mut m, "a");
+        m.decide("a", "once", NOW).unwrap();
+        assert_eq!(m.decide("a", "deny", NOW), Err(DecideError::WrongState));
+        assert_eq!(m.state_of("a"), Some(State::Decided("once".into())));
+    }
+
+    #[test]
+    fn a_choice_not_offered_is_refused() {
+        let mut m = Machine::default();
+        proposed(&mut m, "a");
+        assert_eq!(m.decide("a", "30d", NOW), Err(DecideError::NotOffered));
+        assert_eq!(m.decide("a", "forever", NOW), Err(DecideError::NotOffered));
+        assert_eq!(m.decide("a", "", NOW), Err(DecideError::NotOffered));
+        assert_eq!(m.state_of("a"), Some(State::Proposed));
+        // Deny is always allowed, even when the proposal did not list it.
+        let mut p = pin("b");
+        p.choices = vec!["once".into()];
+        m.on_propose(p);
+        assert!(m.decide("b", "deny", NOW).is_ok());
+    }
+
+    #[test]
+    fn run_before_decide_is_refused() {
+        let mut m = Machine::default();
+        proposed(&mut m, "a");
+        assert_eq!(m.on_run_approved("a", &tmp(), "npm test", NOW), None);
+        assert_eq!(m.state_of("a"), Some(State::Proposed));
+    }
+
+    #[test]
+    fn run_after_deny_is_refused() {
+        let mut m = Machine::default();
+        proposed(&mut m, "a");
+        m.decide("a", "deny", NOW).unwrap();
+        assert_eq!(m.state_of("a"), Some(State::Denied));
+        assert_eq!(m.on_run_approved("a", &tmp(), "npm test", NOW), None);
+        assert_eq!(m.state_of("a"), Some(State::Denied));
+    }
+
+    #[test]
+    fn run_after_expiry_is_refused() {
+        let mut m = Machine::default();
+        proposed(&mut m, "a");
+        m.decide("a", "once", NOW).unwrap();
+        // The clock passed expiry before the tick ran.
+        assert_eq!(m.on_run_approved("a", &tmp(), "npm test", LATER), None);
+        assert_eq!(m.state_of("a"), Some(State::Expired));
+        // Through tick as well.
+        proposed(&mut m, "b");
+        m.decide("b", "once", NOW).unwrap();
+        assert_eq!(m.tick(LATER), vec!["b".to_owned()]);
+        assert_eq!(m.on_run_approved("b", &tmp(), "npm test", NOW), None);
+        assert_eq!(m.state_of("b"), Some(State::Expired));
+    }
+
+    #[test]
+    fn proposed_expires_and_cannot_be_decided() {
+        let mut m = Machine::default();
+        proposed(&mut m, "a");
+        assert_eq!(m.decide("a", "once", LATER), Err(DecideError::Expired));
+        assert_eq!(m.state_of("a"), Some(State::Expired));
+        proposed(&mut m, "b");
+        assert_eq!(m.tick(LATER), vec!["b".to_owned()]);
+        assert_eq!(m.decide("b", "once", NOW), Err(DecideError::WrongState));
+        // Nothing left to expire.
+        assert!(m.tick(LATER + 1).is_empty());
+    }
+
+    #[test]
+    fn a_running_or_denied_proposal_never_expires() {
+        let mut m = Machine::default();
+        proposed(&mut m, "a");
+        m.decide("a", "once", NOW).unwrap();
+        m.on_run_approved("a", &tmp(), "npm test", NOW).unwrap();
+        proposed(&mut m, "b");
+        m.decide("b", "deny", NOW).unwrap();
+        assert!(m.tick(LATER * 2).is_empty());
+        assert_eq!(m.state_of("a"), Some(State::Running("once".into())));
+        assert_eq!(m.state_of("b"), Some(State::Denied));
+    }
+
+    #[test]
+    fn mismatched_command_or_folder_withdraws() {
+        for (folder, command) in [
+            (tmp(), "npm test && del *".to_owned()),
+            (r"C:\other".to_owned(), "npm test".to_owned()),
+            (tmp().to_uppercase() + "x", "npm test".to_owned()),
+        ] {
+            let mut m = Machine::default();
+            proposed(&mut m, "a");
+            m.decide("a", "once", NOW).unwrap();
+            assert_eq!(m.on_run_approved("a", &folder, &command, NOW), None);
+            assert_eq!(m.state_of("a"), Some(State::Withdrawn));
+            // And the right fields afterwards still do not run.
+            assert_eq!(m.on_run_approved("a", &tmp(), "npm test", NOW), None);
+        }
+    }
+
+    #[test]
+    fn withdraw_ends_open_proposals_only() {
+        let mut m = Machine::default();
+        proposed(&mut m, "a");
+        assert!(m.on_withdraw("a"));
+        assert_eq!(m.state_of("a"), Some(State::Withdrawn));
+        assert_eq!(m.decide("a", "once", NOW), Err(DecideError::WrongState));
+        assert!(!m.on_withdraw("a"));
+
+        proposed(&mut m, "b");
+        m.decide("b", "once", NOW).unwrap();
+        assert!(m.on_withdraw("b"));
+        assert_eq!(m.on_run_approved("b", &tmp(), "npm test", NOW), None);
+
+        // A running proposal stays Running.
+        proposed(&mut m, "c");
+        m.decide("c", "once", NOW).unwrap();
+        m.on_run_approved("c", &tmp(), "npm test", NOW).unwrap();
+        assert!(!m.on_withdraw("c"));
+        assert_eq!(m.state_of("c"), Some(State::Running("once".into())));
+    }
+
+    #[test]
+    fn unknown_ids_change_nothing() {
+        let mut m = Machine::default();
+        assert_eq!(m.decide("zz", "once", NOW), Err(DecideError::Unknown));
+        assert_eq!(m.on_run_approved("zz", &tmp(), "x", NOW), None);
+        assert!(!m.on_withdraw("zz"));
+        assert!(m.tick(LATER).is_empty());
+        assert!(!m.knows("zz"));
+        assert!(m.view("zz").is_none());
+    }
+
+    #[test]
+    fn closing_the_tab_withdraws_what_waited_on_it() {
+        let mut m = Machine::default();
+        proposed(&mut m, "a");
+        m.decide("a", "once", NOW).unwrap();
+        assert_eq!(m.on_tab_closed(7), vec!["a".to_owned()]);
+        assert_eq!(m.on_run_approved("a", &tmp(), "npm test", NOW), None);
+        assert!(m.on_tab_closed(7).is_empty());
+    }
+
+    #[test]
+    fn run_without_a_bound_tab_is_refused() {
+        let mut m = Machine::default();
+        assert!(matches!(
+            m.on_propose(pin("a")),
+            ProposeOutcome::Accepted { .. }
+        ));
+        m.decide("a", "once", NOW).unwrap();
+        assert_eq!(m.on_run_approved("a", &tmp(), "npm test", NOW), None);
+    }
+
+    #[test]
+    fn a_refused_folder_or_command_leaves_nothing_runnable() {
+        let mut m = Machine::default();
+        let mut p = pin("a");
+        p.folder = r"\\host\share".into();
+        assert_eq!(m.on_propose(p), ProposeOutcome::Refused(Reason::BadFolder));
+        assert_eq!(m.state_of("a"), Some(State::Denied));
+        assert_eq!(m.decide("a", "once", NOW), Err(DecideError::WrongState));
+        assert_eq!(m.on_run_approved("a", &tmp(), "npm test", NOW), None);
+
+        for bad in ["", "   ", "a\r\nb", "a\u{1b}[2Jb", &"x".repeat(5000)] {
+            let mut p = pin("c");
+            p.command = bad.to_owned();
+            let mut m = Machine::default();
+            assert_eq!(m.on_propose(p), ProposeOutcome::Refused(Reason::BadCommand));
+        }
+        // A refused id is known: a later RunApproved with it is no timed run.
+        assert!(m.knows("a"));
+        assert!(m.on_timed_run("a", &tmp(), "npm test", "x").is_none());
+    }
+
+    #[test]
+    fn a_duplicate_id_is_ignored() {
+        let mut m = Machine::default();
+        proposed(&mut m, "a");
+        m.decide("a", "deny", NOW).unwrap();
+        assert_eq!(m.on_propose(pin("a")), ProposeOutcome::Duplicate);
+        assert_eq!(m.state_of("a"), Some(State::Denied));
+    }
+
+    #[test]
+    fn too_many_open_proposals_are_refused() {
+        let mut m = Machine::default();
+        for i in 0..MAX_OPEN {
+            proposed(&mut m, &format!("p{i}"));
+        }
+        assert_eq!(
+            m.on_propose(pin("late")),
+            ProposeOutcome::Refused(Reason::TooMany)
+        );
+    }
+
+    #[test]
+    fn spawn_failure_denies() {
+        let mut m = Machine::default();
+        m.on_propose(pin("a"));
+        assert!(m.on_spawn_failed("a"));
+        assert_eq!(m.state_of("a"), Some(State::Denied));
+        assert!(!m.on_spawn_failed("a"));
+    }
+
+    #[test]
+    fn timed_run_opens_for_unknown_ids_only() {
+        let mut m = Machine::default();
+        let f = m
+            .on_timed_run("t1", &tmp(), "npm test", "Run tests")
+            .unwrap();
+        assert_eq!(f, PathBuf::from(tmp()));
+        m.bind_tab("t1", 3);
+        let v = m.view("t1").unwrap();
+        assert_eq!(v.state, "running");
+        assert_eq!(v.choice.as_deref(), Some("timed"));
+        assert_eq!(v.label.as_deref(), Some("Run tests"));
+        // The same id again is not a second run, and never runs via the
+        // proposal path either.
+        assert!(m.on_timed_run("t1", &tmp(), "npm test", "x").is_none());
+        assert_eq!(m.on_run_approved("t1", &tmp(), "npm test", NOW), None);
+    }
+
+    #[test]
+    fn timed_run_checks_folder_and_command() {
+        let mut m = Machine::default();
+        assert!(m.on_timed_run("a", r"\\h\s", "ls", "l").is_none());
+        assert!(m.on_timed_run("b", r"\\?\C:\x", "ls", "l").is_none());
+        assert!(m
+            .on_timed_run("c", r"C:\no\such\folder\here", "ls", "l")
+            .is_none());
+        assert!(m.on_timed_run("d", &tmp(), "ls\r\nrm x", "l").is_none());
+        assert!(m.on_timed_run("e", &tmp(), "", "l").is_none());
+        // A refused timed run leaves no entry, so the id stays unknown.
+        assert!(!m.knows("a"));
+    }
+
+    #[test]
+    fn a_pruned_id_never_becomes_a_timed_run() {
+        let mut m = Machine::default();
+        for i in 0..(MAX_ENTRIES + 20) {
+            let id = format!("t{i}");
+            assert!(m.on_timed_run(&id, &tmp(), "ls", "l").is_some());
+        }
+        assert!(m.entries.len() <= MAX_ENTRIES);
+        assert!(m.view("t0").is_none());
+        assert!(m.knows("t0"));
+        assert!(m.on_timed_run("t0", &tmp(), "ls", "l").is_none());
+    }
+
+    #[test]
+    fn the_view_has_words_and_choices() {
+        let mut m = Machine::default();
+        let mut p = pin("a");
+        p.recipe = Some(RecipeRef {
+            name: "n".into(),
+            title: "Run the tests".into(),
+        });
+        p.choices = vec!["once".into(), "bogus".into(), "7d".into()];
+        m.on_propose(p);
+        let v = m.view("a").unwrap();
+        assert_eq!(v.sender_words, "a connected app");
+        assert_eq!(v.recipe_title.as_deref(), Some("Run the tests"));
+        assert_eq!(v.choices, vec!["once", "7d"]);
+        assert_eq!(v.state, "proposed");
+        assert_eq!(sender_words("agent"), "your agent key");
+        assert_eq!(sender_words("x"), "an unknown sender");
+    }
+
+    #[test]
+    fn decide_and_send_writes_one_decision_frame() {
+        let a = Approvals::default();
+        {
+            let mut m = a.0.lock().unwrap();
+            m.on_propose(pin("a"));
+            m.bind_tab("a", 1);
+        }
+        let mut out: Vec<u8> = Vec::new();
+        decide_and_send(&a, "a", "1d", NOW, &mut out).unwrap();
+        let got = pipe::read_frame(&mut std::io::Cursor::new(out)).unwrap();
+        assert_eq!(
+            got,
+            Message::Decision {
+                id: "a".into(),
+                choice: "1d".into()
+            }
+        );
+        // A second call sends nothing.
+        let mut out2: Vec<u8> = Vec::new();
+        assert!(decide_and_send(&a, "a", "once", NOW, &mut out2).is_err());
+        assert!(out2.is_empty());
+    }
+
+    #[cfg(windows)]
+    mod over_the_pipe {
+        use super::*;
+        use pipe::win::{connect_client, Server};
+        use pipe::{read_frame, write_frame};
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::mpsc;
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        static N: AtomicU32 = AtomicU32::new(0);
+
+        /// The Agent side sends a Propose; the Terminal side (this test's
+        /// client) feeds it to the machine and answers through
+        /// `decide_and_send`. The server must see the Decision.
+        #[test]
+        fn a_propose_comes_back_as_the_decision() {
+            let name = format!(
+                r"\\.\pipe\626labs-terminal-approval-test-{}-{}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::SeqCst)
+            );
+            let me = std::env::current_exe().unwrap();
+            let server = Server::bind(&name, &me).unwrap();
+            let (tx, rx) = mpsc::channel();
+            let propose = Message::Propose {
+                id: "p1".into(),
+                sender_name: "Lab".into(),
+                sender_kind: "agent".into(),
+                folder: tmp(),
+                command: "npm test".into(),
+                recipe: None,
+                choices: vec!["once".into(), "deny".into()],
+                expires_at_ms: u64::MAX,
+            };
+            let sent = propose.clone();
+            let on_connected: pipe::win::OnConnected = Arc::new(move |stream| {
+                let tx = tx.clone();
+                let sent = sent.clone();
+                std::thread::spawn(move || {
+                    write_frame(&mut &*stream, &sent).unwrap();
+                    let _ = tx.send(read_frame(&mut &*stream));
+                });
+            });
+            let on_refused: pipe::win::OnRefused = Arc::new(|_| {});
+            std::thread::spawn(move || server.serve(on_connected, on_refused));
+
+            let client = connect_client(&name, &me).unwrap();
+            let approvals = Approvals::default();
+            let Message::Propose {
+                id,
+                sender_name,
+                sender_kind,
+                folder,
+                command,
+                recipe,
+                choices,
+                expires_at_ms,
+            } = read_frame(&mut &*client).unwrap()
+            else {
+                panic!("expected a propose");
+            };
+            {
+                let mut m = approvals.0.lock().unwrap();
+                let out = m.on_propose(ProposeIn {
+                    id: id.clone(),
+                    sender_name,
+                    sender_kind,
+                    folder,
+                    command,
+                    recipe,
+                    choices,
+                    expires_at_ms,
+                });
+                assert!(matches!(out, ProposeOutcome::Accepted { .. }));
+                m.bind_tab(&id, 1);
+            }
+            decide_and_send(&approvals, &id, "once", NOW, &mut &*client).unwrap();
+            let got = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+            assert_eq!(
+                got,
+                Message::Decision {
+                    id: "p1".into(),
+                    choice: "once".into()
+                }
+            );
+            // A choice that was not offered writes nothing.
+            assert!(decide_and_send(&approvals, "p1", "once", NOW, &mut &*client).is_err());
+        }
+    }
+}
