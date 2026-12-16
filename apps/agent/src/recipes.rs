@@ -107,7 +107,7 @@ fn word_ok(s: &str, max: usize, allow: impl Fn(char) -> bool) -> bool {
     n >= 1 && n <= max && s.chars().all(allow)
 }
 
-fn recipe_name_ok(s: &str) -> bool {
+pub(crate) fn recipe_name_ok(s: &str) -> bool {
     word_ok(s, 40, |c| {
         c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'
     })
@@ -126,7 +126,7 @@ fn choice_ok(s: &str) -> bool {
 }
 
 /// Line breaks that `char::is_control` does not cover.
-fn has_bad_char(s: &str) -> bool {
+pub(crate) fn has_bad_char(s: &str) -> bool {
     s.chars()
         .any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}')
 }

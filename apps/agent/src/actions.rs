@@ -1,4 +1,5 @@
-//! The four actions (build plan B6).
+//! The actions (build plan B6, then proposeCommand and runRecipe in
+//! `propose.rs`).
 //!
 //! Every command is checked here before anything happens on the desktop:
 //! 1. The action is one the Agent runs and the Lab-stamped sender kind is in
@@ -26,6 +27,7 @@ use crate::approval_history;
 use crate::connection::{Command, Executor, Reply};
 use crate::missed::{self, Missed};
 use crate::policy::{Loaded, PathKind, Placed, Refusal};
+use crate::propose::Proposals;
 use crate::report;
 use crate::settings::{self, Grant};
 
@@ -154,7 +156,7 @@ pub fn plain_path(path: &Path) -> PathBuf {
     }
 }
 
-fn refused(reason: &str) -> Reply {
+pub(crate) fn refused(reason: &str) -> Reply {
     Reply {
         outcome: Outcome::Refused,
         response: format!("Refused: {reason}."),
@@ -169,7 +171,7 @@ fn failed(what: &str) -> Reply {
     }
 }
 
-fn answered(text: &str) -> Reply {
+pub(crate) fn answered(text: &str) -> Reply {
     Reply {
         outcome: Outcome::Answered,
         response: text.to_owned(),
@@ -178,11 +180,12 @@ fn answered(text: &str) -> Reply {
 
 /// The executor with the four actions.
 pub struct Actions {
-    policy: Arc<RwLock<Loaded>>,
-    desktop: Arc<dyn Desktop>,
+    pub(crate) policy: Arc<RwLock<Loaded>>,
+    pub(crate) desktop: Arc<dyn Desktop>,
     approvals: Option<Approvals>,
     reports: Option<Reports>,
     missed: Option<Arc<Missed>>,
+    pub(crate) proposals: Option<Proposals>,
 }
 
 /// Where reports are kept, and their cap per sender kind.
@@ -212,7 +215,15 @@ impl Actions {
             approvals: None,
             reports: None,
             missed: None,
+            proposals: None,
         }
+    }
+
+    /// Turns on proposeCommand and runRecipe (`propose.rs`). Without it both
+    /// are refused.
+    pub fn with_proposals(mut self, proposals: Proposals) -> Self {
+        self.proposals = Some(proposals);
+        self
     }
 
     /// Records missed prompts and announces them.
@@ -222,7 +233,7 @@ impl Actions {
     }
 
     /// Stores a missed prompt and shows the toast. Never fails the command.
-    fn record_missed(&self, entry: missed::Entry, draft: Option<String>) {
+    pub(crate) fn record_missed(&self, entry: missed::Entry, draft: Option<String>) {
         let Some(m) = &self.missed else { return };
         let what = if entry.kind == missed::QUESTION {
             "a question"
@@ -574,6 +585,8 @@ impl Executor for Actions {
             CommandKind::OpenFile => self.open_file(c),
             CommandKind::OpenTerminal => self.open_terminal(c),
             CommandKind::ShowReport => self.show_report(c),
+            CommandKind::ProposeCommand => self.propose_command(c),
+            CommandKind::RunRecipe => self.run_recipe(c),
             CommandKind::Other => refused("the Agent does not run that command"),
         }
     }

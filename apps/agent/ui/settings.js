@@ -10,7 +10,9 @@
     ['askUser', 'Ask a question'],
     ['openFile', 'Open a file in an allowed folder'],
     ['openTerminal', 'Open a terminal at a folder'],
-    ['showReport', 'Show a report']
+    ['showReport', 'Show a report'],
+    ['proposeCommand', 'Propose a command (you approve it at this machine)'],
+    ['runRecipe', 'Run a named recipe (you approve it at this machine)']
   ];
   var KINDS = ['connectedApps', 'agentKeys'];
   var STATUS = {

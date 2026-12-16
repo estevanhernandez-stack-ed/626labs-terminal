@@ -23,11 +23,16 @@ use crate::activity_log::CommandKind;
 
 /// The file name in the Agent's home folder.
 pub const POLICY_FILE: &str = "policy.json";
-/// The current policy format.
-pub const POLICY_VERSION: u32 = 1;
+/// The current policy format. Version 2 added `proposeCommand` and
+/// `runRecipe`. A version 1 file still loads: [`load_or_create`] reads it as
+/// version 2 with both switches on, and leaves the file alone until Settings
+/// saves.
+pub const POLICY_VERSION: u32 = 2;
+/// The oldest format that still loads.
+const OLDEST_VERSION: u32 = 1;
 const MAX_PATH_CHARS: usize = 1024;
 
-/// Which of the five actions a sender kind may run.
+/// Which of the seven actions a sender kind may run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionSet {
@@ -39,6 +44,14 @@ pub struct ActionSet {
     /// a report only shows text (report viewer spec, decision 2).
     #[serde(default = "on")]
     pub show_report: bool,
+    /// Added in policy version 2. An older file has no field: on. Each run
+    /// still waits for a person at this machine, unless a timed approval
+    /// covers it.
+    #[serde(default = "on")]
+    pub propose_command: bool,
+    /// Added in policy version 2, same default.
+    #[serde(default = "on")]
+    pub run_recipe: bool,
 }
 
 fn on() -> bool {
@@ -52,6 +65,8 @@ impl ActionSet {
         open_file: true,
         open_terminal: true,
         show_report: true,
+        propose_command: true,
+        run_recipe: true,
     };
     pub const NONE: Self = Self {
         show_notification: false,
@@ -59,6 +74,8 @@ impl ActionSet {
         open_file: false,
         open_terminal: false,
         show_report: false,
+        propose_command: false,
+        run_recipe: false,
     };
 
     fn allows(&self, kind: CommandKind) -> bool {
@@ -68,6 +85,8 @@ impl ActionSet {
             CommandKind::OpenFile => self.open_file,
             CommandKind::OpenTerminal => self.open_terminal,
             CommandKind::ShowReport => self.show_report,
+            CommandKind::ProposeCommand => self.propose_command,
+            CommandKind::RunRecipe => self.run_recipe,
             CommandKind::Other => false,
         }
     }
@@ -433,7 +452,13 @@ pub fn load_or_create(home: &Path, user_profile: &Path) -> Loaded {
     let file = home.join(POLICY_FILE);
     match fs::read_to_string(&file) {
         Ok(text) => match serde_json::from_str::<Policy>(&text) {
-            Ok(p) if p.version == POLICY_VERSION => Loaded::Read(p),
+            Ok(mut p) if (OLDEST_VERSION..=POLICY_VERSION).contains(&p.version) => {
+                // An older file reads as the current format, with the new
+                // switches on (their serde default). It is not rewritten
+                // here: only a save from Settings writes it.
+                p.version = POLICY_VERSION;
+                Loaded::Read(p)
+            }
             _ => Loaded::Damaged(Policy::deny_all()),
         },
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -783,6 +808,53 @@ mod tests {
         let text = serde_json::to_string(&p).unwrap();
         assert!(text.contains("\"showReport\":true"), "{text}");
         assert!(text.contains("\"version\":1"), "{text}");
+    }
+
+    #[test]
+    fn a_version_1_file_loads_with_the_new_switches_on_and_is_not_rewritten() {
+        let home = temp("migrate");
+        let profile = Path::new(r"C:\Users\someone");
+        let old = r#"{"version":1,"allowedFolders":[],"senders":{"connectedApps":{"showNotification":true,"askUser":true,"openFile":false,"openTerminal":true,"showReport":false},"agentKeys":{"showNotification":true,"askUser":true,"openFile":true,"openTerminal":true,"showReport":true}}}"#;
+        fs::write(home.join(POLICY_FILE), old).unwrap();
+        let loaded = load_or_create(&home, profile);
+        let Loaded::Read(p) = &loaded else {
+            panic!("{loaded:?}")
+        };
+        assert_eq!(p.version, POLICY_VERSION);
+        for kind in ["oauth", "agent"] {
+            assert_eq!(p.check_sender(kind, CommandKind::ProposeCommand), Ok(()));
+            assert_eq!(p.check_sender(kind, CommandKind::RunRecipe), Ok(()));
+        }
+        // Old choices stay as they were.
+        assert!(!p.senders.connected_apps.open_file);
+        assert!(!p.senders.connected_apps.show_report);
+        // The file on disk is the old text, byte for byte.
+        assert_eq!(fs::read_to_string(home.join(POLICY_FILE)).unwrap(), old);
+        // A future version is still damaged.
+        fs::write(
+            home.join(POLICY_FILE),
+            old.replace("\"version\":1", "\"version\":3"),
+        )
+        .unwrap();
+        assert!(matches!(load_or_create(&home, profile), Loaded::Damaged(_)));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_switch_turned_off_refuses_the_new_actions() {
+        let mut p = Policy::default_for(Path::new(r"C:\Users\someone"));
+        p.senders.agent_keys.propose_command = false;
+        p.senders.connected_apps.run_recipe = false;
+        assert_eq!(
+            p.check_action("agent", CommandKind::ProposeCommand),
+            Err(Refusal::ActionOff)
+        );
+        assert_eq!(p.check_action("agent", CommandKind::RunRecipe), Ok(()));
+        assert_eq!(
+            p.check_action("oauth", CommandKind::RunRecipe),
+            Err(Refusal::ActionOff)
+        );
+        assert_eq!(p.check_action("oauth", CommandKind::ProposeCommand), Ok(()));
     }
 
     #[test]

@@ -19,7 +19,7 @@ pub const DEFAULT_MAX_BYTES: u64 = 1024 * 1024;
 /// Default number of rolled files to keep.
 pub const DEFAULT_KEEP: usize = 3;
 
-/// The four actions the Agent runs, plus anything else the Lab might send.
+/// The seven actions the Agent runs, plus anything else the Lab might send.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandKind {
     ShowNotification,
@@ -27,6 +27,8 @@ pub enum CommandKind {
     OpenFile,
     OpenTerminal,
     ShowReport,
+    ProposeCommand,
+    RunRecipe,
     Other,
 }
 
@@ -40,6 +42,8 @@ impl CommandKind {
             "openFile" => Self::OpenFile,
             "openTerminal" => Self::OpenTerminal,
             "showReport" => Self::ShowReport,
+            "proposeCommand" => Self::ProposeCommand,
+            "runRecipe" => Self::RunRecipe,
             _ => Self::Other,
         }
     }
@@ -51,6 +55,8 @@ impl CommandKind {
             Self::OpenFile => "openFile",
             Self::OpenTerminal => "openTerminal",
             Self::ShowReport => "showReport",
+            Self::ProposeCommand => "proposeCommand",
+            Self::RunRecipe => "runRecipe",
             Self::Other => "other",
         }
     }

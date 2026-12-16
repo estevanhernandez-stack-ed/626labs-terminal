@@ -22,6 +22,7 @@ pub mod missed;
 pub mod paths;
 pub mod pipe_hub;
 pub mod policy;
+pub mod propose;
 pub mod question;
 #[cfg(windows)]
 pub mod question_toast;
@@ -184,8 +185,20 @@ fn executor_for(app: &AppHandle) -> Arc<dyn Executor> {
             let log = app
                 .try_state::<Arc<ActivityLog>>()
                 .map(|l| Arc::clone(l.inner()));
-            actions =
-                actions.with_approvals(actions::Approvals::new(home, PathBuf::from(profile), log));
+            actions = actions.with_approvals(actions::Approvals::new(
+                home.clone(),
+                PathBuf::from(profile),
+                log.clone(),
+            ));
+            // proposeCommand and runRecipe go through the Terminal's
+            // approval bar over the local pipe.
+            if let Some(hub) = app.try_state::<Arc<pipe_hub::PipeHub>>() {
+                actions = actions.with_proposals(propose::Proposals::new(
+                    home,
+                    Arc::clone(hub.inner()) as Arc<dyn pipe_hub::Terminal>,
+                    log,
+                ));
+            }
         }
         return Arc::new(actions);
     }
