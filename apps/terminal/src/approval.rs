@@ -120,6 +120,7 @@ pub fn check_command(command: &str) -> Result<(), Reason> {
     if command.trim().is_empty()
         || command.chars().count() > MAX_COMMAND_CHARS
         || command.chars().any(|c| c.is_control() && c != '\t')
+        || pipe::text::has_hidden(command)
     {
         return Err(Reason::BadCommand);
     }
@@ -715,7 +716,16 @@ mod tests {
         assert_eq!(m.decide("a", "once", NOW), Err(DecideError::WrongState));
         assert_eq!(m.on_run_approved("a", &tmp(), "npm test", NOW), None);
 
-        for bad in ["", "   ", "a\r\nb", "a\u{1b}[2Jb", &"x".repeat(5000)] {
+        for bad in [
+            "",
+            "   ",
+            "a\r\nb",
+            "a\u{1b}[2Jb",
+            "a\u{202E}b",
+            "a\u{200B}b",
+            &"x".repeat(5000),
+        ] {
+            assert!(m.on_timed_run("t", &tmp(), bad, "x").is_none());
             let mut p = pin("c");
             p.command = bad.to_owned();
             let mut m = Machine::default();
