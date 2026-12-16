@@ -77,6 +77,54 @@
     if (active === tab) activate(tabs[Math.min(idx, tabs.length - 1)]);
   }
 
+  // ---- Auto-close of a tab whose request ended without running.
+  var AUTO_CLOSE_SECONDS = 8;
+  var ENDED_STATES = ["denied", "expired", "withdrawn"];
+
+  // Pure. Close an ended-without-running tab only if the person has not
+  // touched it and it is not the last tab. A tab whose command ran
+  // ("running") never closes. No automated test: this file has no JS runner.
+  function shouldAutoClose(state, touched, tabCount) {
+    return ENDED_STATES.indexOf(state) !== -1 && !touched && tabCount > 1;
+  }
+
+  function stopAutoClose(tab) {
+    if (tab.autoClose === null) return;
+    clearInterval(tab.autoClose.timer);
+    tab.autoClose = null;
+    if (tab.bar) tab.bar.statusEl.textContent = tab.bar.baseText;
+  }
+
+  function touch(tab) {
+    tab.touched = true;
+    stopAutoClose(tab);
+  }
+
+  function startAutoClose(tab) {
+    if (tab.autoClose !== null || tab.closed || !tab.bar) return;
+    var bar = tab.bar;
+    var ac = { left: AUTO_CLOSE_SECONDS, timer: null };
+    tab.autoClose = ac;
+    function show() {
+      bar.statusEl.textContent = bar.baseText + ". Closing in " + ac.left + " s";
+    }
+    show();
+    ac.timer = setInterval(function () {
+      ac.left -= 1;
+      if (!shouldAutoClose(bar.state, tab.touched, tabs.length)) {
+        stopAutoClose(tab);
+        return;
+      }
+      if (ac.left <= 0) {
+        clearInterval(ac.timer);
+        tab.autoClose = null;
+        closeTab(tab);
+        return;
+      }
+      show();
+    }, 1000);
+  }
+
   function step(delta) {
     if (!active || tabs.length < 2) return;
     var i = tabs.indexOf(active);
@@ -151,6 +199,8 @@
       tabEl: tabEl,
       titleEl: titleEl,
       closed: false,
+      touched: false,
+      autoClose: null,
     };
     tabs.push(tab);
     tabEl.addEventListener("click", function () {
@@ -161,11 +211,18 @@
       closeTab(tab);
     });
 
+    // A click in the terminal area (not the approval bar) also counts.
+    host.addEventListener("mousedown", function () {
+      touch(tab);
+    });
+
     // Let the tab shortcuts through to the window instead of the shell.
     term.attachCustomKeyEventHandler(function (e) {
       return isTabKey(e) === null;
     });
+    // The person typed into this shell: never auto-close it.
     term.onData(function (data) {
+      touch(tab);
       if (tab.id !== null && !tab.exited) {
         invoke("pty_write", { id: tab.id, data: data });
       }
@@ -268,6 +325,8 @@
       pending: false,
       expiresAtMs: view.expiresAtMs,
       timer: null,
+      state: "",
+      baseText: "",
       buttons: [],
     };
     el.appendChild(
@@ -327,6 +386,7 @@
     var bar = tab.bar;
     if (!bar) return;
     var wasPending = bar.pending;
+    stopAutoClose(tab);
     var s = view.state;
     bar.pending = s === "proposed" || s === "decided";
     var cls = "approval";
@@ -361,12 +421,15 @@
       }
     }
     bar.el.className = cls;
+    bar.state = s;
+    bar.baseText = text;
     bar.statusEl.textContent = text;
     bar.buttonsEl.hidden = !bar.pending;
     if (!bar.pending && bar.timer !== null) {
       clearInterval(bar.timer);
       bar.timer = null;
     }
+    if (shouldAutoClose(s, tab.touched, tabs.length)) startAutoClose(tab);
     // The bar changed height: fit the terminal again.
     if (wasPending !== bar.pending || s === "decided") refit(tab);
     // If focus sat on a button that is now disabled, park it on the bar.
