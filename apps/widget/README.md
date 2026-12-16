@@ -10,9 +10,9 @@ The source of the Home Screen widget "626 Labs Remote". It is a Claude widget: t
 
 Each machine needs a recipe named `status` (Agent tray, Recipes). Without it the Agent refuses the request.
 
-## Known limit
+## After a tap
 
-After a tap the plate says "Sent. Approve on <machine>." until the next load, also when the machine refused at once.
+A machine can refuse at once, and the widget cannot wait for the answer in the same tap. So the plate says "Sent to <machine>." and the button becomes "See result", which loads the feed again. The plate says "Approve on <machine>." only while the feed says that the request is pending, for 3 minutes at most. A second request for the same recipe is not possible in that time.
 
 ## To change it
 
