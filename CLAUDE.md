@@ -46,5 +46,6 @@ CI runs on GitHub-hosted `windows-latest`. Never point this public repo at the D
 
 - Push a tag `vX.Y.Z` that equals the version in `apps/agent/Cargo.toml`. The release job makes a draft GitHub Release; publish it by hand.
 - Signing is Azure Artifact Signing for 626Labs LLC. The job logs in to Azure with OIDC from the `release` environment (only main and `v*` tags may use it). No secret is stored; the IDs are environment variables.
-- The job fails if agent.exe, Update.exe or Setup.exe is unsigned or signed by anyone else.
+- The package holds agent.exe (the main exe) and terminal.exe. Both must be signed. vpk signs every binary in the package folder.
+- The job fails if agent.exe, terminal.exe, Update.exe or Setup.exe is missing, unsigned or signed by anyone else.
 - The velopack crate and the vpk CLI stay on the same version (1.2.161).

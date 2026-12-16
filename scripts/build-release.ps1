@@ -4,8 +4,8 @@
 #   pwsh scripts/build-release.ps1 -Version 0.1.0 -SignFile $env:RUNNER_TEMP\signing.json
 #
 # Without -SignFile the output is unsigned: fine on Neb for a test, never
-# for a release. With it, vpk signs every binary (agent.exe, Update.exe,
-# Setup.exe) through Azure Artifact Signing; the signer authenticates with
+# for a release. With it, vpk signs every binary (agent.exe, terminal.exe,
+# Update.exe, Setup.exe) through Azure Artifact Signing; the signer authenticates with
 # the Azure CLI login of the calling shell. The file holds only the
 # endpoint, account and profile names: no key or token.
 #
@@ -28,13 +28,17 @@ if ($cargoVersion -ne $Version) { throw "Version $Version does not match apps/ag
 # custom-protocol makes Tauri serve the embedded ui/ files (what the Tauri
 # CLI turns on for a production build).
 # Its own target folder, so a running dev copy never locks the output.
-cargo build --release --locked -p agent --features tauri/custom-protocol --target-dir target/package
+cargo build --release --locked -p agent -p terminal --features tauri/custom-protocol --target-dir target/package
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed (exit $LASTEXITCODE)" }
 
 $stage = 'dist/stage'
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force $stage, $OutDir | Out-Null
 Copy-Item target/package/release/agent.exe $stage/
+Copy-Item target/package/release/terminal.exe $stage/
+foreach ($exe in 'agent.exe', 'terminal.exe') {
+    if (-not (Test-Path (Join-Path $stage $exe))) { throw "$exe is missing from the package folder ($stage)." }
+}
 
 $pack = @(
     'pack'
