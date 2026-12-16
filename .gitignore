@@ -5,3 +5,4 @@ dist/
 *.pem
 .env*
 apps/agent/gen/
+apps/terminal/gen/

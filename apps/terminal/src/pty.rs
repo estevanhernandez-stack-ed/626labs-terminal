@@ -1,0 +1,472 @@
+//! Shells on ConPTY through portable-pty. A tab is one shell. Output goes to
+//! the window as the `pty-output` event; input is only what the person types.
+
+use crate::folder::check_folder;
+use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+use serde::Serialize;
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use tauri::{AppHandle, Emitter, Manager};
+
+#[derive(Clone, Serialize)]
+struct Exited {
+    id: u32,
+}
+
+#[derive(Clone, Serialize)]
+pub struct Spawned {
+    pub id: u32,
+    pub folder: String,
+}
+
+#[derive(Clone, Serialize)]
+struct Output {
+    id: u32,
+    data: String,
+}
+
+struct Tab {
+    master: Box<dyn MasterPty + Send>,
+    writer: Box<dyn Write + Send>,
+    child: Box<dyn Child + Send + Sync>,
+}
+
+#[derive(Default)]
+pub struct Sessions {
+    next: Mutex<u32>,
+    tabs: Mutex<HashMap<u32, Tab>>,
+}
+
+/// One shell this machine has. `id` is the only thing the window may send.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shell {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub path: PathBuf,
+}
+
+#[derive(Clone, Serialize)]
+pub struct ShellInfo {
+    pub id: &'static str,
+    pub label: &'static str,
+}
+
+/// Lists the shells found on this machine, in picker order: PowerShell 7
+/// (pwsh.exe on PATH, else under ProgramFiles), Windows PowerShell, Command
+/// Prompt. The caller passes the PATH, ProgramFiles and SystemRoot values.
+pub fn list_shells(
+    path: Option<&str>,
+    program_files: Option<&str>,
+    system_root: Option<&str>,
+) -> Vec<Shell> {
+    let mut out = Vec::new();
+    let mut pwsh: Option<PathBuf> = None;
+    if let Some(path) = path {
+        for dir in path.split(';').filter(|d| !d.is_empty()) {
+            let candidate = Path::new(dir).join("pwsh.exe");
+            if candidate.is_file() {
+                pwsh = Some(candidate);
+                break;
+            }
+        }
+    }
+    if pwsh.is_none() {
+        if let Some(pf) = program_files {
+            let candidate = Path::new(pf).join("PowerShell").join("7").join("pwsh.exe");
+            if candidate.is_file() {
+                pwsh = Some(candidate);
+            }
+        }
+    }
+    if let Some(path) = pwsh {
+        out.push(Shell {
+            id: "pwsh",
+            label: "PowerShell 7",
+            path,
+        });
+    }
+    if let Some(root) = system_root {
+        let sys = Path::new(root).join("System32");
+        let ps = sys
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        if ps.is_file() {
+            out.push(Shell {
+                id: "powershell",
+                label: "Windows PowerShell",
+                path: ps,
+            });
+        }
+        let cmd = sys.join("cmd.exe");
+        if cmd.is_file() {
+            out.push(Shell {
+                id: "cmd",
+                label: "Command Prompt",
+                path: cmd,
+            });
+        }
+    }
+    out
+}
+
+fn shells_here() -> Vec<Shell> {
+    list_shells(
+        std::env::var("PATH").ok().as_deref(),
+        std::env::var("ProgramFiles").ok().as_deref(),
+        std::env::var("SystemRoot").ok().as_deref(),
+    )
+}
+
+pub fn shell_infos() -> Vec<ShellInfo> {
+    shells_here()
+        .into_iter()
+        .map(|s| ShellInfo {
+            id: s.id,
+            label: s.label,
+        })
+        .collect()
+}
+
+/// Picks a shell by id from the list only; no id means the first one found.
+/// With nothing found it falls back to powershell.exe by name.
+fn pick_shell(shells: &[Shell], id: Option<&str>) -> Result<PathBuf, String> {
+    match id {
+        Some(id) => shells
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| s.path.clone())
+            .ok_or_else(|| "unknown shell".to_owned()),
+        None => Ok(shells
+            .first()
+            .map(|s| s.path.clone())
+            .unwrap_or_else(|| PathBuf::from("powershell.exe"))),
+    }
+}
+
+/// The folder a tab starts in: a checked folder, else the user profile.
+fn start_folder(folder: Option<&str>) -> Result<PathBuf, String> {
+    match folder {
+        Some(raw) => check_folder(raw).map_err(|r| r.message().to_owned()),
+        None => std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .ok_or_else(|| "no user profile folder".to_owned()),
+    }
+}
+
+/// Splits bytes into the longest valid UTF-8 prefix, lossy where bytes are
+/// bad, and the incomplete tail of a character cut by the chunk edge.
+fn decode_chunk(buf: &mut Vec<u8>) -> String {
+    let mut out = String::new();
+    loop {
+        match std::str::from_utf8(buf) {
+            Ok(s) => {
+                out.push_str(s);
+                buf.clear();
+                return out;
+            }
+            Err(e) => {
+                let good = e.valid_up_to();
+                out.push_str(&String::from_utf8_lossy(&buf[..good]));
+                match e.error_len() {
+                    Some(n) => {
+                        out.push('\u{fffd}');
+                        buf.drain(..good + n);
+                    }
+                    None => {
+                        buf.drain(..good);
+                        return out;
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Sessions {
+    pub fn spawn(
+        &self,
+        app: AppHandle,
+        folder: Option<String>,
+        shell: Option<String>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<Spawned, String> {
+        let shell = pick_shell(&shells_here(), shell.as_deref())?;
+        let dir = start_folder(folder.as_deref())?;
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: rows.max(1),
+                cols: cols.max(1),
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|e| e.to_string())?;
+        let mut cmd = CommandBuilder::new(shell);
+        cmd.cwd(&dir);
+        let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
+        let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+
+        let id = {
+            let mut next = self.next.lock().map_err(|e| e.to_string())?;
+            *next += 1;
+            *next
+        };
+        self.tabs.lock().map_err(|e| e.to_string())?.insert(
+            id,
+            Tab {
+                master: pair.master,
+                writer,
+                child,
+            },
+        );
+
+        let watcher = app.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let sessions = watcher.state::<Sessions>();
+            let mut tabs = match sessions.tabs.lock() {
+                Ok(t) => t,
+                Err(_) => break,
+            };
+            match tabs.get_mut(&id) {
+                None => break,
+                Some(tab) => {
+                    if matches!(tab.child.try_wait(), Ok(Some(_))) {
+                        drop(tabs);
+                        let _ = watcher.emit("pty-exit", Exited { id });
+                        break;
+                    }
+                }
+            }
+        });
+
+        std::thread::spawn(move || {
+            let mut raw = [0u8; 8192];
+            let mut pending: Vec<u8> = Vec::new();
+            loop {
+                match reader.read(&mut raw) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        pending.extend_from_slice(&raw[..n]);
+                        let data = decode_chunk(&mut pending);
+                        if !data.is_empty() && app.emit("pty-output", Output { id, data }).is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        Ok(Spawned {
+            id,
+            folder: dir.to_string_lossy().into_owned(),
+        })
+    }
+
+    pub fn write(&self, id: u32, data: &[u8]) -> Result<(), String> {
+        let mut tabs = self.tabs.lock().map_err(|e| e.to_string())?;
+        let tab = tabs.get_mut(&id).ok_or("no such tab")?;
+        tab.writer.write_all(data).map_err(|e| e.to_string())?;
+        tab.writer.flush().map_err(|e| e.to_string())
+    }
+
+    pub fn resize(&self, id: u32, cols: u16, rows: u16) -> Result<(), String> {
+        let tabs = self.tabs.lock().map_err(|e| e.to_string())?;
+        let tab = tabs.get(&id).ok_or("no such tab")?;
+        tab.master
+            .resize(PtySize {
+                rows: rows.max(1),
+                cols: cols.max(1),
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn kill(&self, id: u32) {
+        if let Ok(mut tabs) = self.tabs.lock() {
+            if let Some(mut tab) = tabs.remove(&id) {
+                let _ = tab.child.kill();
+            }
+        }
+    }
+
+    pub fn kill_all(&self) {
+        if let Ok(mut tabs) = self.tabs.lock() {
+            for (_, mut tab) in tabs.drain() {
+                let _ = tab.child.kill();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn fake_pwsh(dir: &Path) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("pwsh.exe"), b"").unwrap();
+    }
+
+    fn fake_system(root: &Path) {
+        let sys = root.join("System32");
+        fs::create_dir_all(sys.join("WindowsPowerShell").join("v1.0")).unwrap();
+        fs::write(
+            sys.join("WindowsPowerShell")
+                .join("v1.0")
+                .join("powershell.exe"),
+            b"",
+        )
+        .unwrap();
+        fs::write(sys.join("cmd.exe"), b"").unwrap();
+    }
+
+    fn ids(shells: &[Shell]) -> Vec<&'static str> {
+        shells.iter().map(|s| s.id).collect()
+    }
+
+    #[test]
+    fn pwsh_on_path_wins_and_the_list_has_three() {
+        let t = tempfile_dir("path");
+        let bin = t.join("bin");
+        fake_pwsh(&bin);
+        let pf = t.join("pf");
+        fake_pwsh(&pf.join("PowerShell").join("7"));
+        let win = t.join("win");
+        fake_system(&win);
+        let path = format!("C:\\nowhere;{}", bin.display());
+        let got = list_shells(
+            Some(&path),
+            Some(pf.to_str().unwrap()),
+            Some(win.to_str().unwrap()),
+        );
+        assert_eq!(ids(&got), ["pwsh", "powershell", "cmd"]);
+        assert_eq!(got[0].path, bin.join("pwsh.exe"));
+        assert_eq!(got[0].label, "PowerShell 7");
+    }
+
+    #[test]
+    fn pwsh_in_program_files_is_next() {
+        let t = tempfile_dir("pf");
+        let pf = t.join("pf");
+        fake_pwsh(&pf.join("PowerShell").join("7"));
+        let got = list_shells(Some("C:\\nowhere"), Some(pf.to_str().unwrap()), None);
+        assert_eq!(ids(&got), ["pwsh"]);
+        assert_eq!(
+            got[0].path,
+            pf.join("PowerShell").join("7").join("pwsh.exe")
+        );
+    }
+
+    #[test]
+    fn only_shells_that_exist_are_listed() {
+        let t = tempfile_dir("none");
+        let win = t.join("win");
+        fake_system(&win);
+        let got = list_shells(
+            Some("C:\\nowhere"),
+            Some(t.to_str().unwrap()),
+            Some(win.to_str().unwrap()),
+        );
+        assert_eq!(ids(&got), ["powershell", "cmd"]);
+        assert!(list_shells(None, None, None).is_empty());
+        let empty = t.join("empty");
+        fs::create_dir_all(&empty).unwrap();
+        assert!(list_shells(None, None, Some(empty.to_str().unwrap())).is_empty());
+    }
+
+    #[test]
+    fn a_shell_is_picked_by_listed_id_only() {
+        let shells = vec![Shell {
+            id: "cmd",
+            label: "Command Prompt",
+            path: PathBuf::from("C:\\x\\cmd.exe"),
+        }];
+        assert_eq!(
+            pick_shell(&shells, Some("cmd")),
+            Ok(PathBuf::from("C:\\x\\cmd.exe"))
+        );
+        assert!(pick_shell(&shells, Some("pwsh")).is_err());
+        assert!(pick_shell(&shells, Some("C:\\evil.exe")).is_err());
+        assert_eq!(
+            pick_shell(&shells, None),
+            Ok(PathBuf::from("C:\\x\\cmd.exe"))
+        );
+        assert_eq!(pick_shell(&[], None), Ok(PathBuf::from("powershell.exe")));
+    }
+
+    #[test]
+    fn a_character_cut_by_the_chunk_edge_waits_for_its_tail() {
+        let bytes = "a\u{e9}".as_bytes(); // 61 c3 a9
+        let mut buf = bytes[..2].to_vec();
+        assert_eq!(decode_chunk(&mut buf), "a");
+        buf.push(bytes[2]);
+        assert_eq!(decode_chunk(&mut buf), "\u{e9}");
+        let mut bad = vec![0x61, 0xff, 0x62];
+        assert_eq!(decode_chunk(&mut bad), "a\u{fffd}b");
+    }
+
+    fn tempfile_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "terminal-test-{tag}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_pty_round_trip_reads_the_echo_back() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("ConPTY opens");
+        let mut cmd = CommandBuilder::new("cmd.exe");
+        cmd.args(["/c", "echo 626"]);
+        let mut child = pair.slave.spawn_command(cmd).expect("cmd.exe starts");
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        // ConPTY asks for the cursor position (ESC [ 6 n) and waits; xterm.js answers it in the app.
+        let mut writer = pair.master.take_writer().unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut seen = String::new();
+        while Instant::now() < deadline && !seen.contains("626") {
+            if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(200)) {
+                let text = String::from_utf8_lossy(&chunk);
+                if text.contains("\x1b[6n") {
+                    writer.write_all(b"\x1b[1;1R").unwrap();
+                }
+                seen.push_str(&text);
+            }
+        }
+        let _ = child.kill();
+        assert!(seen.contains("626"), "no echo in {seen:?}");
+    }
+}
