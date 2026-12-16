@@ -118,6 +118,9 @@
           <label for="rec-admin">Always ask once</label>
           <input id="rec-admin" type="checkbox" />
           <span class="help rec-wide">Admin recipe: its approval is always "once".</span>
+          <label for="rec-return">Send the result back</label>
+          <input id="rec-return" type="checkbox" />
+          <span class="help rec-wide">When on, the exit code and the last 20 lines of the output leave this machine: they go to the Lab, and the sender can read them. A filter hides passwords and keys first, but it can miss some. Leave this off for a command that can print a secret. A timed approval given while this was off does not cover it: the next run asks again.</span>
           <h3 class="label rec-wide">Parameters</h3>
           <div id="rec-params" class="rec-wide"></div>
           <div class="actions rec-wide">

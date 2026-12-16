@@ -4,6 +4,7 @@ mod agent_link;
 mod approval;
 mod folder;
 mod pty;
+mod shell_report;
 mod vendor;
 
 use pty::{Sessions, ShellInfo, Spawned};
@@ -154,11 +155,32 @@ fn pty_spawn(
     cols: Option<u16>,
     rows: Option<u16>,
 ) -> Result<Spawned, String> {
-    sessions.spawn(app, folder, shell, cols.unwrap_or(80), rows.unwrap_or(24))
+    sessions.spawn(
+        app,
+        folder,
+        shell,
+        &[],
+        cols.unwrap_or(80),
+        rows.unwrap_or(24),
+    )
 }
 
 #[tauri::command]
-fn pty_write(sessions: State<'_, Sessions>, id: u32, data: String) -> Result<(), String> {
+fn pty_write(
+    sessions: State<'_, Sessions>,
+    approvals: State<'_, approval::Approvals>,
+    id: u32,
+    data: String,
+) -> Result<(), String> {
+    // Marked before the write, so a result that could hold this input is
+    // never sent. What xterm.js answers by itself is not typing.
+    if !shell_report::is_auto_reply(&data) {
+        approvals
+            .0
+            .lock()
+            .map_err(|_| "approvals are unavailable")?
+            .on_typed(id);
+    }
     sessions.write(id, data.as_bytes())
 }
 
@@ -197,6 +219,27 @@ fn approval_decide(
     let result = approval_decide_inner(&approvals, &link, &id, &choice);
     agent_link::emit_states(&app, std::slice::from_ref(&id));
     result
+}
+
+/// The window saw the command in a recipe's tab end. `approval.rs` decides
+/// whether a result goes out and cleans it; a refusal is silent.
+#[tauri::command(async)]
+fn run_finished(
+    approvals: State<'_, approval::Approvals>,
+    link: State<'_, agent_link::LinkState>,
+    tab: u32,
+    nonce: String,
+    exit_code: i64,
+    output: String,
+) {
+    let msg = approvals
+        .0
+        .lock()
+        .ok()
+        .and_then(|mut m| m.on_finished(tab, &nonce, exit_code, &output));
+    if let Some(msg) = msg {
+        let _ = link.send(&msg);
+    }
 }
 
 #[cfg(windows)]
@@ -274,6 +317,7 @@ fn main() {
             ui_ready,
             agent_link_status,
             approval_decide,
+            run_finished,
             close_window
         ])
         .on_window_event(|window, event| {

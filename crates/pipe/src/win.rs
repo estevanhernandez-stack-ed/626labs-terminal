@@ -591,6 +591,7 @@ mod tests {
             recipe: None,
             choices: vec!["once".into(), "deny".into()],
             expires_at_ms: 1,
+            return_result: false,
         }
     }
 

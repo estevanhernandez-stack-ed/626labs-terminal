@@ -9,6 +9,7 @@
 
 use crate::approval::{self, Approvals, ProposeIn, ProposeOutcome};
 use crate::pty::Sessions;
+use crate::shell_report;
 use pipe::{Backoff, Message};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -55,6 +56,9 @@ struct OpenBar {
     bar: approval::BarView,
     tab: u32,
     folder: String,
+    /// For a recipe that returns its result: what the marks from this tab's
+    /// shell carry.
+    nonce: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -166,16 +170,33 @@ fn show_window(app: &AppHandle) {
 const NO_POWERSHELL: &str = "no PowerShell found";
 
 /// Opens a shell for a checked folder and tells the window to show the tab.
-/// Returns the pty id.
+/// Returns the pty id. For a recipe that returns its result the shell starts
+/// with the init of `shell_report`; every other tab starts plain.
 fn open_tab(app: &AppHandle, id: &str, folder: &std::path::Path) -> Result<u32, String> {
     // Always PowerShell (pwsh, else powershell): the recipe quoting holds
     // only there. With neither, nothing opens and the caller refuses.
     let shell = crate::pty::approval_shell_here().ok_or_else(|| NO_POWERSHELL.to_owned())?;
+    let returns = app
+        .state::<Approvals>()
+        .0
+        .lock()
+        .map(|m| m.returns_result(id))
+        .unwrap_or(false);
+    let nonce = if returns {
+        shell_report::new_nonce()
+    } else {
+        None
+    };
+    let args = nonce
+        .as_deref()
+        .map(shell_report::shell_args)
+        .unwrap_or_default();
     let sessions = app.state::<Sessions>();
     let spawned = sessions.spawn(
         app.clone(),
         Some(folder.to_string_lossy().into_owned()),
         Some(shell.to_owned()),
+        &args,
         80,
         24,
     )?;
@@ -183,6 +204,9 @@ fn open_tab(app: &AppHandle, id: &str, folder: &std::path::Path) -> Result<u32, 
         let approvals = app.state::<Approvals>();
         let mut m = approvals.0.lock().map_err(|_| "approvals unavailable")?;
         m.bind_tab(id, spawned.id);
+        if let Some(n) = &nonce {
+            m.arm(id, n.clone());
+        }
         m.view(id)
     };
     if let Some(bar) = view {
@@ -192,6 +216,7 @@ fn open_tab(app: &AppHandle, id: &str, folder: &std::path::Path) -> Result<u32, 
                 bar,
                 tab: spawned.id,
                 folder: spawned.folder.clone(),
+                nonce,
             },
         );
     }
@@ -224,6 +249,7 @@ fn handle(app: &AppHandle, link: &LinkState, msg: Message) {
             recipe,
             choices,
             expires_at_ms,
+            return_result,
         } => {
             let outcome = {
                 let approvals = app.state::<Approvals>();
@@ -239,6 +265,7 @@ fn handle(app: &AppHandle, link: &LinkState, msg: Message) {
                     recipe,
                     choices,
                     expires_at_ms,
+                    return_result,
                 })
             };
             match outcome {
@@ -283,6 +310,7 @@ fn handle(app: &AppHandle, link: &LinkState, msg: Message) {
             folder,
             command,
             label,
+            return_result,
         } => {
             // One lock decides which path this is.
             enum Next {
@@ -296,9 +324,9 @@ fn handle(app: &AppHandle, link: &LinkState, msg: Message) {
                     return;
                 };
                 if m.knows(&id) {
-                    Next::Proposal(m.on_run_approved(&id, &folder, &command, now))
+                    Next::Proposal(m.on_run_approved(&id, &folder, &command, now, return_result))
                 } else {
-                    match m.on_timed_run(&id, &folder, &command, &label) {
+                    match m.on_timed_run(&id, &folder, &command, &label, return_result) {
                         Some(f) => Next::Timed(f),
                         None => Next::Refused,
                     }

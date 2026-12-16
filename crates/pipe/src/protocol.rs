@@ -44,6 +44,10 @@ pub enum Message {
         recipe: Option<RecipeRef>,
         choices: Vec<String>,
         expires_at_ms: u64,
+        /// The exit code and the last lines go back to the Lab after the
+        /// run. Only for a recipe that opts in.
+        #[serde(default)]
+        return_result: bool,
     },
     /// Agent to Terminal.
     RunApproved {
@@ -51,6 +55,9 @@ pub enum Message {
         folder: String,
         command: String,
         label: String,
+        /// As on the Propose. For a timed run this is the only word on it.
+        #[serde(default)]
+        return_result: bool,
     },
     /// Agent to Terminal.
     Withdraw {
@@ -60,6 +67,13 @@ pub enum Message {
     Decision {
         id: String,
         choice: String,
+    },
+    /// Terminal to Agent: the approved command ended. Only for a recipe that
+    /// opts in, at most once. `tail` went through [`crate::tail::clean_tail`].
+    RunFinished {
+        id: String,
+        exit_code: i64,
+        tail: String,
     },
 }
 
@@ -205,6 +219,7 @@ mod tests {
                 }),
                 choices: vec!["once".into(), "deny".into()],
                 expires_at_ms: 1_700_000_000_000,
+                return_result: true,
             },
             Message::Propose {
                 id: "p2".into(),
@@ -215,17 +230,24 @@ mod tests {
                 recipe: None,
                 choices: vec![],
                 expires_at_ms: 0,
+                return_result: false,
             },
             Message::RunApproved {
                 id: "p1".into(),
                 folder: "f".into(),
                 command: "c".into(),
                 label: "Run tests".into(),
+                return_result: true,
             },
             Message::Withdraw { id: "p1".into() },
             Message::Decision {
                 id: "p1".into(),
                 choice: "7d".into(),
+            },
+            Message::RunFinished {
+                id: "p1".into(),
+                exit_code: -1,
+                tail: "line 1\nline 2".into(),
             },
         ]
     }
@@ -262,7 +284,8 @@ mod tests {
                 "command": "npm test",
                 "recipe": {"name": "test", "title": "Run tests"},
                 "choices": ["once", "deny"],
-                "expiresAtMs": 1_700_000_000_000u64
+                "expiresAtMs": 1_700_000_000_000u64,
+                "returnResult": true
             })
         );
         let none: serde_json::Value = serde_json::to_value(&all()[4]).unwrap();
@@ -282,15 +305,40 @@ mod tests {
             folder: "f".into(),
             command: "c".into(),
             label: "l".into(),
+            return_result: false,
         };
         assert_eq!(
             serde_json::to_value(&m).unwrap(),
-            json!({"type":"runApproved","id":"i","folder":"f","command":"c","label":"l"})
+            json!({"type":"runApproved","id":"i","folder":"f","command":"c","label":"l","returnResult":false})
         );
         assert_eq!(
             serde_json::to_value(Message::OpenTab { folder: "f".into() }).unwrap(),
             json!({"type":"openTab","folder":"f"})
         );
+        assert_eq!(
+            serde_json::to_value(Message::RunFinished {
+                id: "i".into(),
+                exit_code: 3,
+                tail: "a\nb".into()
+            })
+            .unwrap(),
+            json!({"type":"runFinished","id":"i","exitCode":3,"tail":"a\nb"})
+        );
+    }
+
+    #[test]
+    fn return_result_is_off_when_absent() {
+        // What a version without the field sends.
+        for body in [
+            br#"{"type":"propose","id":"i","senderName":"n","senderKind":"k","folder":"f","command":"c","recipe":null,"choices":[],"expiresAtMs":5}"#.as_slice(),
+            br#"{"type":"runApproved","id":"i","folder":"f","command":"c","label":"l"}"#,
+        ] {
+            match read_frame(&mut Cursor::new(raw(body))).unwrap() {
+                Message::Propose { return_result, .. }
+                | Message::RunApproved { return_result, .. } => assert!(!return_result),
+                other => panic!("{other:?}"),
+            }
+        }
     }
 
     #[test]

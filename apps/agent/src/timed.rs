@@ -530,6 +530,7 @@ mod tests {
             command: command.into(),
             params,
             admin,
+            return_result: false,
         }
     }
 
@@ -682,6 +683,28 @@ mod tests {
         rev.insert("name".to_owned(), "a".to_owned());
         rev.insert("mode".to_owned(), "debug".to_owned());
         assert_eq!(base, k("h1", &rev));
+    }
+
+    #[test]
+    fn turning_the_result_on_needs_a_new_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = map(&[]);
+        let off = recipe(vec![], "npm test", false);
+        let on = Recipe {
+            return_result: true,
+            ..off.clone()
+        };
+        let k = |r: &Recipe| {
+            let hash = crate::recipes::hash(r);
+            let body = KeyBody::Recipe {
+                hash: &hash,
+                params: &p,
+            };
+            key_for(&body, FOLDER, "agent", "k1", "m_1")
+        };
+        grant(dir.path(), &req(&k(&off), "npm test", "30d"), NOW).unwrap();
+        assert!(find(dir.path(), &k(&off), NOW).is_some());
+        assert!(find(dir.path(), &k(&on), NOW).is_none());
     }
 
     #[test]

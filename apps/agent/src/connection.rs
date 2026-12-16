@@ -22,6 +22,7 @@ use serde_json::{json, Value};
 
 use crate::activity_log::{ActivityLog, CommandId, CommandKind, Event, Outcome};
 use crate::machine_call::MachineTransport;
+use crate::run_result::RunResults;
 
 /// Where finished command ids are kept in the Agent home folder.
 pub const FINISHED_FILE: &str = "finished.json";
@@ -322,6 +323,9 @@ pub struct Connection {
     stop: AtomicBool,
     timing: Timing,
     on_change: Option<OnChange>,
+    /// Told when the Lab accepted a command as answered: a recipe's result
+    /// may go out only after that.
+    results: Option<Arc<RunResults>>,
 }
 
 impl Connection {
@@ -332,6 +336,7 @@ impl Connection {
         finished: Finished,
         timing: Timing,
         on_change: Option<OnChange>,
+        results: Option<Arc<RunResults>>,
     ) -> Arc<Self> {
         Arc::new(Self {
             transport,
@@ -343,6 +348,7 @@ impl Connection {
             stop: AtomicBool::new(false),
             timing,
             on_change,
+            results,
         })
     }
 
@@ -373,6 +379,9 @@ impl Connection {
     /// Asks the loop to end. A command already running still reports back.
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
+        if let Some(r) = &self.results {
+            r.clear();
+        }
         if self.view() != ConnectionView::Revoked {
             self.set_view(ConnectionView::Stopped);
         }
@@ -496,7 +505,13 @@ impl Connection {
         let body = json!({ "commandId": id, "status": status, "response": response });
         for attempt in 1..=3u32 {
             match self.transport.call("complete_ide_command", &body) {
-                Ok((200 | 400 | 403, _)) => return,
+                Ok((200, _)) => {
+                    if let (Some(r), "answered") = (&self.results, status) {
+                        r.accepted(id, &self.transport);
+                    }
+                    return;
+                }
+                Ok((400 | 403, _)) => return,
                 _ => self.pause(backoff_delay(&self.timing, attempt, random_unit())),
             }
         }
@@ -604,7 +619,7 @@ mod tests {
     }
 
     fn connect(lab: &Arc<FakeLab>, exec: Arc<dyn Executor>, finished: Finished) -> Arc<Connection> {
-        let c = Connection::new(lab.clone(), exec, None, finished, fast(), None);
+        let c = Connection::new(lab.clone(), exec, None, finished, fast(), None, None);
         c.start();
         c
     }
@@ -728,7 +743,15 @@ mod tests {
         let exec = Arc::new(Counting(AtomicUsize::new(0)));
         let mut finished = Finished::in_memory();
         finished.record("c1", "answered");
-        let c = Connection::new(lab.clone(), exec.clone(), None, finished, fast(), None);
+        let c = Connection::new(
+            lab.clone(),
+            exec.clone(),
+            None,
+            finished,
+            fast(),
+            None,
+            None,
+        );
         // The state between recording a finish and the report landing.
         c.in_flight.lock().unwrap().insert("c1".to_owned());
         c.start();
@@ -737,6 +760,60 @@ mod tests {
         assert!(lab.completions().is_empty(), "no second report");
         assert_eq!(exec.0.load(Ordering::SeqCst), 0);
         c.stop();
+    }
+
+    /// A recipe's run that ends before the command itself is reported.
+    struct Runs(Arc<RunResults>, Outcome);
+    impl Executor for Runs {
+        fn run(&self, c: &Command) -> Reply {
+            self.0.expect(&c.id);
+            self.0.finished(&c.id, 3, "out");
+            Reply {
+                outcome: self.1,
+                response: "started".to_owned(),
+            }
+        }
+    }
+
+    #[test]
+    fn a_result_goes_out_only_after_the_lab_accepted_an_answered_command() {
+        for (outcome, code, sends) in [
+            (Outcome::Answered, None, true),
+            (Outcome::Failed, None, false),
+            (Outcome::Answered, Some(400), false),
+        ] {
+            let lab = Arc::new(FakeLab::default());
+            let results = Arc::new(RunResults::new(None));
+            let c = Connection::new(
+                lab.clone(),
+                Arc::new(Runs(Arc::clone(&results), outcome)),
+                None,
+                Finished::in_memory(),
+                fast(),
+                None,
+                Some(results),
+            );
+            *lab.status.lock().unwrap() = code;
+            c.dispatch(parse_commands(&json!([command("c1")]).to_string()).remove(0));
+            assert!(wait_for(|| lab.count("complete_ide_command") == 1));
+            if sends {
+                assert!(wait_for(|| lab.count("report_result") == 1));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            let tools: Vec<String> = lab
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(t, _)| t.clone())
+                .collect();
+            let want: &[&str] = if sends {
+                &["complete_ide_command", "report_result"]
+            } else {
+                &["complete_ide_command"]
+            };
+            assert_eq!(tools, want, "{outcome:?} {code:?}");
+        }
     }
 
     #[test]
@@ -779,6 +856,7 @@ mod tests {
             Some(Box::new(move |v: &ConnectionView| {
                 seen.lock().unwrap().push(v.clone())
             })),
+            None,
         );
         c.start();
         assert!(wait_for(|| lab.count("poll_ide_commands") >= 4));

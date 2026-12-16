@@ -30,6 +30,7 @@ pub mod recipes;
 pub mod report;
 #[cfg(windows)]
 pub mod report_toast;
+pub mod run_result;
 pub mod session_inbox;
 pub mod sessions;
 pub mod settings;
@@ -151,6 +152,8 @@ fn connect(app: &AppHandle, home: &Path) {
         Some(Box::new(move |v: &ConnectionView| {
             tray::set_status(&handle, v.label())
         })),
+        app.try_state::<Arc<run_result::RunResults>>()
+            .map(|r| Arc::clone(r.inner())),
     );
     c.start();
     *slot.0.lock().unwrap() = Some(c);
@@ -197,11 +200,15 @@ fn executor_for(app: &AppHandle) -> Arc<dyn Executor> {
                     Arc::clone(hub.inner()) as Arc<dyn pipe_hub::Terminal>,
                     pipe_hub::terminal_exe_beside,
                 ));
-                actions = actions.with_proposals(propose::Proposals::new(
+                let mut proposals = propose::Proposals::new(
                     home,
                     Arc::clone(hub.inner()) as Arc<dyn pipe_hub::Terminal>,
                     log,
-                ));
+                );
+                if let Some(r) = app.try_state::<Arc<run_result::RunResults>>() {
+                    proposals = proposals.with_results(Arc::clone(r.inner()));
+                }
+                actions = actions.with_proposals(proposals);
             }
         }
         return Arc::new(actions);
@@ -642,13 +649,13 @@ fn reset_enrollment(
 fn start_pipe(app: &tauri::App) {
     let hub = Arc::new(pipe_hub::PipeHub::new());
     app.manage(Arc::clone(&hub));
+    let log = app
+        .try_state::<Arc<ActivityLog>>()
+        .map(|l| Arc::clone(l.inner()));
+    let results = Arc::new(run_result::RunResults::new(log.clone()));
+    app.manage(Arc::clone(&results));
     #[cfg(windows)]
-    {
-        let log = app
-            .try_state::<Arc<ActivityLog>>()
-            .map(|l| Arc::clone(l.inner()));
-        pipe_hub::start_server(hub, log);
-    }
+    pipe_hub::start_server(hub, results, log);
 }
 
 pub fn run() {

@@ -125,6 +125,9 @@ pub enum Event {
     ReportWindowFailed,
     /// A late answer was sent from Missed, or not: id and a fixed word only.
     LateAnswer(CommandId, &'static str),
+    /// What became of a recipe's result: id and a fixed word only, never
+    /// the exit code or the text.
+    RunResult(CommandId, &'static str),
     /// The Terminal said hello over the pipe.
     TerminalConnected,
     /// A pipe peer was refused, with a fixed word (`peer`, `handshake`,
@@ -162,6 +165,7 @@ impl Event {
             Self::TimedRun(id) => format!("timed run {}", id.0),
             Self::TimedRevoked(id) => format!("timed revoked {}", id.0),
             Self::LateAnswer(id, how) => format!("late answer {} {how}", id.0),
+            Self::RunResult(id, how) => format!("run result {} {how}", id.0),
             Self::SessionReport(name) => format!("session report {}", log_name(name)),
             Self::SessionReportRefused(why) => format!("session report refused {why}"),
             Self::SessionEnded(name, code) => match code {

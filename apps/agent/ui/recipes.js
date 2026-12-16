@@ -26,7 +26,7 @@
     recipes.forEach(function (r, i) {
       var li = document.createElement('li');
       var info = document.createElement('div');
-      info.appendChild(node('div', 'rep-title', r.title + (r.admin ? ' (admin)' : '')));
+      info.appendChild(node('div', 'rep-title', r.title + (r.admin ? ' (admin)' : '') + (r.returnResult ? ' (sends its result back)' : '')));
       info.appendChild(node('div', 'rec-meta', r.name + ' in ' + r.folder));
       info.appendChild(node('div', 'rec-meta', r.command));
       var buttons = document.createElement('div');
@@ -104,6 +104,7 @@
     el('rec-folder').value = '';
     el('rec-command').value = '';
     el('rec-admin').checked = false;
+    el('rec-return').checked = false;
     params = [];
     renderParams();
     el('rec-form-title').textContent = 'New recipe';
@@ -119,6 +120,7 @@
     el('rec-folder').value = r.folder;
     el('rec-command').value = r.command;
     el('rec-admin').checked = !!r.admin;
+    el('rec-return').checked = !!r.returnResult;
     params = r.params.map(function (p) {
       return { name: p.name, kind: p.kind, choices: (p.choices || []).join(', ') };
     });
@@ -183,7 +185,8 @@
       folder: el('rec-folder').value.trim(),
       command: el('rec-command').value,
       params: fromParams(),
-      admin: el('rec-admin').checked
+      admin: el('rec-admin').checked,
+      returnResult: el('rec-return').checked
     };
     var list = recipes.slice();
     if (editing >= 0) list[editing] = recipe; else list.push(recipe);

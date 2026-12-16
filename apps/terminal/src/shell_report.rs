@@ -1,0 +1,173 @@
+//! How a tab opened for a recipe with "send the result back" learns that its
+//! command ended. The command itself is typed exactly as approved; nothing
+//! is wrapped around it or added to it.
+//!
+//! PowerShell starts with `-NoExit -Command <init>`. The init
+//! (`shell_report.ps1`) runs after the person's profile and wraps two
+//! functions, `PSConsoleHostReadLine` and `prompt`, to leave two marks:
+//! `6262;C;<nonce>;<row>;<col>` when a command line was read and is about to
+//! run, and `6262;D;<nonce>;<exit code>;<row>;<col>` when the next prompt
+//! comes. The exit code follows the rule of VS Code's shell integration:
+//! `$?` true is 0, else a nonzero `$LASTEXITCODE`, else 1.
+//!
+//! A mark is the console title for 150 ms, not a private OSC sequence. ConPTY
+//! passes a sequence it does not know straight on, ahead of text it has not
+//! painted yet, so a private one landed in the middle of the output (seen on
+//! Windows 11 build 26320 in both PowerShells). The title comes after the
+//! text of the same paint. The row and column let the window check that: its
+//! own cursor must be there, else nothing is sent.
+//!
+//! The nonce is new for each tab. It stops text that a command prints (a
+//! file that holds a title sequence) from passing as the real mark. It is not
+//! a secret from the command: anything that runs in that PowerShell can read
+//! it.
+//!
+//! Without PSReadLine, or in a restricted language mode, the init does
+//! nothing, so no result is ever sent from that tab.
+
+use std::ffi::OsString;
+
+const INIT: &str = include_str!("shell_report.ps1");
+
+/// 128 random bits as hex. `None` when the system has no randomness; the tab
+/// then starts as a plain one and sends nothing.
+pub fn new_nonce() -> Option<String> {
+    let mut b = [0u8; 16];
+    getrandom::getrandom(&mut b).ok()?;
+    Some(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// The init script for one tab, without its comment lines.
+fn init_script(nonce: &str) -> String {
+    INIT.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace("@NONCE@", nonce)
+}
+
+/// The PowerShell arguments for a tab that reports. Every part is fixed but
+/// the nonce, which is hex.
+pub fn shell_args(nonce: &str) -> Vec<OsString> {
+    vec![
+        "-NoExit".into(),
+        "-Command".into(),
+        init_script(nonce).into(),
+    ]
+}
+
+/// True when `data`, as xterm.js hands it over, is only what a terminal
+/// answers by itself: cursor position, device status and attributes, mode
+/// and window reports, focus in and out, and colour or setting reports.
+/// Everything else (keys, paste, mouse reports) counts as typing.
+///
+/// Shift+F3 and its kin look the same as a cursor position. They put no text
+/// in a shell, so that overlap does no harm.
+pub fn is_auto_reply(data: &str) -> bool {
+    let mut rest = data;
+    while !rest.is_empty() {
+        match one_reply(rest) {
+            Some(n) => rest = &rest[n..],
+            None => return false,
+        }
+    }
+    true
+}
+
+/// The length of the reply at the start of `s`, if there is one.
+fn one_reply(s: &str) -> Option<usize> {
+    if let Some(body) = s.strip_prefix("\x1b[") {
+        let params = body
+            .bytes()
+            .take_while(|b| matches!(b, b'0'..=b'9' | b';' | b'?' | b'>'))
+            .count();
+        let has_digit = body.as_bytes()[..params].iter().any(u8::is_ascii_digit);
+        let after = &body[params..];
+        let last = if (params == 0 && after.starts_with(['I', 'O']))
+            || (has_digit && after.starts_with(['R', 'n', 'c', 't']))
+        {
+            1
+        } else if has_digit && after.starts_with("$y") {
+            2
+        } else {
+            return None;
+        };
+        return Some(2 + params + last);
+    }
+    // Colour reports (OSC) and setting reports (DCS) end with ESC \.
+    if s.starts_with("\x1b]") || s.starts_with("\x1bP") {
+        let end = s[2..].find('\x1b')? + 2;
+        return s[end..].starts_with("\x1b\\").then_some(end + 2);
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_init_is_one_safe_argument() {
+        let nonce = new_nonce().unwrap();
+        assert_eq!(nonce.len(), 32);
+        assert_ne!(nonce, new_nonce().unwrap());
+        let args = shell_args(&nonce);
+        assert_eq!(args[0], "-NoExit");
+        assert_eq!(args[1], "-Command");
+        let script = args[2].to_str().unwrap();
+        assert!(script.contains(&nonce));
+        assert!(!script.contains("@NONCE@"));
+        // A double quote would need escaping on the command line.
+        assert!(!INIT.contains('"'));
+        assert!(!script.contains('\r'));
+        // A dropped comment must not take code with it: none at a line end.
+        assert!(!script.contains('#'));
+    }
+
+    #[test]
+    fn the_terminals_own_replies_are_not_typing() {
+        for auto in [
+            "",
+            "\x1b[1;1R",
+            "\x1b[24;80R",
+            "\x1b[?24;80R",
+            "\x1b[0n",
+            "\x1b[?1;2c",
+            "\x1b[>0;276;0c",
+            "\x1b[I",
+            "\x1b[O",
+            "\x1b[?1004;1$y",
+            "\x1b[8;24;80t",
+            "\x1b]11;rgb:0f0f/1f1f/3131\x1b\\",
+            "\x1bP1$r0m\x1b\\",
+            "\x1b[I\x1b[1;1R",
+        ] {
+            assert!(is_auto_reply(auto), "{auto:?}");
+        }
+    }
+
+    #[test]
+    fn keys_paste_and_the_mouse_are_typing() {
+        for typed in [
+            "a",
+            "\r",
+            " ",
+            "\x03",
+            "\x1b",
+            "\x1b[A",
+            "\x1bOP",
+            "\x1b[3~",
+            "\x1b[200~hi\x1b[201~",
+            "\x1b[<0;3;4M",
+            "\x1b[1;1Rls",
+            "ls\x1b[1;1R",
+            "\x1b[R",
+            "\x1b]11;rgb:0",
+            "\x1b]11;x\x1b[A",
+            "\u{e9}",
+        ] {
+            assert!(!is_auto_reply(typed), "{typed:?}");
+        }
+    }
+}

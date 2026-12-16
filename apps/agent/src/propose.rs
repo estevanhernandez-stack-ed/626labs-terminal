@@ -30,8 +30,12 @@
 //!
 //! # What is never sent or logged
 //!
-//! No command output goes back to the Lab. The log gets the kind and the
-//! ids only: never a command, a folder or a label.
+//! No command output goes back to the Lab, with one exception: a recipe
+//! whose `returnResult` the person turned on in the Recipes window. Its run
+//! is registered with `run_result.rs` just before the RunApproved goes out;
+//! a run that is not registered there can never report. proposeCommand has
+//! no such flag. The log gets the kind and the ids only: never a command, a
+//! folder or a label.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -50,6 +54,7 @@ use crate::missed;
 use crate::pipe_hub::Terminal;
 use crate::policy::{PathKind, Placed, Refusal};
 use crate::recipes::{self, Recipe};
+use crate::run_result::RunResults;
 use crate::timed::{self, GrantError, GrantRequest, KeyBody};
 
 /// How long a proposal waits for the person, counted from receipt.
@@ -80,6 +85,8 @@ pub struct Proposals {
     /// One proposal waits at a time. Commands run on their own threads, so a
     /// second one that needs a prompt is refused, not queued.
     turn: Mutex<()>,
+    /// Without it no recipe's result is asked for or sent.
+    results: Option<Arc<RunResults>>,
 }
 
 impl Proposals {
@@ -97,7 +104,41 @@ impl Proposals {
             wait: PROPOSAL_WAIT,
             limit: RateLimit::default(),
             turn: Mutex::new(()),
+            results: None,
         }
+    }
+
+    /// Lets a recipe with `returnResult` send its result back.
+    pub fn with_results(mut self, results: Arc<RunResults>) -> Self {
+        self.results = Some(results);
+        self
+    }
+
+    /// Where the result of `plan` goes. `None` unless it is a recipe with
+    /// the flag on; a proposeCommand has no recipe.
+    fn results_for(&self, plan: &Plan) -> Option<&Arc<RunResults>> {
+        let (recipe, _) = plan.recipe.as_ref()?;
+        self.results.as_ref().filter(|_| recipe.return_result)
+    }
+
+    /// Sends the RunApproved. A run that returns its result is registered
+    /// first, so a fast finish is not lost.
+    fn run_approved(&self, id: &str, plan: &Plan) -> bool {
+        let results = self.results_for(plan);
+        if let Some(r) = results {
+            r.expect(id);
+        }
+        let sent = self.terminal.send(&Message::RunApproved {
+            id: id.to_owned(),
+            folder: plan.folder.clone(),
+            command: plan.command.clone(),
+            label: plan.label.clone(),
+            return_result: results.is_some(),
+        });
+        if let (Some(r), false) = (results, sent) {
+            r.forget(id);
+        }
+        sent
     }
 
     /// The machine id for timed keys, read at each command. Tests set it.
@@ -330,13 +371,7 @@ impl Actions {
             if !self.terminal_ready(pr, deadline) {
                 return terminal_failed();
             }
-            let sent = pr.terminal.send(&Message::RunApproved {
-                id: c.id.clone(),
-                folder: plan.folder.clone(),
-                command: plan.command.clone(),
-                label: plan.label.clone(),
-            });
-            if !sent {
+            if !pr.run_approved(&c.id, &plan) {
                 return terminal_failed();
             }
             let left = timed::days_left(entry.expires_at_ms, timed::now_ms());
@@ -381,6 +416,7 @@ impl Actions {
             }),
             choices: offered.clone(),
             expires_at_ms,
+            return_result: pr.results_for(&plan).is_some(),
         });
         if !proposed {
             // Ends the registration; nothing waits for an answer.
@@ -452,13 +488,7 @@ impl Actions {
             }
         }
         log_choice(choice_word(&choice));
-        let sent = pr.terminal.send(&Message::RunApproved {
-            id: c.id.clone(),
-            folder: plan.folder,
-            command: plan.command,
-            label: plan.label,
-        });
-        if !sent {
+        if !pr.run_approved(&c.id, &plan) {
             return terminal_failed();
         }
         answered(&format!(
@@ -692,6 +722,7 @@ mod tests {
             command: command.into(),
             params,
             admin: false,
+            return_result: false,
         }
     }
 
@@ -731,6 +762,117 @@ mod tests {
         }
     }
 
+    /// Takes every result the moment it is complete.
+    #[derive(Default)]
+    struct Lab(Mutex<Vec<Value>>);
+    impl crate::machine_call::MachineTransport for Lab {
+        fn call(&self, _: &str, body: &Value) -> Result<(u16, Value), String> {
+            self.0.lock().unwrap().push(body.clone());
+            Ok((200, Value::Null))
+        }
+    }
+
+    /// A rig whose flow can send results, the results, and a fake Lab.
+    fn rig_with_results() -> (Rig, Arc<RunResults>, Arc<Lab>) {
+        let mut r = rig();
+        let results = Arc::new(RunResults::new(None));
+        let pr = r.actions.proposals.take().unwrap();
+        r.actions.proposals = Some(pr.with_results(Arc::clone(&results)));
+        (r, results, Arc::new(Lab::default()))
+    }
+
+    /// How many results reach the Lab when the Terminal says that `id` ended.
+    fn sent_for(id: &str, results: &Arc<RunResults>, lab: &Arc<Lab>) -> usize {
+        lab.0.lock().unwrap().clear();
+        let t = Arc::clone(lab) as Arc<dyn crate::machine_call::MachineTransport>;
+        results.accepted(id, &t);
+        results.finished(id, 0, "out");
+        std::thread::sleep(Duration::from_millis(80));
+        let n = lab.0.lock().unwrap().len();
+        n
+    }
+
+    fn flags(sent: &[Message]) -> Vec<bool> {
+        sent.iter()
+            .filter_map(|m| match m {
+                Message::Propose { return_result, .. }
+                | Message::RunApproved { return_result, .. } => Some(*return_result),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_recipe_sends_its_result_only_when_it_opts_in() {
+        let (r, results, lab) = rig_with_results();
+        save_recipe(&r, recipe(&r, "npm test", vec![]));
+        r.terminal.then(Script::Choice("7d"));
+        run_recipe_cmd(&r, "c1", json!({ "name": "build" }));
+        assert_eq!(flags(&r.terminal.sent()), [false, false]);
+        assert_eq!(sent_for("c1", &results, &lab), 0);
+
+        // On: the 7 days given before do not cover it, so it asks again.
+        let mut on = recipe(&r, "npm test", vec![]);
+        on.return_result = true;
+        save_recipe(&r, on);
+        r.terminal.clear();
+        r.terminal.then(Script::Choice("7d"));
+        let reply = run_recipe_cmd(&r, "c2", json!({ "name": "build" }));
+        assert_eq!(reply.response, APPROVED);
+        assert_eq!(flags(&r.terminal.sent()), [true, true]);
+        assert_eq!(sent_for("c2", &results, &lab), 1);
+
+        // Under that new timed approval it runs and reports, no prompt.
+        r.terminal.clear();
+        run_recipe_cmd(&r, "c3", json!({ "name": "build" }));
+        assert_eq!(flags(&r.terminal.sent()), [true]);
+        assert_eq!(sent_for("c3", &results, &lab), 1);
+
+        // Off again: the first grant still holds, and nothing is sent.
+        save_recipe(&r, recipe(&r, "npm test", vec![]));
+        r.terminal.clear();
+        run_recipe_cmd(&r, "c4", json!({ "name": "build" }));
+        assert_eq!(flags(&r.terminal.sent()), [false]);
+        assert_eq!(sent_for("c4", &results, &lab), 0);
+    }
+
+    #[test]
+    fn a_propose_command_never_sends_a_result() {
+        let (r, results, lab) = rig_with_results();
+        r.terminal.then(Script::Choice("7d"));
+        run_cmd(&r, "c1", "npm test");
+        run_cmd(&r, "c2", "npm test");
+        assert_eq!(flags(&r.terminal.sent()), [false, false, false]);
+        assert_eq!(sent_for("c1", &results, &lab), 0);
+        assert_eq!(sent_for("c2", &results, &lab), 0);
+        // The sender cannot ask for it either.
+        for (name, args) in [
+            (
+                "proposeCommand",
+                json!({ "path": "C:\\x", "command": "ls", "returnResult": true }),
+            ),
+            (
+                "runRecipe",
+                json!({ "name": "build", "returnResult": true }),
+            ),
+        ] {
+            use crate::connection::Executor;
+            let reply = r.actions.run(&command("c3", name, "agent", "k1", args));
+            assert_eq!(reply.outcome, Outcome::Refused);
+        }
+    }
+
+    #[test]
+    fn a_denied_recipe_sends_no_result() {
+        let (r, results, lab) = rig_with_results();
+        let mut on = recipe(&r, "npm test", vec![]);
+        on.return_result = true;
+        save_recipe(&r, on);
+        r.terminal.then(Script::Choice("deny"));
+        run_recipe_cmd(&r, "c1", json!({ "name": "build" }));
+        assert_eq!(sent_for("c1", &results, &lab), 0);
+    }
+
     const APPROVED: &str = "Approved on the machine; started in a new tab.";
 
     #[test]
@@ -765,6 +907,7 @@ mod tests {
                     folder: rf,
                     command: rc,
                     label,
+                    return_result,
                 },
             ) => {
                 assert_eq!(id, "c1");
@@ -774,6 +917,7 @@ mod tests {
                 assert_eq!(rf, pf);
                 assert_eq!(rc, pc);
                 assert_eq!(rc, text);
+                assert!(!return_result);
                 assert!(!label.is_empty());
             }
             other => panic!("{other:?}"),

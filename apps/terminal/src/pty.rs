@@ -5,6 +5,7 @@ use crate::folder::check_folder;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serde::Serialize;
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -201,12 +202,23 @@ fn decode_chunk(buf: &mut Vec<u8>) -> String {
     }
 }
 
+/// The shell process for a tab. `args` is empty for every tab but one that
+/// reports its result (`shell_report::shell_args`).
+fn shell_command(shell: &Path, dir: &Path, args: &[OsString]) -> CommandBuilder {
+    let mut cmd = CommandBuilder::new(shell);
+    cmd.args(args);
+    cmd.cwd(dir);
+    cmd
+}
+
 impl Sessions {
+    /// `args` never comes from the window or the pipe: see `shell_command`.
     pub fn spawn(
         &self,
         app: AppHandle,
         folder: Option<String>,
         shell: Option<String>,
+        args: &[OsString],
         cols: u16,
         rows: u16,
     ) -> Result<Spawned, String> {
@@ -220,8 +232,7 @@ impl Sessions {
                 pixel_height: 0,
             })
             .map_err(|e| e.to_string())?;
-        let mut cmd = CommandBuilder::new(shell);
-        cmd.cwd(&dir);
+        let cmd = shell_command(&shell, &dir, args);
         let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
@@ -505,5 +516,182 @@ mod tests {
         }
         let _ = child.kill();
         assert!(seen.contains("626"), "no echo in {seen:?}");
+    }
+
+    /// What one real shell did with the typed commands.
+    #[cfg(windows)]
+    struct RealRun {
+        raw: String,
+        /// The `C` and `D` sequences with this tab's nonce, in order.
+        marks: Vec<String>,
+    }
+
+    /// Starts a real shell on ConPTY with the init script and types each
+    /// command as `run_in_tab` does. `before` stands in for the profile's
+    /// own setup. With `at_once`, the first command is written right after
+    /// the spawn, before any prompt, as a timed run does.
+    #[cfg(windows)]
+    fn real_run(shell: &Shell, before: &str, commands: &[&str], at_once: bool) -> RealRun {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        let nonce = crate::shell_report::new_nonce().unwrap();
+        let mut args = crate::shell_report::shell_args(&nonce);
+        let init = args[2].to_str().unwrap().to_owned();
+        // The history file of the person who runs this test stays as it is.
+        args[2] =
+            format!("Set-PSReadLineOption -HistorySaveStyle SaveNothing\n{before}\n{init}").into();
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("ConPTY opens");
+        let cmd = shell_command(&shell.path, &std::env::temp_dir(), &args);
+        let mut child = pair.slave.spawn_command(cmd).expect("the shell starts");
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let mut writer = pair.master.take_writer().unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let mut raw = String::new();
+        let mut pending = Vec::new();
+        let mut answered = 0;
+        // Reads until `done`, and answers the cursor question as xterm does.
+        let mut read_until = |raw: &mut String,
+                              writer: &mut Box<dyn Write + Send>,
+                              what: &str,
+                              done: &dyn Fn(&str) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !done(raw) {
+                assert!(Instant::now() < deadline, "no {what} in {raw:?}");
+                if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(100)) {
+                    pending.extend_from_slice(&chunk);
+                    raw.push_str(&decode_chunk(&mut pending));
+                    while raw.matches("\x1b[6n").count() > answered {
+                        writer.write_all(b"\x1b[1;1R").unwrap();
+                        answered += 1;
+                    }
+                }
+            }
+        };
+        let end = format!("6262;D;{nonce};");
+        let ready = "ready>";
+        for (i, command) in commands.iter().enumerate() {
+            if i > 0 || !at_once {
+                read_until(&mut raw, &mut writer, "prompt", &|r| {
+                    r.matches(ready).count() > i
+                });
+            }
+            writer.write_all(format!("{command}\r").as_bytes()).unwrap();
+            writer.flush().unwrap();
+            read_until(&mut raw, &mut writer, "end", &|r| {
+                r.matches(&end).count() > i
+            });
+        }
+        read_until(&mut raw, &mut writer, "last prompt", &|r| {
+            r.matches(ready).count() > commands.len()
+        });
+        let _ = child.kill();
+        let marks = raw
+            .split("6262;")
+            .skip(1)
+            .filter_map(|s| s.split('\x07').next())
+            .map(|s| s.replace(&nonce, "<nonce>"))
+            .collect();
+        RealRun { raw, marks }
+    }
+
+    /// The real thing: PowerShell 7 and Windows PowerShell on ConPTY, with
+    /// the person's own profile. Run it with
+    /// `cargo test -p terminal real_shells -- --ignored --nocapture`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "starts real shells with the profile of whoever runs it"]
+    fn real_shells_report_the_start_and_the_exit_code() {
+        // A prompt that shows what it was given, in strict mode.
+        let before = "Set-StrictMode -Version Latest\n\
+            $global:LASTEXITCODE = 0\n\
+            function global:prompt { $q = $?; '[{0} {1}] ready>' -f $q, $global:LASTEXITCODE }";
+        let commands = [
+            "Write-Output 'fine'",
+            "Get-Item C:\\no-such-626",
+            "cmd /c exit 3",
+            "cmd /c exit 0",
+            "Write-Host -NoNewline 'no line end'",
+            "1..200 | ForEach-Object { 'row ' + $_ }",
+            "'w' * 170 + 'END'",
+            "foreach ($i in 1..3) { Write-Host -NoNewline ([char]13 + $i + '0%'); Start-Sleep -m 60 }; ' done'",
+        ];
+        // Each command's exit code and the end of its output.
+        let ends = [
+            (0, "fine"),
+            (1, "because it does not exist."),
+            (3, ""),
+            (0, ""),
+            (0, "no line end"),
+            (0, "row 200"),
+            (0, "wEND"),
+            (0, "30% done"),
+        ];
+        let found: Vec<Shell> = shells_here()
+            .into_iter()
+            .filter(|s| s.id != "cmd")
+            .collect();
+        assert!(!found.is_empty());
+        for shell in &found {
+            for at_once in [false, true] {
+                let run = real_run(shell, before, &commands, at_once);
+                println!(
+                    "== {} (typed before the first prompt: {at_once})",
+                    shell.label
+                );
+                for m in &run.marks {
+                    println!("   {m}");
+                }
+                println!("   raw: {:?}", run.raw);
+                // Without the cursor's place: the word, the nonce, the code.
+                let got: Vec<String> = run
+                    .marks
+                    .iter()
+                    .map(|m| {
+                        let keep = if m.starts_with('C') { 2 } else { 3 };
+                        m.split(';').take(keep).collect::<Vec<_>>().join(";")
+                    })
+                    .collect();
+                let want: Vec<String> = ends
+                    .iter()
+                    .flat_map(|(code, _)| ["C;<nonce>".to_owned(), format!("D;<nonce>;{code}")])
+                    .collect();
+                assert_eq!(got, want, "{}", shell.label);
+                // In order: the echo of each command is before its start
+                // mark, and all of its output is between the two marks.
+                let parts: Vec<&str> = run.raw.split("6262;").collect();
+                for (i, (_, output)) in ends.iter().enumerate() {
+                    let (during, after) = (parts[2 * i + 1], parts[2 * i + 2]);
+                    assert!(during.contains(output), "{output:?} in {during:?}");
+                    assert!(!during.contains("ready>"), "{during:?}");
+                    assert!(
+                        !during.contains("no-such-626\r\n\x1b[mGet-Item"),
+                        "{during:?}"
+                    );
+                    assert!(after.contains("ready>"), "{after:?}");
+                }
+                // The person's prompt sees $? and $LASTEXITCODE as always.
+                for seen in ["[True 0]", "[False 0]", "[False 3]"] {
+                    assert!(run.raw.contains(seen), "{seen} in {:?}", run.raw);
+                }
+            }
+        }
     }
 }

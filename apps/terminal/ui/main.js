@@ -125,6 +125,90 @@
     }, 1000);
   }
 
+  // ---- The result of a recipe that sends it back. The shell of such a tab
+  // leaves two marks as its title for a moment (shell_report.rs): C when the
+  // command is about to run, D when the next prompt comes, each with the
+  // cursor's place. The text between them is read from the xterm buffer, so
+  // it is what a person sees. Rust decides whether anything is sent.
+  var MARK =
+    /6262;(?:(C)|(D));([0-9a-f]{32})(?:;(-?\d{1,10}))?;(\d{1,5});(\d{1,5})$/;
+
+  // Every line from the start mark to the cursor, wrapped rows joined. Null
+  // when the state is not clear.
+  function finishedText(term, start) {
+    var buf = term.buffer.active;
+    if (buf.type !== "normal" || !start.marker) return null;
+    var first = start.marker.line;
+    var fromCol = start.col;
+    var headGone = false;
+    if (start.marker.isDisposed || first < 0) {
+      // The start scrolled out of a full buffer: all that is left came after
+      // it. In a buffer that is not full, something cleared the screen.
+      if (buf.length < term.options.scrollback + term.rows) return null;
+      first = 0;
+      fromCol = 0;
+      headGone = true;
+    }
+    var last = buf.baseY + buf.cursorY;
+    if (first > last) return null;
+    var lines = [];
+    for (var y = first; y <= last; y++) {
+      var row = buf.getLine(y);
+      if (!row) return null;
+      var next = y < last ? buf.getLine(y + 1) : null;
+      var wraps = !!next && next.isWrapped;
+      var text = row.translateToString(
+        !wraps,
+        y === first ? fromCol : 0,
+        y === last ? buf.cursorX : term.cols
+      );
+      if (row.isWrapped && y > first) lines[lines.length - 1] += text;
+      else lines.push(text);
+    }
+    // The first line lost its head, and with it maybe a telling name.
+    if (headGone && buf.getLine(0).isWrapped) lines.shift();
+    return lines.join("\n");
+  }
+
+  function watchResult(tab, nonce) {
+    var term = tab.term;
+    var start = null;
+    var done = false;
+    function onTitle(title) {
+      var m = MARK.exec(title);
+      if (!m || m[3] !== nonce) return false;
+      // The mark is in order only when the cursor is where the shell left it.
+      var buf = term.buffer.active;
+      var inPlace =
+        buf.cursorY === Number(m[5]) &&
+        Math.min(buf.cursorX, term.cols - 1) === Number(m[6]);
+      if (m[1]) {
+        // Only the first command in this tab is the approved one.
+        if (start === null) {
+          start = {
+            marker: inPlace ? term.registerMarker(0) : null,
+            col: buf.cursorX,
+          };
+        }
+      } else if (start !== null && !done) {
+        done = true;
+        var text = inPlace && m[4] !== undefined ? finishedText(term, start) : null;
+        if (text !== null) {
+          invoke("run_finished", {
+            tab: tab.id,
+            nonce: m[3],
+            exitCode: Number(m[4]),
+            output: text,
+          }).catch(function () {});
+        }
+      }
+      return true;
+    }
+    // 0 sets the title and the icon name, 2 the title alone.
+    term.parser.registerOscHandler(0, onTitle);
+    term.parser.registerOscHandler(2, onTitle);
+  }
+
   function step(delta) {
     if (!active || tabs.length < 2) return;
     var i = tabs.indexOf(active);
@@ -149,6 +233,7 @@
   }
 
   // opts.adopt: the pty id of a shell Rust already opened (an approval tab).
+  // opts.nonce: set when that tab's recipe sends its result back.
   function newTab(folder, opts) {
     var adopt = opts && typeof opts.adopt === "number" ? opts.adopt : null;
     var pane = document.createElement("div");
@@ -239,6 +324,8 @@
 
     if (adopt !== null) {
       tab.id = adopt;
+      // Before the output that waited is written.
+      if (opts.nonce) watchResult(tab, opts.nonce);
       titleEl.textContent = lastSegment(folder);
       pending = pending.filter(function (p) {
         if (p.id === tab.id) {
@@ -338,6 +425,14 @@
     el.appendChild(cmd);
     el.appendChild(div("ap-where", "in " + view.folder));
     if (view.recipeTitle) el.appendChild(div("ap-recipe", view.recipeTitle));
+    if (view.returnResult) {
+      el.appendChild(
+        div(
+          "ap-returns",
+          "The exit code and the last 20 lines of the output go back to the Lab. A filter hides secrets, but it can miss some."
+        )
+      );
+    }
     bar.countEl = div("ap-count", "");
     bar.statusEl = div("ap-status", "");
     bar.buttonsEl = div("ap-buttons");
@@ -457,7 +552,7 @@
 
   on("approval-open", function (event) {
     var p = event.payload;
-    newTab(p.folder, { adopt: p.tab, bar: p.bar });
+    newTab(p.folder, { adopt: p.tab, bar: p.bar, nonce: p.nonce });
   });
 
   on("approval-state", function (event) {
