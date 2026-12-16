@@ -20,6 +20,7 @@ pub mod identity;
 pub mod machine_call;
 pub mod missed;
 pub mod paths;
+pub mod pipe_hub;
 pub mod policy;
 pub mod question;
 #[cfg(windows)]
@@ -542,6 +543,20 @@ fn reset_enrollment(
 }
 
 /// Starts the Agent.
+/// Starts the local pipe for the Terminal on its own thread. Nothing here
+/// touches the network: the pipe is for this user only.
+fn start_pipe(app: &tauri::App) {
+    let hub = Arc::new(pipe_hub::PipeHub::new());
+    app.manage(Arc::clone(&hub));
+    #[cfg(windows)]
+    {
+        let log = app
+            .try_state::<Arc<ActivityLog>>()
+            .map(|l| Arc::clone(l.inner()));
+        pipe_hub::start_server(hub, log);
+    }
+}
+
 pub fn run() {
     let at_login = startup::launched_at_login(std::env::args());
 
@@ -598,6 +613,7 @@ pub fn run() {
                 question_toast::clear_questions(startup::TOAST_APP_ID);
             }
             app.manage(updater::Pending::default());
+            start_pipe(app);
             tray::build(app.handle())?;
             watch_sessions(app.handle().clone());
             #[cfg(windows)]
