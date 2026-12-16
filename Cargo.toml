@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/agent"]
+members = ["apps/agent", "apps/terminal"]
 
 [workspace.package]
 edition = "2021"

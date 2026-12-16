@@ -3,3 +3,6 @@
 *.ps1 text eol=lf
 # Vendored files are kept byte for byte: their SHA-256 is pinned in a test.
 apps/agent/ui/vendor/*.js -text
+apps/terminal/ui/vendor/xterm.js -text
+apps/terminal/ui/vendor/xterm.css -text
+apps/terminal/ui/vendor/addon-fit.js -text

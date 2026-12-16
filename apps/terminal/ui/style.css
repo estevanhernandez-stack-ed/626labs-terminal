@@ -1,0 +1,22 @@
+/* 626 Labs look, same tokens as the Agent window. Brand fonts are not
+   bundled; the mono stack falls back to Consolas. */
+:root {
+  --bg-0: #0f1f31;
+  --bg-1: #192e44;
+  --fg-1: #ffffff;
+  --fg-3: #a4aebd;
+  --cyan: #17d4fa;
+  --magenta: #f22f89;
+  --border-1: rgba(255, 255, 255, 0.08);
+  --gradient: linear-gradient(135deg, var(--cyan) 0%, var(--magenta) 100%);
+  --font-display: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; background: var(--bg-0); color: var(--fg-1); overflow: hidden; }
+body { display: flex; flex-direction: column; }
+.bar { flex: 0 0 auto; height: 28px; display: flex; align-items: center; padding: 0 0.75rem; background: var(--bg-1); border-bottom: 1px solid var(--border-1); position: relative; }
+.bar::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px; background: var(--gradient); opacity: 0.6; }
+.title { font-family: var(--font-display); font-size: 0.8rem; color: var(--fg-3); letter-spacing: 0.04em; }
+#term { flex: 1 1 auto; min-height: 0; padding: 6px 0 0 8px; }
+#term .xterm { height: 100%; }
