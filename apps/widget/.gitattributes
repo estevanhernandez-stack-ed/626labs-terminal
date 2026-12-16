@@ -1,0 +1,2 @@
+# The widget files match the live artifact byte for byte, so git must not change line endings.
+* text eol=lf
