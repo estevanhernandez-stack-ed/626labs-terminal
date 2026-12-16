@@ -412,6 +412,7 @@ pub enum RenderRefusal {
     TextBadCharacter,
     TextPosition,
     BadRecipe,
+    HiddenCharacter,
     ResultTooLong,
 }
 
@@ -422,9 +423,14 @@ impl RenderRefusal {
             Self::ExtraParam => "a parameter is not in the recipe",
             Self::NotAChoice => "a value is not one of the choices",
             Self::TextTooLong => "a text value is over 200 characters",
-            Self::TextBadCharacter => "a text value has a control character or a line break",
+            Self::TextBadCharacter => {
+                "a text value has a control, invisible or text-direction character"
+            }
             Self::TextPosition => "a text parameter is not standing alone outside quotes",
             Self::BadRecipe => "the recipe is not valid",
+            Self::HiddenCharacter => {
+                "the recipe's command has an invisible or text-direction character"
+            }
             Self::ResultTooLong => "the command is over 2000 characters",
         }
     }
@@ -487,7 +493,7 @@ pub fn render(recipe: &Recipe, params: &BTreeMap<String, String>) -> Result<Stri
                         if value.chars().count() > MAX_TEXT_VALUE_CHARS {
                             return Err(RenderRefusal::TextTooLong);
                         }
-                        if has_bad_char(value) {
+                        if has_bad_char(value) || pipe::text::has_hidden(value) {
                             return Err(RenderRefusal::TextBadCharacter);
                         }
                         if !text_slot_position_ok(before) {
@@ -501,6 +507,11 @@ pub fn render(recipe: &Recipe, params: &BTreeMap<String, String>) -> Result<Stri
     }
     if out.chars().count() > MAX_COMMAND_CHARS {
         return Err(RenderRefusal::ResultTooLong);
+    }
+    // Checked here and not in `check_shape`: there, one old recipe with such
+    // a character would make the whole file damaged.
+    if pipe::text::has_hidden(&out) {
+        return Err(RenderRefusal::HiddenCharacter);
     }
     if has_bad_char(&out) {
         return Err(RenderRefusal::BadRecipe);
@@ -908,6 +919,8 @@ mod tests {
             "a\u{1b}b",
             "a\u{7f}b",
             "a\u{2028}b",
+            "a\u{202E}b",
+            "a\u{200B}b",
         ] {
             assert_eq!(
                 rendered(bad),
@@ -915,6 +928,16 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_recipe_with_a_hidden_character_is_not_damaged_but_never_runs() {
+        let r = recipe(r"C:\x", "git status \u{202E}x", vec![]);
+        assert!(check_shape(&r).is_ok());
+        assert_eq!(
+            render(&r, &BTreeMap::new()),
+            Err(RenderRefusal::HiddenCharacter)
+        );
     }
 
     #[test]
@@ -992,6 +1015,7 @@ mod tests {
             RenderRefusal::TextBadCharacter,
             RenderRefusal::TextPosition,
             RenderRefusal::BadRecipe,
+            RenderRefusal::HiddenCharacter,
             RenderRefusal::ResultTooLong,
         ] {
             assert!(!r.words().is_empty());

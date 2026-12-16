@@ -7,6 +7,7 @@
 
 pub mod protocol;
 pub mod tail;
+pub mod text;
 #[cfg(windows)]
 pub mod win;
 
