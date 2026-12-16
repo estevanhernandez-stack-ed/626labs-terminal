@@ -1,0 +1,223 @@
+# Phone approvals: protocol and threat model
+
+Status: draft for the owner's review. Nothing here is built. Each later change cites a section of this file.
+
+## 1. The result
+
+A person can approve or deny one waiting request from a paired phone. The Agent accepts the answer only if a key inside that phone signed it, and only if the person paired that phone at the machine's own keyboard. The Lab carries messages. It cannot make an answer that the Agent accepts.
+
+These limits do not change:
+
+- A phone can answer `once` or `deny`. Timed approvals stay at the keyboard.
+- A command that asks for admin rights stays at the keyboard.
+- The approval bar in the Terminal works as before. The first answer wins, from the bar or from the phone.
+- Employer machines are never enrolled. A phone that an employer manages is never paired.
+
+## 2. The parts
+
+| Part | What it holds | What we trust it with |
+|---|---|---|
+| Agent | The request, the list of paired phones | Everything. It makes the final check. |
+| Terminal | The approval bar, the shell | To show the request and run the approved text |
+| Phone app | Two private keys in the Android Keystore | To show the request truthfully and to sign |
+| Lab | A record of each phone, messages in transit | To deliver messages. Not to decide. |
+| Connectors, agent keys | Nothing | To ask. Never to approve. |
+| Push service | A wake-up signal | Nothing. The signal holds no text. |
+
+## 3. Keys
+
+The phone makes two P-256 keys. Each has one job.
+
+1. **The approval key** signs answers. Android asks for a fingerprint for each use. The Agent trusts this key only.
+2. **The Lab key** signs the phone's calls to the Lab, such as "what is waiting?". It needs no fingerprint, because the app calls often. The Agent never accepts it for an answer.
+
+One key cannot do both jobs. A key that needs a fingerprint for each use cannot poll, and a key that needs none cannot approve.
+
+Settings for the approval key:
+
+| Setting | Value | Why |
+|---|---|---|
+| Curve | P-256, ECDSA with SHA-256 | It is the only elliptic curve that the Android docs list for StrongBox |
+| Storage | StrongBox. If Android throws `StrongBoxUnavailableException`, the normal hardware Keystore | The app shows which one it used |
+| `setUserAuthenticationParameters` | `0`, `AUTH_BIOMETRIC_STRONG` | `0` means authentication for every use. A PIN is not accepted. |
+| `setInvalidatedByBiometricEnrollment` | `true` (the default) | A new fingerprint on the phone destroys the key. The person must pair again. |
+| How it signs | `BiometricPrompt` with a `CryptoObject` that holds the `Signature` | The fingerprint unlocks that one signature, not a time window |
+
+The private keys cannot leave the phone and are not in any backup.
+
+## 4. Pairing
+
+A person pairs each phone with each machine once. Pairing happens at the keyboard, in the Agent's Phones view.
+
+```mermaid
+sequenceDiagram
+    participant A as Agent (screen)
+    participant P as Phone
+    participant L as Lab
+    A->>P: QR code: machine id, secret s, commitment SHA-256(r)
+    P->>L: public keys, phone name, MAC made with s
+    L->>A: the same bytes
+    Note over A: Check the MAC. Keep the first valid phone, refuse others.
+    A->>L: r
+    L->>P: r
+    Note over P: Check r against the commitment
+    Note over A,P: Both show the same 6 digits
+    A->>A: The person confirms the match at the keyboard
+```
+
+1. The person clicks Add a phone. The Agent makes two random values of 32 bytes, `s` and `r`. It keeps them in memory only. The QR code lasts 2 minutes and works once.
+2. The phone scans the QR code and makes its keys. It sends its public keys and its name through the Lab, with `HMAC-SHA-256` over all of them and the machine id. The MAC key comes from `s`.
+3. The Agent checks the MAC. The Lab never sees `s`, so the Lab cannot put its own key in place of the phone's key.
+4. The Agent then releases `r`. The phone checks it against the commitment from the QR code.
+5. Both screens show 6 digits made from `r`, the machine id and the keys. The person compares them and confirms at the keyboard.
+6. The Agent writes the phone to `phones.json`: an id, a name, the two public keys and the date. No secret goes in that file.
+
+**Why the MAC.** The 6 digits alone are not enough. If the Lab knew the value that the digits come from, it could try about a million keys until one gave the same digits. That takes seconds.
+
+**Why the digits too.** The QR code is on a screen, so a camera or a shared screen can see it. Someone with a photo of the QR code and control of the Lab could send their own key first. The digits would then differ. The commitment stops that person from searching for a key with matching digits.
+
+**Rules.**
+- Only the Phones view can add a phone. Nothing from the Lab can.
+- The Lab keeps its own record of the phone, approved by the owner in the dashboard, as for a machine. That record lets the phone call the Lab. It gives no power over an Agent.
+- The seal key for section 5 comes from `s` through HKDF, with its own label. The Agent keeps it in Windows Credential Manager and the phone keeps it in the Keystore.
+
+## 5. From a request to an answer
+
+1. A request arrives, and every check that runs today runs first: the sender, the policy, the folder, the command text. A refused request never reaches a phone.
+2. If the request needs a person, the Agent shows the approval bar as today. It also makes a **proposal id**: 32 new random bytes. It is never reused.
+3. If phones are paired and the request does not ask for admin rights, the Agent sends one sealed copy for each phone to the Lab (section 5.1). The Lab sends the phone a push that says only that something waits.
+4. The phone opens the copy and shows it. The person taps Approve once or Deny, then uses the fingerprint.
+5. The phone sends the proposal id, the choice and the signature to the Lab. The Lab checks that the phone is enrolled and passes them on.
+6. The Agent checks the answer (section 5.3). If it is good, the command runs in the tab that is already open.
+
+The wait stays 70 seconds from receipt, because the Lab's lease is 90 seconds. The Agent asks the Lab for phone answers every 3 seconds, and only while a request waits. Nothing listens on a port.
+
+### 5.1 The sealed copy
+
+Today the Agent never tells the Lab which folder a request resolved to, or the text of a recipe. The phone must show both. So the Agent encrypts the copy with AES-256-GCM, with the seal key from pairing and a new random nonce. The machine id, the phone id and the command id are the associated data. The Lab stores the copy until the request expires, and cannot read it.
+
+### 5.2 The signed bytes
+
+Each field is an unsigned 64-bit little-endian length, then the bytes of the field. `timed.rs` uses the same encoding. Text is UTF-8. The order is fixed:
+
+| # | Field | Value |
+|---|---|---|
+| 1 | Domain tag | `626labs-phone-approval-v1` |
+| 2 | Machine id | from `machine.json` |
+| 3 | Phone id | from `phones.json` |
+| 4 | Command id | the Lab's id |
+| 5 | Proposal id | the 32 random bytes |
+| 6 | Sender kind | as the Lab stamped it |
+| 7 | Sender name | as shown |
+| 8 | Folder | the resolved folder, the same string the Terminal gets |
+| 9 | Command | the exact text that will run. For a recipe, the text with its values filled in. |
+| 10 | Recipe hash | 64 hex characters, or empty for a command |
+| 11 | Sends output | `1` if the recipe returns its output to the Lab, else `0` |
+| 12 | Expiry | `expiresAtMs`, an 8-byte little-endian integer |
+| 13 | Choice | `once` or `deny` |
+
+The phone builds these bytes from the fields that it shows. It never signs bytes that someone else built.
+
+Both repos keep the same test vectors: one for a command, one for a recipe, one with non-ASCII text.
+
+### 5.3 The check in the Agent
+
+The Agent builds the bytes again from its own copy of the request in memory. It never reads a field from the answer, except the proposal id, the phone id, the choice and the signature. It accepts the answer only if all of these are true:
+
+1. The proposal id is the one that waits now, and no answer was accepted for it.
+2. The phone id is in `phones.json` and is not suspended.
+3. The choice is `once` or `deny`.
+4. The request does not ask for admin rights. The Agent checks this again here.
+5. The deadline has not passed, by the Agent's own clock. The phone's clock does not matter.
+6. The ECDSA signature is valid for that phone's approval key.
+
+After 5 bad answers for one request, the Agent ignores phone answers for it. The bar still works.
+
+A good answer ends the wait in the bar and on every other phone. The history says where the answer came from, for example "Approved on your phone".
+
+### 5.4 What the phone shows
+
+- The machine, the sender, the folder and the whole command, as plain text in a fixed-width font. Nothing is cut with "...".
+- Approve stays off until the end of the command was on the screen.
+- A line that says when the output goes back to the Lab.
+- The time that is left.
+
+The command must not hold control characters, invisible characters or characters that change the direction of text. The Agent must refuse them before it asks anyone, and the phone must not show an Approve button for them.
+
+The app hides other apps' overlays while the screen is open, and ignores taps that come through an overlay.
+
+## 6. Removing a phone
+
+| Where | What happens | When it works |
+|---|---|---|
+| Agent, Phones view | The pin and its seal key are deleted | At once, also with no network |
+| Dashboard | The Lab refuses the phone, and tells each Agent to suspend it | At the Lab at once. At an Agent the next time it connects. |
+| Phone | The app deletes its keys | At once, on that phone |
+
+An Agent obeys a suspend from the Lab, because it can only take power away. It never obeys an "unsuspend" from the Lab. The person must pair the phone again at the keyboard.
+
+If a phone is lost: revoke it in the dashboard first, then remove it in each Agent.
+
+## 7. Who can do what
+
+| Attacker | Can do | Cannot do |
+|---|---|---|
+| A connector, an OAuth grant or an agent key | Ask for a command, inside the limit of 3 prompts a minute for each sender kind | Approve, pair a phone, or read a sealed copy |
+| The Lab, fully compromised | Send false requests with a false sender name. Drop, delay or repeat messages. Suspend phones. See which machine, when, and the choice. | Approve. Change the command after the person saw it. Pair a phone. Read the folder or the recipe text in a sealed copy. |
+| The push service | See that a message came, and when | Read or approve a request |
+| A thief with a locked phone | Nothing | Sign without the fingerprint |
+| A thief with the phone and its PIN | Add their own fingerprint, which destroys the key | Sign with the PIN |
+| A bad app on the phone, no root | Try to cover the screen | Use the keys, or read the copy |
+| A phone with root malware, or a false version of our app | Show one command and ask for a fingerprint for another. **This can lead to a false approval.** | Sign with no fingerprint, or copy the key out |
+| A person who saw the QR code | Nothing by themselves, after 2 minutes or after the first use | Pair without the digits matching |
+| Malware in the owner's Windows account | Everything that the owner can do there. It does not need an approval. | (Out of scope, as today) |
+
+### Why replay fails
+
+- The same answer again: the proposal id was used (5.3, check 1).
+- An old answer for a new request: each request has a new proposal id, and the Agent made it.
+- An answer from one machine at another: the machine id is in the signed bytes.
+- A Lab signature or a pairing message as an answer: the domain tag differs.
+
+## 8. What remains a risk
+
+1. **The person approves without reading.** A signature proves that the person touched the sensor. It does not prove that they read the command. The once-only rule keeps the cost to one run.
+2. **The Lab can lie about who asks.** The sender name comes from the Lab, today as well. Judge a request by its command and folder, not by its sender name.
+3. **A phone with root malware.** We accept this in the first version. The limits in section 1 keep the cost down.
+4. **The admin check is a text check.** It looks for words such as `runas` and `sudo`. A person who wants to hide a request for admin rights can write it in another way. It is a help, not a wall. Windows still asks for permission on its own screen at the machine, unless the Agent already runs as administrator.
+
+## 9. Not in the first version
+
+- **Key attestation.** It could prove to the Agent that the key is in secure hardware. The person pairs their own phone in their own hand, so the gain is small. The cost is a list of Google root certificates that changes over time.
+- **Android Protected Confirmation.** It would let secure hardware show the command, which would close risk 3. The docs that we read describe it but do not say which current phones support it.
+- **More than one command in one approval, timed approvals, an iPhone app.**
+
+## 10. Decisions for the owner
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Encrypt the copy that goes to the phone, so that the Lab cannot read folders and recipe text? | Yes. Pairing already gives both sides a shared secret, so it costs little. |
+| 2 | Let a revoke in the dashboard suspend the phone at each Agent? | Yes. It helps when the phone is lost and the machine is far away. |
+| 3 | Use Google's push service to wake the phone? | Yes, with no text in it. Without a push, the person must have the app open inside the 70 seconds. |
+| 4 | Leave out key attestation at first? | Yes. |
+
+## 11. What this changes in the build plan
+
+The plan's items 7 to 10 were written before this file. They need these changes:
+
+- **Item 7 (Lab: phones).** The phone needs two keys. The pending list returns sealed copies, not folders and commands. The Lab needs a signed call for the Agent to send them, and a relay for the pairing messages.
+- **Item 8 (Lab: relay).** The relay carries the proposal id, the phone id, the choice and the signature. It does not carry the signed bytes, because the Agent builds them itself.
+- **Item 9 (Agent).** The proposal id must be new random bytes. Today it is the Lab's command id.
+- **Item 9 also needs a Terminal change.** Today the Terminal runs a proposed command only after someone decided in its own bar. It needs a pipe message that says the Agent accepted a phone answer, so that the bar closes and the command runs.
+- **Item 10 (phone app).** The screen rules are in section 5.4.
+
+## 12. Sources
+
+Read on 2026-12-16:
+
+- [Android Keystore](https://developer.android.com/privacy-and-security/keystore): the StrongBox algorithms ("ECDSA, ECDH P-256") and `StrongBoxUnavailableException`.
+- [KeyGenParameterSpec.Builder](https://developer.android.com/reference/android/security/keystore/KeyGenParameterSpec.Builder): per-use authentication, and what a new fingerprint does to a key.
+- [Biometric authentication](https://developer.android.com/identity/sign-in/biometric-auth): `CryptoObject` and the supported types.
+- [Key attestation](https://developer.android.com/privacy-and-security/security-key-attestation): what it proves, and the list of roots.
+
+Not checked yet, to do in item 10: the overlay protection calls, and which of these settings the owner's phone supports.
