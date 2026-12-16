@@ -119,6 +119,11 @@ pub enum Event {
     ReportWindowFailed,
     /// A late answer was sent from Missed, or not: id and a fixed word only.
     LateAnswer(CommandId, &'static str),
+    /// The Terminal said hello over the pipe.
+    TerminalConnected,
+    /// A pipe peer was refused, with a fixed word (`peer`, `handshake`,
+    /// `version`). Its path never reaches the log.
+    TerminalRefused(&'static str),
 }
 
 impl Event {
@@ -134,6 +139,8 @@ impl Event {
             }
             Self::SessionStarted(name) => format!("session started {}", log_name(name)),
             Self::ReportWindowFailed => "report window failed".to_owned(),
+            Self::TerminalConnected => "terminal connected".to_owned(),
+            Self::TerminalRefused(why) => format!("terminal refused {why}"),
             Self::LateAnswer(id, how) => format!("late answer {} {how}", id.0),
             Self::SessionReport(name) => format!("session report {}", log_name(name)),
             Self::SessionReportRefused(why) => format!("session report refused {why}"),
@@ -278,6 +285,15 @@ mod tests {
         );
         assert!(!text.contains("secret"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn terminal_events_are_fixed_words() {
+        assert_eq!(Event::TerminalConnected.line(), "terminal connected");
+        assert_eq!(
+            Event::TerminalRefused("peer").line(),
+            "terminal refused peer"
+        );
     }
 
     #[test]

@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent_link;
 mod folder;
 mod pty;
 mod vendor;
@@ -42,6 +43,11 @@ fn startup_from(args: &[String]) -> Startup {
 #[tauri::command]
 fn startup_info(startup: State<'_, Startup>) -> Startup {
     startup.inner().clone()
+}
+
+#[tauri::command]
+fn agent_link_status(link: State<'_, agent_link::LinkState>) -> bool {
+    link.0.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 #[tauri::command]
@@ -101,6 +107,12 @@ fn main() {
             }
         }))
         .manage(Sessions::default())
+        .manage(agent_link::LinkState::default())
+        .setup(|app| {
+            let state = app.state::<agent_link::LinkState>().inner().clone();
+            agent_link::start(app.handle().clone(), state);
+            Ok(())
+        })
         .manage(startup_from(&args))
         .invoke_handler(tauri::generate_handler![
             pty_spawn,
@@ -109,6 +121,7 @@ fn main() {
             pty_kill,
             pty_shells,
             startup_info,
+            agent_link_status,
             close_window
         ])
         .on_window_event(|window, event| {

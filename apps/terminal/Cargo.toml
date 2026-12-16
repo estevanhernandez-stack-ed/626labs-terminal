@@ -14,6 +14,7 @@ tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 portable-pty = "0.9"
 tauri-plugin-single-instance = "2"
+pipe = { path = "../../crates/pipe" }
 
 [dev-dependencies]
 sha2 = "0.10"

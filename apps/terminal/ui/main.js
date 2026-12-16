@@ -222,6 +222,22 @@
     newTab(event.payload.folder);
   });
 
+  var link = document.getElementById("link");
+  var linkLabel = document.getElementById("link-label");
+  function setLink(connected) {
+    link.className = connected ? "link on" : "link";
+    var text = connected ? "Agent connected" : "Agent not connected";
+    link.setAttribute("title", text);
+    linkLabel.textContent = text;
+  }
+  setLink(false);
+  listen("agent-link", function (event) {
+    setLink(!!event.payload.connected);
+  });
+  invoke("agent_link_status").then(setLink, function () {});
+  // The window ignores the Agent's messages for now.
+  listen("agent-message", function () {});
+
   listen("terminal-notice", function (event) {
     showNotice(event.payload.message);
   });
