@@ -146,6 +146,21 @@ fn pick_shell(shells: &[Shell], id: Option<&str>) -> Result<PathBuf, String> {
     }
 }
 
+/// The shell an approved or timed command runs in. The recipe quoting rule
+/// holds only in PowerShell (a text value is a single-quoted literal), so
+/// cmd never runs one: PowerShell 7 first, then Windows PowerShell, else
+/// `None` and the caller refuses the request.
+pub fn pick_approval_shell(shells: &[Shell]) -> Option<&'static str> {
+    ["pwsh", "powershell"]
+        .into_iter()
+        .find(|want| shells.iter().any(|s| s.id == *want))
+}
+
+/// [`pick_approval_shell`] for the shells on this machine.
+pub fn approval_shell_here() -> Option<&'static str> {
+    pick_approval_shell(&shells_here())
+}
+
 /// The folder a tab starts in: a checked folder, else the user profile.
 fn start_folder(folder: Option<&str>) -> Result<PathBuf, String> {
     match folder {
@@ -381,6 +396,28 @@ mod tests {
         let empty = t.join("empty");
         fs::create_dir_all(&empty).unwrap();
         assert!(list_shells(None, None, Some(empty.to_str().unwrap())).is_empty());
+    }
+
+    fn shell(id: &'static str) -> Shell {
+        Shell {
+            id,
+            label: "x",
+            path: PathBuf::from(format!("C:\\x\\{id}.exe")),
+        }
+    }
+
+    #[test]
+    fn the_approval_shell_is_pwsh_first_then_powershell() {
+        let all = [shell("cmd"), shell("powershell"), shell("pwsh")];
+        assert_eq!(pick_approval_shell(&all), Some("pwsh"));
+        let no7 = [shell("cmd"), shell("powershell")];
+        assert_eq!(pick_approval_shell(&no7), Some("powershell"));
+    }
+
+    #[test]
+    fn the_approval_shell_is_never_cmd_and_an_empty_list_refuses() {
+        assert_eq!(pick_approval_shell(&[shell("cmd")]), None);
+        assert_eq!(pick_approval_shell(&[]), None);
     }
 
     #[test]

@@ -37,6 +37,32 @@ pub fn template(title: &str, body: &str) -> windows::core::Result<XmlDocument> {
     Ok(doc)
 }
 
+/// A toast with no click action: title and body as text nodes. The XML DOM
+/// keeps both as plain text.
+pub fn plain_template(title: &str, body: &str) -> windows::core::Result<XmlDocument> {
+    let doc = XmlDocument::new()?;
+    let toast = doc.CreateElement(h!("toast"))?;
+    let visual = doc.CreateElement(h!("visual"))?;
+    let binding = doc.CreateElement(h!("binding"))?;
+    binding.SetAttribute(h!("template"), h!("ToastGeneric"))?;
+    for line in [title, body] {
+        let text = doc.CreateElement(h!("text"))?;
+        text.SetInnerText(&HSTRING::from(line))?;
+        binding.AppendChild(&text)?;
+    }
+    visual.AppendChild(&binding)?;
+    toast.AppendChild(&visual)?;
+    doc.AppendChild(&toast)?;
+    Ok(doc)
+}
+
+/// Shows a plain-text toast with nothing to click: the "Ran <label> under
+/// your approval" notice for a timed run (`timed::run_toast_text`).
+pub fn show_plain(app_id: &str, title: &str, body: &str) -> windows::core::Result<()> {
+    let toast = ToastNotification::CreateToastNotification(&plain_template(title, body)?)?;
+    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id))?.Show(&toast)
+}
+
 /// The live report toasts, oldest first.
 #[derive(Default)]
 pub struct ReportToasts(Mutex<VecDeque<ToastNotification>>);
@@ -94,6 +120,18 @@ impl ReportToasts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_timed_run_toast_is_plain_text_with_no_click_action() {
+        let text = crate::timed::run_toast_text("Build <b>&</b>", 6);
+        let doc = plain_template("Timed approval", &text).unwrap();
+        let xml = doc.GetXml().unwrap().to_string();
+        assert!(
+            xml.contains("Build &lt;b&gt;&amp;&lt;/b&gt; under your approval"),
+            "{xml}"
+        );
+        assert!(!xml.contains("<b>") && !xml.contains("launch"), "{xml}");
+    }
 
     #[test]
     fn markup_in_a_report_title_stays_plain_text() {

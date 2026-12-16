@@ -703,6 +703,7 @@ mod tests {
             kind: CommandKind::from_name(name),
             sender_kind: kind.into(),
             sender_name: "Duet".into(),
+            sender_id: "client".into(),
             args,
         }
     }

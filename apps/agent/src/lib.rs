@@ -33,6 +33,7 @@ pub mod session_inbox;
 pub mod sessions;
 pub mod settings;
 pub mod startup;
+pub mod timed;
 pub mod tray;
 pub mod updater;
 
@@ -250,6 +251,44 @@ fn recipes_check_folder(
 ) -> Result<String, String> {
     recipes::check_folder(policy.read().unwrap().policy(), &path)
         .map_err(|why| format!("{why} (allowed folders only)"))
+}
+
+/// The live timed approvals for the Timed approvals view. No keys.
+#[tauri::command]
+fn timed_list(home: State<'_, AgentHome>) -> timed::TimedView {
+    timed::load(&home.0, timed::now_ms())
+}
+
+/// Revokes one timed approval from the window.
+#[tauri::command]
+fn timed_revoke(
+    id: String,
+    home: State<'_, AgentHome>,
+    app: AppHandle,
+) -> Result<timed::TimedView, String> {
+    let now = timed::now_ms();
+    if timed::revoke(&home.0, &id, now).map_err(|e| e.words().to_owned())? {
+        if let Some(log) = app.try_state::<Arc<ActivityLog>>() {
+            log.record(&Event::TimedRevoked(activity_log::CommandId::new(&id)));
+        }
+    }
+    Ok(timed::load(&home.0, now))
+}
+
+/// Revokes every timed approval from the window.
+#[tauri::command]
+fn timed_revoke_all(
+    home: State<'_, AgentHome>,
+    app: AppHandle,
+) -> Result<timed::TimedView, String> {
+    let now = timed::now_ms();
+    let ids = timed::revoke_all(&home.0, now).map_err(|e| e.words().to_owned())?;
+    if let Some(log) = app.try_state::<Arc<ActivityLog>>() {
+        for id in ids {
+            log.record(&Event::TimedRevoked(activity_log::CommandId::new(&id)));
+        }
+    }
+    Ok(timed::load(&home.0, now))
 }
 
 #[tauri::command]
@@ -695,7 +734,10 @@ pub fn run() {
             save_settings,
             recipes_list,
             recipes_save,
-            recipes_check_folder
+            recipes_check_folder,
+            timed_list,
+            timed_revoke,
+            timed_revoke_all
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {

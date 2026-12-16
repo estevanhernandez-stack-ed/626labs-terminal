@@ -142,14 +142,19 @@ fn show_window(app: &AppHandle) {
     }
 }
 
+const NO_POWERSHELL: &str = "no PowerShell found";
+
 /// Opens a shell for a checked folder and tells the window to show the tab.
 /// Returns the pty id.
 fn open_tab(app: &AppHandle, id: &str, folder: &std::path::Path) -> Result<u32, String> {
+    // Always PowerShell (pwsh, else powershell): the recipe quoting holds
+    // only there. With neither, nothing opens and the caller refuses.
+    let shell = crate::pty::approval_shell_here().ok_or_else(|| NO_POWERSHELL.to_owned())?;
     let sessions = app.state::<Sessions>();
     let spawned = sessions.spawn(
         app.clone(),
         Some(folder.to_string_lossy().into_owned()),
-        None,
+        Some(shell.to_owned()),
         80,
         24,
     )?;
@@ -224,7 +229,7 @@ fn handle(app: &AppHandle, link: &LinkState, msg: Message) {
                     notice(app, reason.message());
                 }
                 ProposeOutcome::Accepted { folder } => {
-                    if open_tab(app, &id, &folder).is_err() {
+                    if let Err(why) = open_tab(app, &id, &folder) {
                         let failed = {
                             let approvals = app.state::<Approvals>();
                             approvals
@@ -241,7 +246,11 @@ fn handle(app: &AppHandle, link: &LinkState, msg: Message) {
                         }
                         notice(
                             app,
-                            "A request to run a command was refused: no shell could start.",
+                            if why == NO_POWERSHELL {
+                                "A request to run a command was refused: PowerShell was not found."
+                            } else {
+                                "A request to run a command was refused: no shell could start."
+                            },
                         );
                     }
                 }
@@ -279,11 +288,13 @@ fn handle(app: &AppHandle, link: &LinkState, msg: Message) {
                     emit_state(app, &id);
                 }
                 Next::Proposal(None) => emit_state(app, &id),
-                Next::Timed(f) => {
-                    if let Ok(tab) = open_tab(app, &id, &f) {
-                        run_in_tab(app, tab, &command);
-                    }
-                }
+                Next::Timed(f) => match open_tab(app, &id, &f) {
+                    Ok(tab) => run_in_tab(app, tab, &command),
+                    Err(_) => notice(
+                        app,
+                        "A timed command did not run: PowerShell could not start.",
+                    ),
+                },
                 Next::Refused => {
                     notice(app, "A request to run a command was refused: the folder or command is not allowed.");
                 }
