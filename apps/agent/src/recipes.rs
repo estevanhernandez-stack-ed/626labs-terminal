@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::actions::plain_path;
-use crate::policy::{PathKind, Policy};
+use crate::policy::{PathKind, Placed, Policy, Refusal};
 
 pub const RECIPES_FILE: &str = "recipes.json";
 pub const RECIPES_VERSION: u32 = 1;
@@ -289,11 +289,15 @@ fn check_shape(r: &Recipe) -> Result<(), (&'static str, String)> {
 
 /// The same check openTerminal makes on its folder: path text rules, then
 /// the allowed folders, then the disk. Returns the resolved folder text.
+/// It resolves both the folder and the allowed folders before comparing, so a
+/// folder saved in resolved form still matches an allowed folder typed through
+/// a short (8.3) name or a junction. Outside is refused: no prompt for recipes.
 pub fn check_folder(policy: &Policy, raw: &str) -> Result<String, &'static str> {
-    policy
-        .check_path(raw, PathKind::Folder)
-        .map(|p| plain_path(&p).display().to_string())
-        .map_err(|r| r.reason())
+    match policy.place_path(raw, PathKind::Folder) {
+        Ok(Placed::Inside(p)) => Ok(plain_path(&p).display().to_string()),
+        Ok(Placed::Outside(_)) => Err(Refusal::OutsideAllowedFolders.reason()),
+        Err(r) => Err(r.reason()),
+    }
 }
 
 /// Reads recipes.json. Never writes. A missing file is an empty list. A file
