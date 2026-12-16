@@ -181,6 +181,12 @@ impl Machine {
         self.seen.contains(id)
     }
 
+    /// True while any proposal waits for the person's answer. The window
+    /// stays above other windows while this holds, so the bar is seen.
+    pub fn any_waiting(&self) -> bool {
+        self.entries.values().any(|e| e.state == State::Proposed)
+    }
+
     fn open_count(&self) -> usize {
         self.entries.values().filter(|e| e.state.is_open()).count()
     }
@@ -526,6 +532,22 @@ mod tests {
         assert_eq!(m.state_of("a"), Some(State::Running("once".into())));
         // A second RunApproved never writes again.
         assert_eq!(m.on_run_approved("a", &tmp(), "npm test", NOW), None);
+    }
+
+    #[test]
+    fn waiting_holds_only_while_a_proposal_awaits_an_answer() {
+        let mut m = Machine::default();
+        assert!(!m.any_waiting());
+        proposed(&mut m, "a");
+        proposed(&mut m, "b");
+        assert!(m.any_waiting());
+        m.decide("a", "once", NOW).unwrap();
+        assert!(m.any_waiting(), "b still waits");
+        m.on_withdraw("b");
+        assert!(!m.any_waiting());
+        proposed(&mut m, "c");
+        m.tick(LATER + 1);
+        assert!(!m.any_waiting(), "an expired proposal does not wait");
     }
 
     #[test]
