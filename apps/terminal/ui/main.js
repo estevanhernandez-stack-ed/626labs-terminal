@@ -386,12 +386,18 @@
     return null;
   }
 
-  listen("approval-open", function (event) {
+  // Every listener is registered through on(); ui_ready waits for all of them.
+  var listening = [];
+  function on(name, fn) {
+    listening.push(listen(name, fn));
+  }
+
+  on("approval-open", function (event) {
     var p = event.payload;
     newTab(p.folder, { adopt: p.tab, bar: p.bar });
   });
 
-  listen("approval-state", function (event) {
+  on("approval-state", function (event) {
     var tab = tabForBar(event.payload.id);
     if (tab) applyView(tab, event.payload);
   });
@@ -401,19 +407,19 @@
     tab.term.write("\r\n[process exited]\r\n");
   }
 
-  listen("pty-output", function (event) {
+  on("pty-output", function (event) {
     var p = event.payload;
     var tab = byId(p.id);
     if (tab) tab.term.write(p.data);
     else pending.push(p);
   });
 
-  listen("pty-exit", function (event) {
+  on("pty-exit", function (event) {
     var tab = byId(event.payload.id);
     if (tab) markExited(tab);
   });
 
-  listen("open-tab", function (event) {
+  on("open-tab", function (event) {
     newTab(event.payload.folder);
   });
 
@@ -426,14 +432,14 @@
     linkLabel.textContent = text;
   }
   setLink(false);
-  listen("agent-link", function (event) {
+  on("agent-link", function (event) {
     setLink(!!event.payload.connected);
   });
   invoke("agent_link_status").then(setLink, function () {});
   // Other Agent messages are ignored for now; proposals never reach here.
-  listen("agent-message", function () {});
+  on("agent-message", function () {});
 
-  listen("terminal-notice", function (event) {
+  on("terminal-notice", function (event) {
     showNotice(event.payload.message);
   });
 
@@ -480,6 +486,16 @@
     },
     function (err) {
       showNotice("The terminal could not start: " + err);
+    }
+  );
+
+  // Tell Rust the window is listening; the pipe link starts on this call.
+  Promise.all(listening).then(
+    function () {
+      return invoke("ui_ready");
+    },
+    function () {
+      return invoke("ui_ready");
     }
   );
 })();

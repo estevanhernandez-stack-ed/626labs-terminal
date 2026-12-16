@@ -27,6 +27,74 @@ struct Notice {
     message: String,
 }
 
+/// Rust-side events that wait for the window to listen.
+#[derive(Debug, PartialEq)]
+enum Held {
+    OpenTab(String),
+    Notice(String),
+}
+
+/// The window-ready gate. The pipe link starts on the first ready signal (or
+/// the backstop), and events sent before the window listens are held.
+#[derive(Default)]
+struct UiGate {
+    started: std::sync::atomic::AtomicBool,
+    inner: std::sync::Mutex<(bool, Vec<Held>)>,
+}
+
+impl UiGate {
+    /// True only for the first caller: that caller starts the link.
+    fn claim_start(&self) -> bool {
+        !self.started.swap(true, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Returns the item to emit now, or holds it until the window is ready.
+    fn emit_or_hold(&self, item: Held) -> Option<Held> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.0 {
+            Some(item)
+        } else {
+            g.1.push(item);
+            None
+        }
+    }
+
+    /// Marks the window ready and drains what was held (empty after the first call).
+    fn mark_ready(&self) -> Vec<Held> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.0 = true;
+        std::mem::take(&mut g.1)
+    }
+}
+
+fn emit_held(app: &tauri::AppHandle, item: Held) {
+    match item {
+        Held::OpenTab(folder) => {
+            let _ = app.emit("open-tab", OpenTab { folder });
+        }
+        Held::Notice(message) => {
+            let _ = app.emit("terminal-notice", Notice { message });
+        }
+    }
+}
+
+fn start_link_once(app: &tauri::AppHandle) {
+    if app.state::<UiGate>().claim_start() {
+        let state = app.state::<agent_link::LinkState>().inner().clone();
+        agent_link::start(app.clone(), state);
+    }
+}
+
+/// The window calls this once, after every `listen` is registered.
+#[tauri::command]
+fn ui_ready(app: tauri::AppHandle) {
+    let held = app.state::<UiGate>().mark_ready();
+    for item in held {
+        emit_held(&app, item);
+    }
+    start_link_once(&app);
+}
+
 fn startup_from(args: &[String]) -> Startup {
     match folder::resolve(&folder::parse_args(args)) {
         Ok(Some(p)) => Startup {
@@ -154,18 +222,28 @@ fn main() {
             }
             let args: Vec<String> = argv.into_iter().skip(1).collect();
             let s = startup_from(&args);
-            if let Some(folder) = s.folder {
-                let _ = app.emit("open-tab", OpenTab { folder });
-            } else if let Some(message) = s.message {
-                let _ = app.emit("terminal-notice", Notice { message });
+            let item = match (s.folder, s.message) {
+                (Some(folder), _) => Some(Held::OpenTab(folder)),
+                (None, Some(message)) => Some(Held::Notice(message)),
+                _ => None,
+            };
+            if let Some(item) = item {
+                if let Some(item) = app.state::<UiGate>().emit_or_hold(item) {
+                    emit_held(app, item);
+                }
             }
         }))
         .manage(Sessions::default())
         .manage(agent_link::LinkState::default())
         .manage(approval::Approvals::default())
+        .manage(UiGate::default())
         .setup(|app| {
-            let state = app.state::<agent_link::LinkState>().inner().clone();
-            agent_link::start(app.handle().clone(), state);
+            // The link waits for `ui_ready`; this starts it anyway after 15 s.
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(15));
+                start_link_once(&handle);
+            });
             agent_link::start_ticker(app.handle().clone());
             Ok(())
         })
@@ -177,6 +255,7 @@ fn main() {
             pty_kill,
             pty_shells,
             startup_info,
+            ui_ready,
             agent_link_status,
             approval_decide,
             close_window
@@ -198,6 +277,30 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gate_starts_link_once() {
+        let g = UiGate::default();
+        assert!(g.claim_start());
+        assert!(!g.claim_start());
+        assert!(!g.claim_start());
+    }
+
+    #[test]
+    fn gate_holds_until_ready_then_passes() {
+        let g = UiGate::default();
+        assert!(g.emit_or_hold(Held::OpenTab("a".into())).is_none());
+        assert!(g.emit_or_hold(Held::Notice("n".into())).is_none());
+        assert_eq!(
+            g.mark_ready(),
+            vec![Held::OpenTab("a".into()), Held::Notice("n".into())]
+        );
+        assert!(g.mark_ready().is_empty());
+        assert_eq!(
+            g.emit_or_hold(Held::OpenTab("b".into())),
+            Some(Held::OpenTab("b".into()))
+        );
+    }
 
     #[test]
     fn startup_from_args() {
