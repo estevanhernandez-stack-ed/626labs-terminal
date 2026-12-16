@@ -134,10 +134,15 @@ pub fn emit_states(app: &AppHandle, ids: &[String]) {
     }
 }
 
+/// Brings the window to the front: restores it when minimized, and lifts it
+/// above other windows for a moment, because Windows may refuse a plain
+/// focus request from a background process.
 fn show_window(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
+        let _ = w.set_always_on_top(true);
+        let _ = w.set_always_on_top(false);
         let _ = w.set_focus();
     }
 }
@@ -299,6 +304,15 @@ fn handle(app: &AppHandle, link: &LinkState, msg: Message) {
                     notice(app, "A request to run a command was refused: the folder or command is not allowed.");
                 }
             }
+        }
+        Message::OpenTab { folder } => {
+            // Same checks as `--dir`; a refused folder shows the notice and
+            // opens no tab. Nothing is typed into the new tab.
+            let item = crate::held_for_folder(&folder);
+            if matches!(item, crate::Held::OpenTab(_)) {
+                show_window(app);
+            }
+            crate::deliver(app, item);
         }
         Message::Withdraw { id } => {
             let changed = app

@@ -195,6 +195,20 @@ impl PipeHub {
     }
 }
 
+/// True when `terminal.exe` sits beside the running `agent.exe`.
+pub fn terminal_exe_beside() -> bool {
+    #[cfg(windows)]
+    {
+        pipe::win::sibling_exe("terminal.exe")
+            .map(|p| p.is_file())
+            .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 impl Terminal for PipeHub {
     #[cfg(windows)]
     fn ensure(&self, wait: Duration) -> bool {

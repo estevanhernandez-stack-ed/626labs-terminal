@@ -193,6 +193,10 @@ fn executor_for(app: &AppHandle) -> Arc<dyn Executor> {
             // proposeCommand and runRecipe go through the Terminal's
             // approval bar over the local pipe.
             if let Some(hub) = app.try_state::<Arc<pipe_hub::PipeHub>>() {
+                actions = actions.with_terminal_route(actions::TerminalRoute::new(
+                    Arc::clone(hub.inner()) as Arc<dyn pipe_hub::Terminal>,
+                    pipe_hub::terminal_exe_beside,
+                ));
                 actions = actions.with_proposals(propose::Proposals::new(
                     home,
                     Arc::clone(hub.inner()) as Arc<dyn pipe_hub::Terminal>,

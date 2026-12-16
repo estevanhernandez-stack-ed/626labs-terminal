@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+use pipe::Message;
 use serde_json::Value;
 
 use crate::activity_log::{ActivityLog, CommandId, CommandKind, Event, Outcome};
@@ -26,8 +27,9 @@ use crate::approval::{self, Ask, Choice, RateLimit};
 use crate::approval_history;
 use crate::connection::{Command, Executor, Reply};
 use crate::missed::{self, Missed};
+use crate::pipe_hub::Terminal;
 use crate::policy::{Loaded, PathKind, Placed, Refusal};
-use crate::propose::Proposals;
+use crate::propose::{Proposals, ENSURE_WAIT};
 use crate::report;
 use crate::settings::{self, Grant};
 
@@ -186,6 +188,26 @@ pub struct Actions {
     reports: Option<Reports>,
     missed: Option<Arc<Missed>>,
     pub(crate) proposals: Option<Proposals>,
+    terminal_route: Option<TerminalRoute>,
+}
+
+/// How openTerminal reaches the 626 Labs Terminal: the pipe link, and a check
+/// for `terminal.exe` beside this exe (a closure so tests can set it).
+pub struct TerminalRoute {
+    terminal: Arc<dyn Terminal>,
+    installed: Box<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl TerminalRoute {
+    pub fn new(
+        terminal: Arc<dyn Terminal>,
+        installed: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            terminal,
+            installed: Box::new(installed),
+        }
+    }
 }
 
 /// Where reports are kept, and their cap per sender kind.
@@ -216,7 +238,15 @@ impl Actions {
             reports: None,
             missed: None,
             proposals: None,
+            terminal_route: None,
         }
+    }
+
+    /// Lets openTerminal open a tab in the 626 Labs Terminal when it sits
+    /// beside this exe. Without it, openTerminal always uses Windows Terminal.
+    pub fn with_terminal_route(mut self, route: TerminalRoute) -> Self {
+        self.terminal_route = Some(route);
+        self
     }
 
     /// Turns on proposeCommand and runRecipe (`propose.rs`). Without it both
@@ -549,7 +579,23 @@ impl Actions {
         let folder = match &placed {
             Placed::Inside(f) | Placed::Outside(f) => f,
         };
+        // The route is chosen only now, after every check and the folder
+        // approval. Nothing is typed on either route.
+        let mut fell_back = false;
+        if let Some(route) = self.terminal_route.as_ref().filter(|r| (r.installed)()) {
+            let sent = route.terminal.ensure(ENSURE_WAIT)
+                && route.terminal.send(&Message::OpenTab {
+                    folder: folder.to_string_lossy().into_owned(),
+                });
+            if sent {
+                return answered(&format!("Opened a tab in the 626 Labs Terminal.{note}"));
+            }
+            fell_back = true;
+        }
         match self.desktop.open_terminal(folder) {
+            Ok(()) if fell_back => answered(&format!(
+                "Opened in Windows Terminal; the 626 Labs Terminal did not start.{note}"
+            )),
             Ok(()) => answered(&format!("Terminal opened.{note}")),
             Err(_) => failed("Opening the terminal"),
         }
@@ -1598,6 +1644,187 @@ mod tests {
             json!({ "title": "x", "markdown": "x" }),
         ));
         assert_eq!(r.response, "Shown.");
+    }
+
+    struct FakeTerminal {
+        starts: bool,
+        takes: bool,
+        sent: Mutex<Vec<Message>>,
+        ensures: Mutex<usize>,
+    }
+
+    impl FakeTerminal {
+        fn new(starts: bool, takes: bool) -> Arc<Self> {
+            Arc::new(Self {
+                starts,
+                takes,
+                sent: Mutex::new(Vec::new()),
+                ensures: Mutex::new(0),
+            })
+        }
+        fn sent(&self) -> Vec<Message> {
+            self.sent.lock().unwrap().clone()
+        }
+    }
+
+    impl Terminal for FakeTerminal {
+        fn ensure(&self, _wait: Duration) -> bool {
+            *self.ensures.lock().unwrap() += 1;
+            self.starts
+        }
+        fn send(&self, msg: &Message) -> bool {
+            self.sent.lock().unwrap().push(msg.clone());
+            self.takes
+        }
+        fn expect(&self, _id: &str) {}
+        fn wait_decision(&self, _id: &str, _deadline: Instant) -> Option<String> {
+            None
+        }
+    }
+
+    fn routed(b: &mut Bar, term: &Arc<FakeTerminal>, installed: bool) {
+        let actions = std::mem::replace(
+            &mut b.actions,
+            Actions::new(b.policy.clone(), b.desktop.clone()),
+        );
+        b.actions =
+            actions.with_terminal_route(TerminalRoute::new(term.clone(), move || installed));
+    }
+
+    fn terminal_calls(b: &Bar) -> usize {
+        b.desktop
+            .done
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|d| d.starts_with("terminal|"))
+            .count()
+    }
+
+    fn open_terminal_cmd(p: &str) -> Command {
+        cmd("openTerminal", "agent", json!({ "path": p }))
+    }
+
+    #[test]
+    fn the_626_terminal_opens_a_tab_at_the_resolved_folder() {
+        let mut b = bar(None);
+        let term = FakeTerminal::new(true, true);
+        routed(&mut b, &term, true);
+        // Forward slashes in, the resolved folder out.
+        let raw = path(&b.root.join("app")).replace('\\', "/");
+        let r = b.actions.run(&open_terminal_cmd(&raw));
+        assert_eq!(r.outcome, Outcome::Answered);
+        assert_eq!(r.response, "Opened a tab in the 626 Labs Terminal.");
+        let want = plain_path(&fs::canonicalize(b.root.join("app")).unwrap());
+        assert_eq!(
+            term.sent(),
+            vec![Message::OpenTab {
+                folder: want.to_string_lossy().into_owned()
+            }]
+        );
+        assert_eq!(terminal_calls(&b), 0);
+    }
+
+    #[test]
+    fn without_the_sibling_exe_wt_opens_as_before() {
+        let mut b = bar(None);
+        let term = FakeTerminal::new(true, true);
+        routed(&mut b, &term, false);
+        let r = b
+            .actions
+            .run(&open_terminal_cmd(&path(&b.root.join("app"))));
+        assert_eq!(r.response, "Terminal opened.");
+        assert_eq!(terminal_calls(&b), 1);
+        assert!(term.sent().is_empty());
+        assert_eq!(*term.ensures.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn a_terminal_that_does_not_start_falls_back_to_wt() {
+        let mut b = bar(None);
+        let term = FakeTerminal::new(false, true);
+        routed(&mut b, &term, true);
+        let r = b
+            .actions
+            .run(&open_terminal_cmd(&path(&b.root.join("app"))));
+        assert_eq!(r.outcome, Outcome::Answered);
+        assert_eq!(
+            r.response,
+            "Opened in Windows Terminal; the 626 Labs Terminal did not start."
+        );
+        assert_eq!(terminal_calls(&b), 1);
+        assert!(term.sent().is_empty());
+    }
+
+    #[test]
+    fn a_failed_send_falls_back_to_wt() {
+        let mut b = bar(None);
+        let term = FakeTerminal::new(true, false);
+        routed(&mut b, &term, true);
+        let r = b
+            .actions
+            .run(&open_terminal_cmd(&path(&b.root.join("app"))));
+        assert_eq!(
+            r.response,
+            "Opened in Windows Terminal; the 626 Labs Terminal did not start."
+        );
+        assert_eq!(terminal_calls(&b), 1);
+        assert_eq!(term.sent().len(), 1);
+    }
+
+    #[test]
+    fn refused_folders_reach_neither_route() {
+        let mut b = bar(Some("Deny"));
+        let term = FakeTerminal::new(true, true);
+        routed(&mut b, &term, true);
+        let outside = path(&b.dir.path().join("Secret"));
+        for p in [
+            r"\\host\share\x".to_owned(),
+            r"\\?\C:\x".to_owned(),
+            outside, // outside, and the bar answers Deny
+        ] {
+            let r = b.actions.run(&open_terminal_cmd(&p));
+            assert_eq!(r.outcome, Outcome::Refused, "{p}");
+        }
+        assert!(term.sent().is_empty());
+        assert_eq!(*term.ensures.lock().unwrap(), 0);
+        assert_eq!(terminal_calls(&b), 0);
+    }
+
+    #[test]
+    fn a_switch_turned_off_reaches_neither_route() {
+        let mut b = bar_with(
+            None,
+            |d| Policy {
+                senders: crate::policy::Senders {
+                    connected_apps: crate::policy::ActionSet::ALL,
+                    agent_keys: crate::policy::ActionSet::NONE,
+                },
+                ..Policy::default_for(d)
+            },
+            0,
+        );
+        let term = FakeTerminal::new(true, true);
+        routed(&mut b, &term, true);
+        let r = b
+            .actions
+            .run(&open_terminal_cmd(&path(&b.root.join("app"))));
+        assert_eq!(r.outcome, Outcome::Refused);
+        assert!(term.sent().is_empty());
+        assert_eq!(terminal_calls(&b), 0);
+    }
+
+    #[test]
+    fn an_approved_outside_folder_opens_a_tab_in_the_626_terminal() {
+        let mut b = bar(Some("Allow once"));
+        let term = FakeTerminal::new(true, true);
+        routed(&mut b, &term, true);
+        let r = b
+            .actions
+            .run(&open_terminal_cmd(&path(&b.dir.path().join("Secret"))));
+        assert_eq!(r.outcome, Outcome::Answered, "{}", r.response);
+        assert_eq!(term.sent().len(), 1);
+        assert_eq!(terminal_calls(&b), 0);
     }
 
     #[test]
