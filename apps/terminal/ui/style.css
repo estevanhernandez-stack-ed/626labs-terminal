@@ -47,10 +47,11 @@ body { display: flex; flex-direction: column; }
 .approval.ok { border-left-color: var(--teal); }
 .approval.ended { border-left-color: var(--fg-3); }
 .approval .ap-head { color: var(--fg-1); }
-.approval .ap-cmd { margin: 0.4rem 0; padding: 0.45rem 0.6rem; background: var(--bg-0); border: 1px solid var(--border-1); border-radius: 4px; font-family: var(--font-mono); font-size: 0.85rem; white-space: pre-wrap; word-break: break-all; }
+.approval .ap-cmd { margin: 0.4rem 0; padding: 0.45rem 0.6rem; background: var(--bg-0); border: 1px solid var(--border-1); border-radius: 4px; font-family: var(--font-mono); font-size: 0.85rem; white-space: pre-wrap; word-break: break-all; direction: ltr; unicode-bidi: bidi-override; }
 .approval .ap-where, .approval .ap-recipe, .approval .ap-count { color: var(--fg-3); font-size: 0.78rem; }
 .approval .ap-buttons { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.5rem; }
 .approval .ap-buttons[hidden] { display: none; }
+.approval .ap-where { direction: ltr; unicode-bidi: bidi-override; } /* shown in the order it runs, also with right-to-left letters */
 .approval .ap-btn { border: 1px solid var(--cyan); background: transparent; color: var(--fg-1); border-radius: 4px; padding: 0.3rem 0.7rem; font: inherit; font-size: 0.8rem; cursor: pointer; }
 .approval .ap-btn:hover:not(:disabled) { background: rgba(23, 212, 250, 0.15); }
 .approval .ap-btn.deny { border-color: var(--magenta); }

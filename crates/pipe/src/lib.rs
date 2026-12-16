@@ -5,6 +5,7 @@
 //! user only, with a check of the peer's program on both ends.
 
 pub mod protocol;
+pub mod text;
 #[cfg(windows)]
 pub mod win;
 

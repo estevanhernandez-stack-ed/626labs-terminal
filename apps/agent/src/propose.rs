@@ -10,7 +10,8 @@
 //!    - proposeCommand takes exactly `path` and `command`. The path goes
 //!      through the policy's path checks and must be inside an allowed
 //!      folder: a folder outside is refused with no prompt. The command is
-//!      1 to 2000 characters, one line, no control characters.
+//!      1 to 2000 characters, one line, no control characters and none
+//!      that are invisible or change the order of the text on screen.
 //!    - runRecipe takes `name` and optionally `params` (a map of text). The
 //!      recipe must exist in recipes.json and render with the params. Its
 //!      folder is the recipe's own, checked against the policy now. A path
@@ -145,6 +146,9 @@ fn command_text_ok(command: &str) -> Result<(), &'static str> {
     }
     if recipes::has_bad_char(command) {
         return Err("the command must be one line with no control characters");
+    }
+    if pipe::text::has_hidden(command) {
+        return Err("the command has an invisible or text-direction character");
     }
     Ok(())
 }
@@ -956,6 +960,8 @@ mod tests {
             "tab\there",
             "nul\u{0}x",
             "line\u{2028}sep",
+            "git status # \u{202E}x\u{202C}",
+            "git\u{200B} status",
             "",
             "   ",
             long.as_str(),
