@@ -80,7 +80,7 @@ jobs:
 
       - name: Check the signatures
         # Stops the release if a shipped binary is unsigned or signed by
-        # anyone but 626Labs LLC. agent.exe is checked inside the package.
+        # anyone but 626Labs LLC. agent.exe and terminal.exe are checked inside the package.
         shell: pwsh
         env:
           CERT_SUBJECT: ${{ vars.CERT_SUBJECT }}
@@ -91,8 +91,10 @@ jobs:
           if (-not $full) { throw 'The full package is missing.' }
           $x = Join-Path $env:RUNNER_TEMP 'pkg'
           Expand-Archive $full.FullName $x -Force
-          $files = @(Get-ChildItem $x -Recurse -Include agent.exe, Squirrel.exe, Update.exe) + @(Get-ChildItem dist/release -Filter *Setup.exe)
-          if (-not ($files | Where-Object Name -eq 'agent.exe')) { throw 'agent.exe is not in the package.' }
+          $files = @(Get-ChildItem $x -Recurse -Include agent.exe, terminal.exe, Squirrel.exe, Update.exe) + @(Get-ChildItem dist/release -Filter *Setup.exe)
+          foreach ($exe in 'agent.exe', 'terminal.exe') {
+            if (-not ($files | Where-Object Name -eq $exe)) { throw "$exe is not in the package." }
+          }
           foreach ($f in $files) {
             $s = Get-AuthenticodeSignature $f.FullName
             $who = if ($s.SignerCertificate) { $s.SignerCertificate.GetNameInfo('SimpleName', $false) } else { '' }
