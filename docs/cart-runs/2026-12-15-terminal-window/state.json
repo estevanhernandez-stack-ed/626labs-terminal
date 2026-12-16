@@ -1,0 +1,178 @@
+{
+  "run": "terminal-window",
+  "repo": "C:\\Users\\estev\\Projects\\626labs-terminal",
+  "base_commit": "2f231345ab9382f4e266dca8632dba7a54ce4bd7",
+  "base_ref": "origin/main",
+  "merged_at_start": null,
+  "behind_at_start": 0,
+  "integration_branch": "cart/terminal-window",
+  "integration_worktree": "C:\\Users\\estev\\.cwt\\626labs-terminal-terminal-window\\int",
+  "worktree_root": "C:\\Users\\estev\\.cwt\\626labs-terminal-terminal-window",
+  "builder_branch": "release/0.6.1",
+  "uncommitted_at_start": [],
+  "started_at": "2026-12-15T23:50:05.955Z",
+  "items": [
+    {
+      "n": 1,
+      "slug": "terminal-scaffold",
+      "title": "Terminal app: Tauri 2, xterm.js, ConPTY, one tab",
+      "stop_class": "go",
+      "status": "merged",
+      "branch": "cart/terminal-window--01-terminal-scaffold",
+      "worktree": "",
+      "on": null,
+      "checks": [
+        {
+          "attempt": 1,
+          "command": "cargo test (agent 188, terminal 6); clippy -D warnings; fmt --check; live launch screenshot",
+          "result": "pass"
+        }
+      ],
+      "reason": ""
+    },
+    {
+      "n": 2,
+      "slug": "terminal-tabs",
+      "title": "Tabs, shells, open at a folder",
+      "stop_class": "go",
+      "status": "merged",
+      "branch": "cart/terminal-window--02-terminal-tabs",
+      "worktree": "",
+      "on": 1,
+      "checks": [
+        {
+          "attempt": 1,
+          "command": "cargo test (agent 188, terminal 16); clippy; fmt; live: --dir tab, Ctrl+Shift+T, single-instance UNC refusal",
+          "result": "pass"
+        }
+      ],
+      "reason": ""
+    },
+    {
+      "n": 3,
+      "slug": "agent-pipe",
+      "title": "Agent-Terminal named pipe, current user only",
+      "stop_class": "hold",
+      "status": "held",
+      "branch": "cart/terminal-window--03-agent-pipe",
+      "worktree": "C:\\Users\\estev\\.cwt\\626labs-terminal-terminal-window\\03",
+      "on": 2,
+      "checks": [
+        {
+          "attempt": 1,
+          "command": "cargo test (agent 193, pipe 20 incl. Windows integration, terminal 16); clippy; fmt",
+          "result": "pass"
+        }
+      ],
+      "reason": "Access gating: decides who may talk to the Agent locally. See D8."
+    },
+    {
+      "n": 4,
+      "slug": "approval-bar",
+      "title": "Approval bar in a Terminal tab",
+      "stop_class": "hold",
+      "status": "held",
+      "branch": "cart/terminal-window--04-approval-bar",
+      "worktree": "C:\\Users\\estev\\.cwt\\626labs-terminal-terminal-window\\04",
+      "on": 3,
+      "checks": [
+        {
+          "attempt": 1,
+          "command": "cargo test (agent 193, pipe 20, terminal 41); clippy; fmt; live with stand-in Agent: bar shows, real click Approve once -> Decision -> RunApproved -> ran once; startup race found and fixed (55aaf23), re-run with no delay shows the bar",
+          "result": "pass"
+        }
+      ],
+      "reason": "The gate before any command runs on the machine. Review with item 3."
+    },
+    {
+      "n": 5,
+      "slug": "recipes",
+      "title": "Named recipes written on the machine",
+      "stop_class": "hold",
+      "status": "held",
+      "branch": "cart/terminal-window--05-recipes",
+      "worktree": "C:\\Users\\estev\\.cwt\\626labs-terminal-terminal-window\\05",
+      "on": 4,
+      "checks": [
+        {
+          "attempt": 1,
+          "command": "cargo test (agent 221 incl. 28 recipes, pipe 20, terminal 41); clippy; fmt; 13 injection payloads run in pwsh 7.6 and PS 5.1: exact round trip, 0 executed",
+          "result": "pass"
+        }
+      ],
+      "reason": "Defines what may run on the machine."
+    },
+    {
+      "n": 6,
+      "slug": "timed-approvals",
+      "title": "Timed approvals, 30 days at most",
+      "stop_class": "hold",
+      "status": "held",
+      "branch": "cart/terminal-window--06-timed-approvals",
+      "worktree": "C:\\Users\\estev\\.cwt\\626labs-terminal-terminal-window\\06",
+      "on": 5,
+      "checks": [
+        {
+          "attempt": 1,
+          "command": "cargo test (agent 247 incl. 26 timed, pipe 20, terminal 43); clippy; fmt",
+          "result": "pass"
+        }
+      ],
+      "reason": "Lets a command run later without a prompt."
+    },
+    {
+      "n": 7,
+      "slug": "propose-commands",
+      "title": "proposeCommand and runRecipe from the Lab",
+      "stop_class": "hold",
+      "status": "held",
+      "branch": "cart/terminal-window--07-propose-commands",
+      "worktree": "C:\\Users\\estev\\.cwt\\626labs-terminal-terminal-window\\07",
+      "on": 6,
+      "checks": [
+        {
+          "attempt": 1,
+          "command": "cargo test (agent 273 incl. 22 propose + 3 hub + 2 policy, pipe 20, terminal 43); clippy; fmt; const assert 3+70+5 < 90 s lease",
+          "result": "pass"
+        }
+      ],
+      "reason": "Remote commands: a sender can run a command after on-machine approval."
+    },
+    {
+      "n": 8,
+      "slug": "open-in-626-terminal",
+      "title": "openTerminal opens the 626 Terminal",
+      "stop_class": "hold",
+      "status": "held",
+      "branch": "cart/terminal-window--08-open-in-626-terminal",
+      "worktree": "C:\\Users\\estev\\.cwt\\626labs-terminal-terminal-window\\08",
+      "on": 3,
+      "checks": [
+        {
+          "attempt": 1,
+          "command": "cargo test (agent 280, pipe 20, terminal 44); clippy; fmt; live: minimized Terminal raised to foreground and opened a tab at the folder on OpenTab from a stand-in Agent",
+          "result": "pass"
+        }
+      ],
+      "reason": "Builds on the held chain 3-7."
+    },
+    {
+      "n": 9,
+      "slug": "package-terminal",
+      "title": "Ship terminal.exe in the signed package",
+      "stop_class": "hold",
+      "status": "held",
+      "branch": "cart/terminal-window--09-package-terminal",
+      "worktree": "C:\\Users\\estev\\.cwt\\626labs-terminal-terminal-window\\09",
+      "on": 2,
+      "checks": [
+        {
+          "attempt": 1,
+          "command": "cargo test (agent 188, terminal 16); clippy; fmt; ps1 parse; yaml parse; release build of both exes staged (vpk 1.2.0 local vs 1.2.161 pinned: pack not run)",
+          "result": "pass"
+        }
+      ],
+      "reason": "Release signing path. Proven only by the first tagged release."
+    }
+  ]
+}
