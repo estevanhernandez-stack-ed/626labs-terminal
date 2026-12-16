@@ -13,6 +13,7 @@
       <a href="#sessions">Sessions</a>
       <a href="#reports">Reports</a>
       <a href="#recipes">Recipes</a>
+      <a href="#timed">Timed approvals</a>
       <a href="#settings">Settings</a>
     </nav>
     <main>
@@ -130,6 +131,18 @@
         <p id="rec-status" class="help" role="status"></p>
       </section>
 
+      <section id="timed" data-view hidden>
+        <h1>Timed approvals</h1>
+        <p class="help">A timed approval lets one exact command, or one recipe with the same values, run in its folder without a prompt, for 1, 7 or 30 days at most. Any change to the command, the folder, the sender or this machine asks again. Revoke one at any time.</p>
+        <p id="timed-damaged" class="help" role="status" hidden>timed-approvals.json could not be trusted, so no timed approval is live. Revoke all writes a clean file.</p>
+        <p id="timed-none" class="help">No timed approvals.</p>
+        <ul id="timed-list" class="reports"></ul>
+        <div class="actions">
+          <button id="timed-revoke-all" type="button" class="quiet" hidden>Revoke all</button>
+        </div>
+        <p id="timed-status" class="help" role="status"></p>
+      </section>
+
       <section id="settings" data-view hidden>
         <h1>Settings</h1>
 
@@ -178,5 +191,6 @@
     <script src="missed.js"></script>
     <script src="settings.js"></script>
     <script src="recipes.js"></script>
+    <script src="timed.js"></script>
   </body>
 </html>

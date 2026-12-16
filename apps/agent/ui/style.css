@@ -100,5 +100,5 @@ button.link:hover .rep-title { color: var(--cyan); }
 .rec-param { display: grid; grid-template-columns: 1fr max-content 2fr max-content; gap: 0.4rem; margin-bottom: 0.4rem; align-items: center; }
 .rec-param select { background: var(--bg-0); color: var(--fg-1); border: 1px solid var(--border-2); border-radius: 6px; padding: 0.35rem 0.5rem; font: inherit; }
 .rec-param select:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
-#rec-list li > div:first-child { flex: 1; }
+#rec-list li > div:first-child, #timed-list li > div:first-child { flex: 1; }
 .rec-meta { font-family: var(--font-mono); font-size: 0.75rem; color: var(--fg-3); word-break: break-all; }

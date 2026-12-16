@@ -91,6 +91,10 @@ pub struct Command {
     /// The Lab's name for the sender's key or grant. A label to show, never
     /// an identity: decisions use [`Command::sender_kind`] only.
     pub sender_name: String,
+    /// The Lab's id for the sender's key or grant, from the stamped `sender`
+    /// object only, never from `args`. Empty when the Lab sent none. It is
+    /// part of a timed approval's key (`timed.rs`).
+    pub sender_id: String,
     pub args: Value,
 }
 
@@ -162,6 +166,12 @@ pub fn parse_commands(result: &str) -> Vec<Command> {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned();
+            let sender_id = item
+                .get("sender")
+                .and_then(|s| s.get("id"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
             Some(Command {
                 kind: CommandKind::from_name(&name),
                 args: item.get("args").cloned().unwrap_or(Value::Null),
@@ -169,6 +179,7 @@ pub fn parse_commands(result: &str) -> Vec<Command> {
                 name,
                 sender_kind,
                 sender_name,
+                sender_id,
             })
         })
         .collect()
@@ -609,9 +620,11 @@ mod tests {
         let got = parse_commands(&text);
         assert_eq!(got.len(), 2);
         assert_eq!(got[0].sender_kind, "oauth");
+        assert_eq!(got[0].sender_id, "client");
         assert_eq!(got[0].kind, CommandKind::ShowNotification);
         // A display name in the payload is never taken as the sender.
         assert_eq!(got[1].sender_kind, "unknown");
+        assert_eq!(got[1].sender_id, "");
         assert_eq!(got[1].kind, CommandKind::OpenTerminal);
         assert!(parse_commands("not json").is_empty());
         assert!(parse_commands("{\"id\":\"c1\"}").is_empty());

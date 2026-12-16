@@ -127,6 +127,13 @@ pub enum Event {
     /// recipes.json was saved from the window. The count only: never a name,
     /// a folder or a command.
     RecipesSaved(usize),
+    /// A timed approval was granted. The grant's random id only: never a
+    /// command, a folder or a label.
+    TimedGranted(CommandId),
+    /// A command ran under a timed approval. The id only.
+    TimedRun(CommandId),
+    /// A timed approval was revoked. The id only.
+    TimedRevoked(CommandId),
 }
 
 impl Event {
@@ -145,6 +152,9 @@ impl Event {
             Self::TerminalConnected => "terminal connected".to_owned(),
             Self::TerminalRefused(why) => format!("terminal refused {why}"),
             Self::RecipesSaved(n) => format!("recipes saved {n}"),
+            Self::TimedGranted(id) => format!("timed granted {}", id.0),
+            Self::TimedRun(id) => format!("timed run {}", id.0),
+            Self::TimedRevoked(id) => format!("timed revoked {}", id.0),
             Self::LateAnswer(id, how) => format!("late answer {} {how}", id.0),
             Self::SessionReport(name) => format!("session report {}", log_name(name)),
             Self::SessionReportRefused(why) => format!("session report refused {why}"),
@@ -298,6 +308,20 @@ mod tests {
             Event::TerminalRefused("peer").line(),
             "terminal refused peer"
         );
+    }
+
+    #[test]
+    fn timed_events_carry_the_id_only() {
+        let id = CommandId::new("0a1b2c");
+        assert_eq!(
+            Event::TimedGranted(id.clone()).line(),
+            "timed granted 0a1b2c"
+        );
+        assert_eq!(Event::TimedRun(id.clone()).line(), "timed run 0a1b2c");
+        assert_eq!(Event::TimedRevoked(id).line(), "timed revoked 0a1b2c");
+        // An id that is not plain never reaches the line.
+        let bad = CommandId::new("C:\\secret path");
+        assert!(!Event::TimedRun(bad).line().contains("secret"));
     }
 
     #[test]
