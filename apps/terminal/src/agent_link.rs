@@ -125,6 +125,22 @@ fn emit_state(app: &AppHandle, id: &str) {
     if let Some(v) = view {
         let _ = app.emit("approval-state", v);
     }
+    keep_on_top_while_waiting(app);
+}
+
+/// Keeps the window above other windows while a request waits in a bar, and
+/// lets it drop back once none does. A short lift is not enough: a topmost
+/// or full-screen window (a game launcher) covered the bar in a live test.
+fn keep_on_top_while_waiting(app: &AppHandle) {
+    let waiting = app
+        .state::<Approvals>()
+        .0
+        .lock()
+        .map(|m| m.any_waiting())
+        .unwrap_or(false);
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.set_always_on_top(waiting);
+    }
 }
 
 /// Emits a state event for every id; used by the expiry tick and tab closes.
@@ -134,10 +150,15 @@ pub fn emit_states(app: &AppHandle, ids: &[String]) {
     }
 }
 
+/// Brings the window to the front: restores it when minimized, and lifts it
+/// above other windows for a moment, because Windows may refuse a plain
+/// focus request from a background process.
 fn show_window(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
+        let _ = w.set_always_on_top(true);
+        let _ = w.set_always_on_top(false);
         let _ = w.set_focus();
     }
 }
@@ -175,6 +196,7 @@ fn open_tab(app: &AppHandle, id: &str, folder: &std::path::Path) -> Result<u32, 
         );
     }
     show_window(app);
+    keep_on_top_while_waiting(app);
     Ok(spawned.id)
 }
 
@@ -299,6 +321,15 @@ fn handle(app: &AppHandle, link: &LinkState, msg: Message) {
                     notice(app, "A request to run a command was refused: the folder or command is not allowed.");
                 }
             }
+        }
+        Message::OpenTab { folder } => {
+            // Same checks as `--dir`; a refused folder shows the notice and
+            // opens no tab. Nothing is typed into the new tab.
+            let item = crate::held_for_folder(&folder);
+            if matches!(item, crate::Held::OpenTab(_)) {
+                show_window(app);
+            }
+            crate::deliver(app, item);
         }
         Message::Withdraw { id } => {
             let changed = app

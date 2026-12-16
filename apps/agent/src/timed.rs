@@ -250,19 +250,37 @@ pub fn duration_ms(choice: &str) -> Option<u64> {
     Some(days * DAY_MS)
 }
 
-/// Whole days left, rounded down. 0 means less than a day.
+/// Whole days left, rounded UP: a 7-day grant just made shows 7, not 6.
+/// Under one hour is 0, which reads "less than an hour left".
+const HOUR_MS: u64 = 3_600_000;
+
 pub fn days_left(expires_at_ms: u64, now: u64) -> u64 {
-    expires_at_ms.saturating_sub(now) / DAY_MS
+    let left = expires_at_ms.saturating_sub(now);
+    // Round up, so a grant just made reads its full length. Under an hour
+    // is 0, said as "less than an hour left".
+    if left < HOUR_MS {
+        0
+    } else {
+        left.div_ceil(DAY_MS)
+    }
+}
+
+/// The words for a day count: "less than an hour left", "1 day left", "N days left".
+/// The one shared wording for the toast, the reply and the approvals view.
+pub fn days_left_words(days: u64) -> String {
+    match days {
+        0 => "less than an hour left".to_owned(),
+        1 => "1 day left".to_owned(),
+        n => format!("{n} days left"),
+    }
 }
 
 /// The toast text for a timed run. Plain text.
 pub fn run_toast_text(label: &str, days_left: u64) -> String {
-    let left = match days_left {
-        0 => "less than a day left".to_owned(),
-        1 => "1 day left".to_owned(),
-        n => format!("{n} days left"),
-    };
-    format!("Ran {label} under your approval, {left}")
+    format!(
+        "Ran {label} under your approval, {}",
+        days_left_words(days_left)
+    )
 }
 
 // ---- the store -------------------------------------------------------
@@ -939,11 +957,27 @@ mod tests {
         );
         assert_eq!(
             run_toast_text("x", 0),
-            "Ran x under your approval, less than a day left"
+            "Ran x under your approval, less than an hour left"
         );
-        assert_eq!(days_left(NOW + 3 * DAY_MS + 5, NOW), 3);
-        assert_eq!(days_left(NOW + DAY_MS - 1, NOW), 0);
+        assert_eq!(days_left(NOW + 3 * DAY_MS + 5, NOW), 4);
         assert_eq!(days_left(NOW - 1, NOW), 0);
+    }
+
+    #[test]
+    fn days_left_rounds_up_to_whole_days() {
+        // Right after a grant of 1, 7 and 30 days.
+        for d in [1, 7, 30] {
+            assert_eq!(days_left(NOW + d * DAY_MS, NOW), d);
+        }
+        assert_eq!(days_left(NOW + 7 * DAY_MS - 1000, NOW), 7);
+        let words = |ms| days_left_words(days_left(NOW + ms, NOW));
+        assert_eq!(words(23 * HOUR_MS), "1 day left");
+        assert_eq!(words(HOUR_MS), "1 day left");
+        assert_eq!(words(HOUR_MS - 1), "less than an hour left");
+        assert_eq!(words(DAY_MS - 1), "1 day left");
+        assert_eq!(words(DAY_MS), "1 day left");
+        assert_eq!(words(DAY_MS + 1), "2 days left");
+        assert_eq!(words(7 * DAY_MS - 1), "7 days left");
     }
 
     #[test]

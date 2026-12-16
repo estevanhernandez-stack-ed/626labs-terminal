@@ -78,6 +78,22 @@ fn emit_held(app: &tauri::AppHandle, item: Held) {
     }
 }
 
+/// The item for a folder the Agent asked to open: a tab when the folder
+/// passes the `--dir` checks, else the refusal notice.
+fn held_for_folder(raw: &str) -> Held {
+    match folder::check_folder(raw) {
+        Ok(p) => Held::OpenTab(p.to_string_lossy().into_owned()),
+        Err(r) => Held::Notice(r.message().to_owned()),
+    }
+}
+
+/// Emits an item now, or holds it until the window is ready.
+fn deliver(app: &tauri::AppHandle, item: Held) {
+    if let Some(item) = app.state::<UiGate>().emit_or_hold(item) {
+        emit_held(app, item);
+    }
+}
+
 fn start_link_once(app: &tauri::AppHandle) {
     if app.state::<UiGate>().claim_start() {
         let state = app.state::<agent_link::LinkState>().inner().clone();
@@ -277,6 +293,21 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agent_folder_gets_the_dir_checks() {
+        let dir = std::env::temp_dir();
+        let ok = held_for_folder(&dir.to_string_lossy());
+        assert!(matches!(ok, Held::OpenTab(_)), "{ok:?}");
+        for bad in [r"\\host\share\x", r"\\?\C:\x", "relative", ""] {
+            assert!(matches!(held_for_folder(bad), Held::Notice(_)), "{bad}");
+        }
+        let missing = dir.join("626-no-such-folder-xyz");
+        assert!(matches!(
+            held_for_folder(&missing.to_string_lossy()),
+            Held::Notice(_)
+        ));
+    }
 
     #[test]
     fn gate_starts_link_once() {
