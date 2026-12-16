@@ -47,7 +47,7 @@ use crate::approval_history;
 use crate::connection::{Command, Reply};
 use crate::missed;
 use crate::pipe_hub::Terminal;
-use crate::policy::{PathKind, Refusal};
+use crate::policy::{PathKind, Placed, Refusal};
 use crate::recipes::{self, Recipe};
 use crate::timed::{self, GrantError, GrantRequest, KeyBody};
 
@@ -199,8 +199,11 @@ impl Actions {
         };
         let folder = {
             let policy = self.policy.read().unwrap();
-            match policy.policy().check_path(path, PathKind::Folder) {
-                Ok(p) => plain_path(&p).display().to_string(),
+            // place_path resolves the allowed folders too, as openTerminal
+            // does, so a short (8.3) name or a junction still matches.
+            match policy.policy().place_path(path, PathKind::Folder) {
+                Ok(Placed::Inside(p)) => plain_path(&p).display().to_string(),
+                Ok(Placed::Outside(_)) => return rejected(OUTSIDE_FOLDER),
                 // Never a folder prompt: this action cannot widen the
                 // allowed folders.
                 Err(Refusal::OutsideAllowedFolders | Refusal::ResolvesOutside) => {
