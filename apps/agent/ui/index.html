@@ -12,6 +12,7 @@
       <a href="#missed">Missed</a>
       <a href="#sessions">Sessions</a>
       <a href="#reports">Reports</a>
+      <a href="#recipes">Recipes</a>
       <a href="#settings">Settings</a>
     </nav>
     <main>
@@ -93,6 +94,42 @@
         </div>
       </section>
 
+      <section id="recipes" data-view hidden>
+        <h1>Recipes</h1>
+        <p class="help">A recipe is a named command for a folder, with parameters. Recipes are written here, on this machine, and nowhere else: the Lab cannot add, change or delete one. Use {name} in the command for a parameter. A text parameter is quoted for PowerShell, and must stand alone after a space, outside quotes.</p>
+        <p id="rec-damaged" class="help" role="status" hidden>recipes.json could not be read, so no recipe is shown. Saving a recipe here writes a new file.</p>
+        <p id="rec-none" class="help">No recipes yet.</p>
+        <ul id="rec-list" class="reports"></ul>
+
+        <h2 id="rec-form-title" class="label">New recipe</h2>
+        <div class="card rec-form">
+          <label for="rec-name">Name</label>
+          <input id="rec-name" type="text" maxlength="40" spellcheck="false" placeholder="build-agent" />
+          <label for="rec-title">Title</label>
+          <input id="rec-title" type="text" maxlength="80" />
+          <label for="rec-folder">Folder</label>
+          <div class="row rec-folder-row">
+            <input id="rec-folder" type="text" spellcheck="false" placeholder="C:\Users\you\Projects\repo" />
+            <button id="rec-folder-check" type="button" class="quiet">Check</button>
+          </div>
+          <label for="rec-command">Command</label>
+          <input id="rec-command" type="text" maxlength="2000" spellcheck="false" placeholder="cargo build --{mode}" />
+          <label for="rec-admin">Always ask once</label>
+          <input id="rec-admin" type="checkbox" />
+          <span class="help rec-wide">Admin recipe: its approval is always "once".</span>
+          <h3 class="label rec-wide">Parameters</h3>
+          <div id="rec-params" class="rec-wide"></div>
+          <div class="actions rec-wide">
+            <button id="rec-param-add" type="button" class="quiet">Add parameter</button>
+          </div>
+        </div>
+        <div class="actions">
+          <button id="rec-save" type="button">Save recipe</button>
+          <button id="rec-cancel" type="button" class="quiet" hidden>Cancel edit</button>
+        </div>
+        <p id="rec-status" class="help" role="status"></p>
+      </section>
+
       <section id="settings" data-view hidden>
         <h1>Settings</h1>
 
@@ -140,5 +177,6 @@
     <script src="sessions.js"></script>
     <script src="missed.js"></script>
     <script src="settings.js"></script>
+    <script src="recipes.js"></script>
   </body>
 </html>

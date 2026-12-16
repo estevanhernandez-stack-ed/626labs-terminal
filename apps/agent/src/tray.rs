@@ -1,6 +1,6 @@
 //! The tray icon: Status, Missed (with the open count), Sessions (with the
 //! running count), Stop all
-//! sessions, Reports, Settings, the update item and Quit.
+//! sessions, Reports, Recipes, Settings, the update item and Quit.
 //!
 //! Status and Settings open the one main window at that view. Closing the
 //! window hides it; the Agent keeps running in the tray until Quit.
@@ -20,6 +20,7 @@ pub const STATUS_ID: &str = "status";
 pub const SETTINGS_ID: &str = "settings";
 pub const REPORTS_ID: &str = "reports";
 pub const SESSIONS_ID: &str = "sessions";
+pub const RECIPES_ID: &str = "recipes";
 pub const MISSED_ID: &str = "missed";
 pub const STOP_SESSIONS_ID: &str = "stop-sessions";
 pub const QUIT_ID: &str = "quit";
@@ -31,6 +32,8 @@ pub enum View {
     Settings,
     /// The kept reports.
     Reports,
+    /// Named recipes, written on this machine only.
+    Recipes,
     /// Remote Control sessions started here.
     Sessions,
     /// Questions and approval prompts nobody answered in time.
@@ -45,6 +48,7 @@ impl View {
             View::Status => "status",
             View::Settings => "settings",
             View::Reports => "reports",
+            View::Recipes => "recipes",
             View::Sessions => "sessions",
             View::Missed => "missed",
             View::Question => "question",
@@ -68,6 +72,7 @@ pub fn action_for(menu_id: &str) -> TrayAction {
         STATUS_ID => TrayAction::Show(View::Status),
         SETTINGS_ID => TrayAction::Show(View::Settings),
         REPORTS_ID => TrayAction::Show(View::Reports),
+        RECIPES_ID => TrayAction::Show(View::Recipes),
         SESSIONS_ID => TrayAction::Show(View::Sessions),
         MISSED_ID => TrayAction::Show(View::Missed),
         STOP_SESSIONS_ID => TrayAction::StopSessions,
@@ -138,6 +143,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, STATUS_ID, "Status", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, SETTINGS_ID, "Settings", true, None::<&str>)?;
     let reports = MenuItem::with_id(app, REPORTS_ID, "Reports", true, None::<&str>)?;
+    let recipes = MenuItem::with_id(app, RECIPES_ID, "Recipes", true, None::<&str>)?;
     let sessions = MenuItem::with_id(app, SESSIONS_ID, sessions_label(0), true, None::<&str>)?;
     let missed = MenuItem::with_id(app, MISSED_ID, missed_label(0), true, None::<&str>)?;
     let stop_sessions = MenuItem::with_id(
@@ -165,6 +171,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
             &sessions,
             &stop_sessions,
             &reports,
+            &recipes,
             &settings,
             &update,
             &separator,
@@ -219,6 +226,7 @@ mod tests {
         assert_eq!(action_for("status"), TrayAction::Show(View::Status));
         assert_eq!(action_for("settings"), TrayAction::Show(View::Settings));
         assert_eq!(action_for("reports"), TrayAction::Show(View::Reports));
+        assert_eq!(action_for("recipes"), TrayAction::Show(View::Recipes));
         assert_eq!(action_for("sessions"), TrayAction::Show(View::Sessions));
         assert_eq!(action_for("missed"), TrayAction::Show(View::Missed));
         assert_eq!(action_for("stop-sessions"), TrayAction::StopSessions);
@@ -245,6 +253,7 @@ mod tests {
             View::Status,
             View::Settings,
             View::Reports,
+            View::Recipes,
             View::Sessions,
             View::Missed,
             View::Question,

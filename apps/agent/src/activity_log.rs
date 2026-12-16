@@ -124,6 +124,9 @@ pub enum Event {
     /// A pipe peer was refused, with a fixed word (`peer`, `handshake`,
     /// `version`). Its path never reaches the log.
     TerminalRefused(&'static str),
+    /// recipes.json was saved from the window. The count only: never a name,
+    /// a folder or a command.
+    RecipesSaved(usize),
 }
 
 impl Event {
@@ -141,6 +144,7 @@ impl Event {
             Self::ReportWindowFailed => "report window failed".to_owned(),
             Self::TerminalConnected => "terminal connected".to_owned(),
             Self::TerminalRefused(why) => format!("terminal refused {why}"),
+            Self::RecipesSaved(n) => format!("recipes saved {n}"),
             Self::LateAnswer(id, how) => format!("late answer {} {how}", id.0),
             Self::SessionReport(name) => format!("session report {}", log_name(name)),
             Self::SessionReportRefused(why) => format!("session report refused {why}"),
@@ -294,6 +298,11 @@ mod tests {
             Event::TerminalRefused("peer").line(),
             "terminal refused peer"
         );
+    }
+
+    #[test]
+    fn recipes_saved_is_a_count_only() {
+        assert_eq!(Event::RecipesSaved(3).line(), "recipes saved 3");
     }
 
     #[test]
