@@ -163,14 +163,6 @@ fn rejected(text: &str) -> Reply {
     }
 }
 
-fn days_words(days: u64) -> String {
-    match days {
-        0 => "less than a day left".to_owned(),
-        1 => "1 day left".to_owned(),
-        n => format!("{n} days left"),
-    }
-}
-
 /// The fixed word for the log.
 fn choice_word(choice: &str) -> &'static str {
     match choice {
@@ -348,7 +340,7 @@ impl Actions {
             pr.record(Event::TimedRun(CommandId::new(&entry.id)));
             return answered(&format!(
                 "Ran under your approval in a new tab, {}.",
-                days_words(left)
+                timed::days_left_words(left)
             ));
         }
 

@@ -28,13 +28,15 @@
   function left(expiresAtMs) {
     var ms = expiresAtMs - Date.now();
     if (ms <= 0) return 'expired';
-    var days = Math.floor(ms / DAY);
-    var hours = Math.floor((ms % DAY) / HOUR);
-    if (days === 0 && hours === 0) return 'less than an hour left';
-    var out = [];
-    if (days > 0) out.push(days + (days === 1 ? ' day' : ' days'));
-    if (hours > 0) out.push(hours + (hours === 1 ? ' hour' : ' hours'));
-    return out.join(' ') + ' left';
+    // Days round UP, the same rule as the Rust side (timed::days_left).
+    if (ms >= DAY) {
+      var days = Math.ceil(ms / DAY);
+      return days + (days === 1 ? ' day' : ' days') + ' left';
+    }
+    // Under a day: show the hours.
+    var hours = Math.floor(ms / HOUR);
+    if (hours === 0) return 'less than an hour left';
+    return hours + (hours === 1 ? ' hour' : ' hours') + ' left';
   }
 
   function sender(e) {
