@@ -25,6 +25,7 @@ pub mod policy;
 pub mod question;
 #[cfg(windows)]
 pub mod question_toast;
+pub mod recipes;
 pub mod report;
 #[cfg(windows)]
 pub mod report_toast;
@@ -212,6 +213,43 @@ fn save_settings(
     let view = settings::view(&saved);
     *policy.write().unwrap() = saved;
     Ok(view)
+}
+
+/// The recipes on this machine and whether recipes.json was damaged.
+#[tauri::command]
+fn recipes_list(home: State<'_, AgentHome>) -> recipes::RecipesView {
+    recipes::view(&home.0)
+}
+
+/// Saves recipes.json from the Recipes window. This is the ONLY writer of
+/// recipes: the Lab and the pipe have no command that reaches it, so no
+/// recipe can be created, changed or deleted from outside this machine.
+#[tauri::command]
+fn recipes_save(
+    list: Vec<recipes::Recipe>,
+    policy: State<'_, Arc<RwLock<policy::Loaded>>>,
+    home: State<'_, AgentHome>,
+    app: AppHandle,
+) -> Result<recipes::RecipesView, String> {
+    let saved = recipes::save(&home.0, &list, policy.read().unwrap().policy())?;
+    if let Some(log) = app.try_state::<Arc<ActivityLog>>() {
+        log.record(&Event::RecipesSaved(saved.len()));
+    }
+    Ok(recipes::RecipesView {
+        recipes: saved,
+        damaged: false,
+    })
+}
+
+/// Checks one folder for a recipe with the same checks openTerminal uses.
+/// Returns the folder in its resolved form, or the reason.
+#[tauri::command]
+fn recipes_check_folder(
+    path: String,
+    policy: State<'_, Arc<RwLock<policy::Loaded>>>,
+) -> Result<String, String> {
+    recipes::check_folder(policy.read().unwrap().policy(), &path)
+        .map_err(|why| format!("{why} (allowed folders only)"))
 }
 
 #[tauri::command]
@@ -654,7 +692,10 @@ pub fn run() {
             stop_session,
             stop_all_sessions,
             get_settings,
-            save_settings
+            save_settings,
+            recipes_list,
+            recipes_save,
+            recipes_check_folder
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {

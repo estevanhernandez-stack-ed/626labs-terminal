@@ -92,3 +92,13 @@ button.link:hover .rep-title { color: var(--cyan); }
 .ses-form input[type="checkbox"] { justify-self: start; }
 .late { margin-top: 0.4rem; display: flex; flex-direction: column; gap: 0.35rem; }
 #missed-list li > div:first-child { flex: 1; }
+.rec-form { display: grid; grid-template-columns: max-content 1fr; gap: 0.5rem 0.75rem; align-items: center; }
+.rec-form label { color: var(--fg-2); }
+.rec-form input[type="checkbox"] { justify-self: start; }
+.rec-wide { grid-column: 1 / -1; }
+.rec-folder-row { margin-top: 0; }
+.rec-param { display: grid; grid-template-columns: 1fr max-content 2fr max-content; gap: 0.4rem; margin-bottom: 0.4rem; align-items: center; }
+.rec-param select { background: var(--bg-0); color: var(--fg-1); border: 1px solid var(--border-2); border-radius: 6px; padding: 0.35rem 0.5rem; font: inherit; }
+.rec-param select:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+#rec-list li > div:first-child { flex: 1; }
+.rec-meta { font-family: var(--font-mono); font-size: 0.75rem; color: var(--fg-3); word-break: break-all; }
