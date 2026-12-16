@@ -84,8 +84,8 @@ static KEY_SHAPES: LazyLock<Regex> = LazyLock::new(|| {
         r"|\b[srp]k_(?:live|test)_[A-Za-z0-9]{8,}|\bwhsec_[A-Za-z0-9+/=]{16,}",
         // OpenAI and Anthropic
         r"|\bsk-[A-Za-z0-9_-]{20,}",
-        // npm
-        r"|\bnpm_[A-Za-z0-9]{30,}",
+        // npm, GitLab, Hugging Face
+        r"|\bnpm_[A-Za-z0-9]{30,}|\bglpat-[A-Za-z0-9_-]{16,}|\bhf_[A-Za-z0-9]{24,}",
         // JWT
         r"|\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}(?:\.[A-Za-z0-9_-]*)?",
         // The Lab: access, refresh and authorization codes
@@ -133,6 +133,24 @@ static FLAG: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
+/// Names that are plain words too, so only an exact form counts: `pass=`,
+/// `DB_PASS =`, npm's `_auth=`, and a cookie header. To the end of the line.
+static SHORT_NAMES: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r#"(?i)((?:\b|_)(?:pass|_auth)["']?\]?[ \t]*=[ \t]*|\b(?:set-)?cookie["']?[ \t]*:[ \t]*)"#,
+        r"(?:\[hidden\]|[^\s=>][^\n]*)",
+    ))
+});
+
+/// The signature in a signed link (Azure `sig`, AWS and Google
+/// `X-..-Signature`): with it, the link alone opens the file.
+static LINK_SIGNATURE: LazyLock<Regex> =
+    LazyLock::new(|| re(r#"(?i)([?&;](?:sig|signature|x-[a-z]+-signature)=)[^&\s"']+"#));
+
+/// `curl -u name:password`, also `--user`.
+static USER_FLAG: LazyLock<Regex> =
+    LazyLock::new(|| re(r#"((?:^|\s)(?:-u|--user)[ \t=]*["']?[^\s:"']+:)[^\s"']+"#));
+
 /// Not a plain word: it holds a digit, ends in `=`, has a capital after its
 /// first letter, or is very long.
 fn looks_random(s: &str) -> bool {
@@ -159,6 +177,9 @@ fn hide_secrets(text: &str) -> String {
     });
     let t = ASSIGNED.replace_all(&t, format!("${{1}}{HIDDEN}"));
     let t = FLAG.replace_all(&t, format!("${{1}}{HIDDEN}"));
+    let t = SHORT_NAMES.replace_all(&t, format!("${{1}}{HIDDEN}"));
+    let t = LINK_SIGNATURE.replace_all(&t, format!("${{1}}{HIDDEN}"));
+    let t = USER_FLAG.replace_all(&t, format!("${{1}}{HIDDEN}"));
     let t = KEY_SHAPES.replace_all(&t, HIDDEN);
     let t = LAB_KEY.replace_all(&t, |c: &Captures| {
         if looks_random(&c[0][4..]) {
@@ -357,6 +378,38 @@ mod tests {
             clean_tail("tool --token abc --force"),
             "tool --token [hidden] --force"
         );
+    }
+
+    #[test]
+    fn short_names_cookies_signed_links_and_user_flags() {
+        let b = body(24);
+        for text in [
+            format!("DB_PASS={b}"),
+            format!("$env:SMTP_PASS = '{b} x'"),
+            format!("pass={b}"),
+            format!("\"DB_PASS\" = \"{b}\""),
+            format!("//registry.example/:_auth={b}"),
+            format!("Set-Cookie: sid={b}; Path=/"),
+            format!("cookie: a=1; b={b}"),
+            format!("https://x.example/a?sv=2024&sig={b}%3D&se=2"),
+            format!("https://x.example/a?X-Amz-Signature={b}"),
+            format!("curl -u me:{b} https://x.example"),
+            format!("curl --user \"me:{b}\" https://x.example"),
+            join(&["gl", "pat-", &b]),
+            join(&["h", "f_", &body(34)]),
+        ] {
+            hides(&text, &b);
+        }
+        for text in [
+            "tests pass: 3",
+            "12 pass, 0 fail",
+            "bypass the cache",
+            "cookies: 4 set",
+            "git push -u origin main",
+            "https://x.example/?a=1&design=2",
+        ] {
+            assert_eq!(clean_tail(text), text);
+        }
     }
 
     #[test]
