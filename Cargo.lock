@@ -2883,6 +2883,7 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 name = "pipe"
 version = "0.7.0"
 dependencies = [
+ "regex",
  "serde",
  "serde_json",
  "windows-sys 0.61.2",

@@ -2,9 +2,11 @@
 //!
 //! `protocol` is pure and cross-platform: length-prefixed JSON frames and the
 //! message set. `win` is the Windows transport: a named pipe for the current
-//! user only, with a check of the peer's program on both ends.
+//! user only, with a check of the peer's program on both ends. `tail` is the
+//! scrubber and the caps for a recipe's result, shared by both programs.
 
 pub mod protocol;
+pub mod tail;
 #[cfg(windows)]
 pub mod win;
 
@@ -12,6 +14,7 @@ pub use protocol::{
     is_valid_choice, read_frame, write_frame, Backoff, FrameError, Message, RecipeRef,
     MAX_FRAME_BYTES, PROTOCOL_VERSION,
 };
+pub use tail::{clean_tail, exit_code_ok};
 
 /// Why a pipe call failed. No message carries a path or a payload.
 #[derive(Debug)]
