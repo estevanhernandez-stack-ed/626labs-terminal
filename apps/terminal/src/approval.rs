@@ -8,6 +8,11 @@
 //! `on_timed_run` is the one other path: a RunApproved the Terminal never saw
 //! a Propose for (a live timed approval the Agent already holds).
 //!
+//! The machine is also the gate for a recipe's result: `on_finished` hands
+//! out one RunFinished, only for a running command whose bar said that its
+//! output goes back, only with the tab and nonce it was started with, and
+//! never once the person typed in that tab.
+//!
 //! Every method that depends on the clock takes `now` (ms since the epoch) so
 //! the tests need no clock.
 
@@ -22,6 +27,8 @@ const MAX_COMMAND_CHARS: usize = 4096;
 const MAX_LABEL_CHARS: usize = 200;
 /// Proposals waiting for an answer at one time. More are denied unseen.
 const MAX_OPEN: usize = 8;
+/// The most output `on_finished` reads. The window keeps about 1,000 lines.
+const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 /// Entries kept for the bar's view. Ids are remembered beyond this (see `seen`).
 const MAX_ENTRIES: usize = 200;
 
@@ -64,6 +71,14 @@ struct Entry {
     expires_at_ms: u64,
     label: Option<String>,
     state: State,
+    /// The exit code and the last lines go back to the Lab.
+    return_result: bool,
+    /// Set when the tab's shell can report its end (`shell_report`).
+    nonce: Option<String>,
+    /// The person typed in the tab: their input could be in the output.
+    typed: bool,
+    /// The one RunFinished is out, or was refused for good.
+    reported: bool,
 }
 
 /// What the window draws. Plain text only; the window sets it with textContent.
@@ -83,6 +98,8 @@ pub struct BarView {
     pub label: Option<String>,
     pub state: String,
     pub choice: Option<String>,
+    /// The bar then says that the output goes back.
+    pub return_result: bool,
 }
 
 pub fn sender_words(kind: &str) -> &'static str {
@@ -135,6 +152,7 @@ pub struct ProposeIn {
     pub recipe: Option<RecipeRef>,
     pub choices: Vec<String>,
     pub expires_at_ms: u64,
+    pub return_result: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -221,6 +239,10 @@ impl Machine {
             expires_at_ms: p.expires_at_ms,
             label: None,
             state,
+            return_result: false,
+            nonce: None,
+            typed: false,
+            reported: false,
         }
     }
 
@@ -253,6 +275,8 @@ impl Machine {
             .cloned()
             .collect();
         let id = p.id.clone();
+        // Only a recipe can send its result back.
+        let return_result = p.return_result && p.recipe.is_some();
         self.remember(
             &id,
             Entry {
@@ -266,6 +290,10 @@ impl Machine {
                 expires_at_ms: p.expires_at_ms,
                 label: None,
                 state: State::Proposed,
+                return_result,
+                nonce: None,
+                typed: false,
+                reported: false,
             },
         );
         ProposeOutcome::Accepted { folder }
@@ -276,6 +304,59 @@ impl Machine {
         if let Some(e) = self.entries.get_mut(id) {
             e.tab = Some(tab);
         }
+    }
+
+    /// True when the tab for `id` must be able to report its end.
+    pub fn returns_result(&self, id: &str) -> bool {
+        self.entries.get(id).is_some_and(|e| e.return_result)
+    }
+
+    /// Keeps the nonce the tab's shell was started with.
+    pub fn arm(&mut self, id: &str, nonce: String) {
+        if let Some(e) = self.entries.get_mut(id) {
+            if e.return_result {
+                e.nonce = Some(nonce);
+            }
+        }
+    }
+
+    /// The person typed in `tab`. From here on nothing from it is sent.
+    pub fn on_typed(&mut self, tab: u32) {
+        for e in self.entries.values_mut() {
+            if e.tab == Some(tab) {
+                e.typed = true;
+            }
+        }
+    }
+
+    /// The window saw the command in `tab` end. Returns the one RunFinished
+    /// to send, scrubbed and capped, or `None` when anything is not right:
+    /// not running, not a recipe that returns its result, another tab or
+    /// nonce, sent before, or the person typed in the tab.
+    pub fn on_finished(
+        &mut self,
+        tab: u32,
+        nonce: &str,
+        exit_code: i64,
+        output: &str,
+    ) -> Option<Message> {
+        let (id, e) = self.entries.iter_mut().find(|(_, e)| {
+            e.tab == Some(tab) && e.return_result && e.nonce.as_deref() == Some(nonce)
+        })?;
+        if !matches!(e.state, State::Running(_)) || e.reported {
+            return None;
+        }
+        // The command ended once. There is no second try.
+        e.reported = true;
+        if e.typed || output.len() > MAX_OUTPUT_BYTES || !pipe::exit_code_ok(exit_code) {
+            return None;
+        }
+        Some(Message::RunFinished {
+            id: id.clone(),
+            exit_code,
+            // Blank lines at the end say nothing and use up the 20.
+            tail: pipe::clean_tail(output.trim_end()),
+        })
     }
 
     /// The shell could not start: nothing can run. True when the proposal
@@ -318,8 +399,8 @@ impl Machine {
     }
 
     /// The Agent says run it. Allowed once, only from Decided with a real
-    /// choice, only before expiry, and only when the folder and command match
-    /// the proposal. A mismatch ends the proposal as Withdrawn. The command
+    /// choice, only before expiry, and only when the folder, the command and
+    /// what the bar said about the output match the proposal. A mismatch ends the proposal as Withdrawn. The command
     /// returned is the proposal's own.
     pub fn on_run_approved(
         &mut self,
@@ -327,6 +408,7 @@ impl Machine {
         folder: &str,
         command: &str,
         now: u64,
+        return_result: bool,
     ) -> Option<(u32, String)> {
         let e = self.entries.get_mut(id)?;
         let choice = match &e.state {
@@ -337,7 +419,7 @@ impl Machine {
             e.state = State::Expired;
             return None;
         }
-        if folder != e.folder || command != e.command {
+        if folder != e.folder || command != e.command || return_result != e.return_result {
             e.state = State::Withdrawn;
             return None;
         }
@@ -355,6 +437,7 @@ impl Machine {
         folder_text: &str,
         command: &str,
         label: &str,
+        return_result: bool,
     ) -> Option<PathBuf> {
         if self.seen.contains(id) {
             return None;
@@ -379,6 +462,10 @@ impl Machine {
                 expires_at_ms: 0,
                 label: Some(label),
                 state: State::Running("timed".to_owned()),
+                return_result,
+                nonce: None,
+                typed: false,
+                reported: false,
             },
         );
         Some(folder)
@@ -444,6 +531,7 @@ impl Machine {
             label: e.label.clone(),
             state: e.state.word().to_owned(),
             choice,
+            return_result: e.return_result,
         })
     }
 }
@@ -501,7 +589,160 @@ mod tests {
             recipe: None,
             choices: vec!["once".into(), "1d".into(), "deny".into()],
             expires_at_ms: LATER,
+            return_result: false,
         }
+    }
+
+    const NONCE: &str = "0123456789abcdef";
+
+    /// A recipe that returns its result, in tab 7.
+    fn reporting(m: &mut Machine, id: &str) {
+        let mut p = pin(id);
+        p.recipe = Some(RecipeRef {
+            name: "test".into(),
+            title: "Run the tests".into(),
+        });
+        p.return_result = true;
+        assert!(matches!(m.on_propose(p), ProposeOutcome::Accepted { .. }));
+        assert!(m.returns_result(id));
+        m.bind_tab(id, 7);
+        m.arm(id, NONCE.into());
+    }
+
+    fn running(m: &mut Machine, id: &str) {
+        reporting(m, id);
+        m.decide(id, "once", NOW).unwrap();
+        assert!(m
+            .on_run_approved(id, &tmp(), "npm test", NOW, true)
+            .is_some());
+    }
+
+    #[test]
+    fn a_finished_recipe_reports_once_scrubbed_and_capped() {
+        let mut m = Machine::default();
+        running(&mut m, "a");
+        assert!(m.view("a").unwrap().return_result);
+        let mut out: Vec<String> = (1..=30).map(|i| format!("line {i}")).collect();
+        out.push("password=hunter2".into());
+        let got = m.on_finished(7, NONCE, 3, &(out.join("\n") + "\n \n\n"));
+        let mut want = out[11..30].join("\n");
+        want.push_str("\npassword=[hidden]");
+        assert_eq!(
+            got,
+            Some(Message::RunFinished {
+                id: "a".into(),
+                exit_code: 3,
+                tail: want
+            })
+        );
+        // Twice is refused.
+        assert_eq!(m.on_finished(7, NONCE, 3, "again"), None);
+    }
+
+    #[test]
+    fn a_finish_needs_the_right_tab_and_nonce() {
+        let mut m = Machine::default();
+        running(&mut m, "a");
+        assert_eq!(m.on_finished(8, NONCE, 0, "x"), None);
+        assert_eq!(m.on_finished(7, "0123456789abcdee", 0, "x"), None);
+        assert_eq!(m.on_finished(7, "", 0, "x"), None);
+        // A wrong one does not use up the right one.
+        assert!(m.on_finished(7, NONCE, 0, "x").is_some());
+    }
+
+    #[test]
+    fn a_finish_before_the_run_is_refused() {
+        let mut m = Machine::default();
+        reporting(&mut m, "a");
+        assert_eq!(m.on_finished(7, NONCE, 0, "x"), None);
+        m.decide("a", "once", NOW).unwrap();
+        assert_eq!(m.on_finished(7, NONCE, 0, "x"), None);
+        m.on_run_approved("a", &tmp(), "npm test", NOW, true)
+            .unwrap();
+        assert!(m.on_finished(7, NONCE, 0, "x").is_some());
+        // Denied: never.
+        reporting(&mut m, "b");
+        m.bind_tab("b", 9);
+        m.decide("b", "deny", NOW).unwrap();
+        assert_eq!(m.on_finished(9, NONCE, 0, "x"), None);
+    }
+
+    #[test]
+    fn typing_in_the_tab_means_nothing_is_sent() {
+        // After the run started.
+        let mut m = Machine::default();
+        running(&mut m, "a");
+        m.on_typed(7);
+        assert_eq!(m.on_finished(7, NONCE, 0, "x"), None);
+        // Before the person even approved.
+        let mut m = Machine::default();
+        reporting(&mut m, "a");
+        m.on_typed(7);
+        m.decide("a", "once", NOW).unwrap();
+        m.on_run_approved("a", &tmp(), "npm test", NOW, true)
+            .unwrap();
+        assert_eq!(m.on_finished(7, NONCE, 0, "x"), None);
+        // Typing in another tab does not matter.
+        let mut m = Machine::default();
+        running(&mut m, "a");
+        m.on_typed(8);
+        assert!(m.on_finished(7, NONCE, 0, "x").is_some());
+    }
+
+    #[test]
+    fn without_the_flag_nothing_is_sent() {
+        let mut m = Machine::default();
+        proposed(&mut m, "a");
+        assert!(!m.returns_result("a"));
+        // A nonce is not even kept.
+        m.arm("a", NONCE.into());
+        m.decide("a", "once", NOW).unwrap();
+        m.on_run_approved("a", &tmp(), "npm test", NOW, false)
+            .unwrap();
+        assert_eq!(m.on_finished(7, NONCE, 0, "x"), None);
+        assert!(!m.view("a").unwrap().return_result);
+        // The flag on a free command (no recipe) does not count.
+        let mut p = pin("b");
+        p.return_result = true;
+        m.on_propose(p);
+        assert!(!m.returns_result("b"));
+    }
+
+    #[test]
+    fn a_run_that_changes_the_flag_is_withdrawn() {
+        // The bar did not say that output goes back.
+        let mut m = Machine::default();
+        proposed(&mut m, "a");
+        m.decide("a", "once", NOW).unwrap();
+        assert_eq!(m.on_run_approved("a", &tmp(), "npm test", NOW, true), None);
+        assert_eq!(m.state_of("a"), Some(State::Withdrawn));
+    }
+
+    #[test]
+    fn a_timed_run_reports_only_with_the_flag() {
+        let mut m = Machine::default();
+        m.on_timed_run("t", &tmp(), "npm test", "Tests", true)
+            .unwrap();
+        m.bind_tab("t", 4);
+        m.arm("t", NONCE.into());
+        assert!(m.view("t").unwrap().return_result);
+        assert!(m.on_finished(4, NONCE, 1, "x").is_some());
+        m.on_timed_run("u", &tmp(), "npm test", "Tests", false)
+            .unwrap();
+        m.bind_tab("u", 5);
+        m.arm("u", NONCE.into());
+        assert_eq!(m.on_finished(5, NONCE, 1, "x"), None);
+    }
+
+    #[test]
+    fn an_exit_code_or_an_output_out_of_range_is_refused() {
+        let mut m = Machine::default();
+        running(&mut m, "a");
+        assert_eq!(m.on_finished(7, NONCE, 1 << 40, "x"), None);
+        let mut m = Machine::default();
+        running(&mut m, "a");
+        let big = "x".repeat(MAX_OUTPUT_BYTES + 1);
+        assert_eq!(m.on_finished(7, NONCE, 0, &big), None);
     }
 
     fn proposed(m: &mut Machine, id: &str) {
@@ -526,12 +767,12 @@ mod tests {
         );
         assert_eq!(m.state_of("a"), Some(State::Decided("once".into())));
         assert_eq!(
-            m.on_run_approved("a", &tmp(), "npm test", NOW),
+            m.on_run_approved("a", &tmp(), "npm test", NOW, false),
             Some((7, "npm test".to_owned()))
         );
         assert_eq!(m.state_of("a"), Some(State::Running("once".into())));
         // A second RunApproved never writes again.
-        assert_eq!(m.on_run_approved("a", &tmp(), "npm test", NOW), None);
+        assert_eq!(m.on_run_approved("a", &tmp(), "npm test", NOW, false), None);
     }
 
     #[test]
@@ -578,7 +819,7 @@ mod tests {
     fn run_before_decide_is_refused() {
         let mut m = Machine::default();
         proposed(&mut m, "a");
-        assert_eq!(m.on_run_approved("a", &tmp(), "npm test", NOW), None);
+        assert_eq!(m.on_run_approved("a", &tmp(), "npm test", NOW, false), None);
         assert_eq!(m.state_of("a"), Some(State::Proposed));
     }
 
@@ -588,7 +829,7 @@ mod tests {
         proposed(&mut m, "a");
         m.decide("a", "deny", NOW).unwrap();
         assert_eq!(m.state_of("a"), Some(State::Denied));
-        assert_eq!(m.on_run_approved("a", &tmp(), "npm test", NOW), None);
+        assert_eq!(m.on_run_approved("a", &tmp(), "npm test", NOW, false), None);
         assert_eq!(m.state_of("a"), Some(State::Denied));
     }
 
@@ -598,13 +839,16 @@ mod tests {
         proposed(&mut m, "a");
         m.decide("a", "once", NOW).unwrap();
         // The clock passed expiry before the tick ran.
-        assert_eq!(m.on_run_approved("a", &tmp(), "npm test", LATER), None);
+        assert_eq!(
+            m.on_run_approved("a", &tmp(), "npm test", LATER, false),
+            None
+        );
         assert_eq!(m.state_of("a"), Some(State::Expired));
         // Through tick as well.
         proposed(&mut m, "b");
         m.decide("b", "once", NOW).unwrap();
         assert_eq!(m.tick(LATER), vec!["b".to_owned()]);
-        assert_eq!(m.on_run_approved("b", &tmp(), "npm test", NOW), None);
+        assert_eq!(m.on_run_approved("b", &tmp(), "npm test", NOW, false), None);
         assert_eq!(m.state_of("b"), Some(State::Expired));
     }
 
@@ -626,7 +870,8 @@ mod tests {
         let mut m = Machine::default();
         proposed(&mut m, "a");
         m.decide("a", "once", NOW).unwrap();
-        m.on_run_approved("a", &tmp(), "npm test", NOW).unwrap();
+        m.on_run_approved("a", &tmp(), "npm test", NOW, false)
+            .unwrap();
         proposed(&mut m, "b");
         m.decide("b", "deny", NOW).unwrap();
         assert!(m.tick(LATER * 2).is_empty());
@@ -644,10 +889,10 @@ mod tests {
             let mut m = Machine::default();
             proposed(&mut m, "a");
             m.decide("a", "once", NOW).unwrap();
-            assert_eq!(m.on_run_approved("a", &folder, &command, NOW), None);
+            assert_eq!(m.on_run_approved("a", &folder, &command, NOW, false), None);
             assert_eq!(m.state_of("a"), Some(State::Withdrawn));
             // And the right fields afterwards still do not run.
-            assert_eq!(m.on_run_approved("a", &tmp(), "npm test", NOW), None);
+            assert_eq!(m.on_run_approved("a", &tmp(), "npm test", NOW, false), None);
         }
     }
 
@@ -663,12 +908,13 @@ mod tests {
         proposed(&mut m, "b");
         m.decide("b", "once", NOW).unwrap();
         assert!(m.on_withdraw("b"));
-        assert_eq!(m.on_run_approved("b", &tmp(), "npm test", NOW), None);
+        assert_eq!(m.on_run_approved("b", &tmp(), "npm test", NOW, false), None);
 
         // A running proposal stays Running.
         proposed(&mut m, "c");
         m.decide("c", "once", NOW).unwrap();
-        m.on_run_approved("c", &tmp(), "npm test", NOW).unwrap();
+        m.on_run_approved("c", &tmp(), "npm test", NOW, false)
+            .unwrap();
         assert!(!m.on_withdraw("c"));
         assert_eq!(m.state_of("c"), Some(State::Running("once".into())));
     }
@@ -677,7 +923,7 @@ mod tests {
     fn unknown_ids_change_nothing() {
         let mut m = Machine::default();
         assert_eq!(m.decide("zz", "once", NOW), Err(DecideError::Unknown));
-        assert_eq!(m.on_run_approved("zz", &tmp(), "x", NOW), None);
+        assert_eq!(m.on_run_approved("zz", &tmp(), "x", NOW, false), None);
         assert!(!m.on_withdraw("zz"));
         assert!(m.tick(LATER).is_empty());
         assert!(!m.knows("zz"));
@@ -690,7 +936,7 @@ mod tests {
         proposed(&mut m, "a");
         m.decide("a", "once", NOW).unwrap();
         assert_eq!(m.on_tab_closed(7), vec!["a".to_owned()]);
-        assert_eq!(m.on_run_approved("a", &tmp(), "npm test", NOW), None);
+        assert_eq!(m.on_run_approved("a", &tmp(), "npm test", NOW, false), None);
         assert!(m.on_tab_closed(7).is_empty());
     }
 
@@ -702,7 +948,7 @@ mod tests {
             ProposeOutcome::Accepted { .. }
         ));
         m.decide("a", "once", NOW).unwrap();
-        assert_eq!(m.on_run_approved("a", &tmp(), "npm test", NOW), None);
+        assert_eq!(m.on_run_approved("a", &tmp(), "npm test", NOW, false), None);
     }
 
     #[test]
@@ -713,7 +959,7 @@ mod tests {
         assert_eq!(m.on_propose(p), ProposeOutcome::Refused(Reason::BadFolder));
         assert_eq!(m.state_of("a"), Some(State::Denied));
         assert_eq!(m.decide("a", "once", NOW), Err(DecideError::WrongState));
-        assert_eq!(m.on_run_approved("a", &tmp(), "npm test", NOW), None);
+        assert_eq!(m.on_run_approved("a", &tmp(), "npm test", NOW, false), None);
 
         for bad in ["", "   ", "a\r\nb", "a\u{1b}[2Jb", &"x".repeat(5000)] {
             let mut p = pin("c");
@@ -723,7 +969,9 @@ mod tests {
         }
         // A refused id is known: a later RunApproved with it is no timed run.
         assert!(m.knows("a"));
-        assert!(m.on_timed_run("a", &tmp(), "npm test", "x").is_none());
+        assert!(m
+            .on_timed_run("a", &tmp(), "npm test", "x", false)
+            .is_none());
     }
 
     #[test]
@@ -760,7 +1008,7 @@ mod tests {
     fn timed_run_opens_for_unknown_ids_only() {
         let mut m = Machine::default();
         let f = m
-            .on_timed_run("t1", &tmp(), "npm test", "Run tests")
+            .on_timed_run("t1", &tmp(), "npm test", "Run tests", false)
             .unwrap();
         assert_eq!(f, PathBuf::from(tmp()));
         m.bind_tab("t1", 3);
@@ -770,20 +1018,27 @@ mod tests {
         assert_eq!(v.label.as_deref(), Some("Run tests"));
         // The same id again is not a second run, and never runs via the
         // proposal path either.
-        assert!(m.on_timed_run("t1", &tmp(), "npm test", "x").is_none());
-        assert_eq!(m.on_run_approved("t1", &tmp(), "npm test", NOW), None);
+        assert!(m
+            .on_timed_run("t1", &tmp(), "npm test", "x", false)
+            .is_none());
+        assert_eq!(
+            m.on_run_approved("t1", &tmp(), "npm test", NOW, false),
+            None
+        );
     }
 
     #[test]
     fn timed_run_checks_folder_and_command() {
         let mut m = Machine::default();
-        assert!(m.on_timed_run("a", r"\\h\s", "ls", "l").is_none());
-        assert!(m.on_timed_run("b", r"\\?\C:\x", "ls", "l").is_none());
+        assert!(m.on_timed_run("a", r"\\h\s", "ls", "l", false).is_none());
+        assert!(m.on_timed_run("b", r"\\?\C:\x", "ls", "l", false).is_none());
         assert!(m
-            .on_timed_run("c", r"C:\no\such\folder\here", "ls", "l")
+            .on_timed_run("c", r"C:\no\such\folder\here", "ls", "l", false)
             .is_none());
-        assert!(m.on_timed_run("d", &tmp(), "ls\r\nrm x", "l").is_none());
-        assert!(m.on_timed_run("e", &tmp(), "", "l").is_none());
+        assert!(m
+            .on_timed_run("d", &tmp(), "ls\r\nrm x", "l", false)
+            .is_none());
+        assert!(m.on_timed_run("e", &tmp(), "", "l", false).is_none());
         // A refused timed run leaves no entry, so the id stays unknown.
         assert!(!m.knows("a"));
     }
@@ -793,12 +1048,12 @@ mod tests {
         let mut m = Machine::default();
         for i in 0..(MAX_ENTRIES + 20) {
             let id = format!("t{i}");
-            assert!(m.on_timed_run(&id, &tmp(), "ls", "l").is_some());
+            assert!(m.on_timed_run(&id, &tmp(), "ls", "l", false).is_some());
         }
         assert!(m.entries.len() <= MAX_ENTRIES);
         assert!(m.view("t0").is_none());
         assert!(m.knows("t0"));
-        assert!(m.on_timed_run("t0", &tmp(), "ls", "l").is_none());
+        assert!(m.on_timed_run("t0", &tmp(), "ls", "l", false).is_none());
     }
 
     #[test]
@@ -878,6 +1133,7 @@ mod tests {
                 recipe: None,
                 choices: vec!["once".into(), "deny".into()],
                 expires_at_ms: u64::MAX,
+                return_result: false,
             };
             let sent = propose.clone();
             let on_connected: pipe::win::OnConnected = Arc::new(move |stream| {
@@ -902,6 +1158,7 @@ mod tests {
                 recipe,
                 choices,
                 expires_at_ms,
+                return_result,
             } = read_frame(&mut &*client).unwrap()
             else {
                 panic!("expected a propose");
@@ -917,6 +1174,7 @@ mod tests {
                     recipe,
                     choices,
                     expires_at_ms,
+                    return_result,
                 });
                 assert!(matches!(out, ProposeOutcome::Accepted { .. }));
                 m.bind_tab(&id, 1);

@@ -4,13 +4,16 @@
 //! back. A Decision is kept only for a proposal that is waiting for it
 //! (`expect`), under that proposal's id, and the first one wins. A Decision
 //! for an id nobody waits for (an unknown id, or a proposal whose deadline
-//! has passed) is dropped.
+//! has passed) is dropped. A RunFinished goes to `run_result.rs`, which
+//! knows which commands may report one.
 
 use pipe::Message;
 use std::collections::HashMap;
 use std::io::Write;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
+
+use crate::run_result::RunResults;
 
 /// At most this many proposals wait for a decision at once.
 const MAX_WAITING: usize = 16;
@@ -229,10 +232,30 @@ impl Terminal for PipeHub {
     }
 }
 
+/// One message from a Terminal.
+fn on_message(hub: &PipeHub, results: &Arc<RunResults>, msg: Message) {
+    match msg {
+        Message::Decision { id, choice } => {
+            hub.push_decision(id, choice);
+        }
+        Message::RunFinished {
+            id,
+            exit_code,
+            tail,
+        } => results.finished(&id, exit_code, &tail),
+        // Other messages carry no behaviour yet.
+        _ => {}
+    }
+}
+
 /// Binds the pipe and serves it on a background thread. A failed bind (the
 /// name is taken) is logged as a refusal and the Agent runs on without a pipe.
 #[cfg(windows)]
-pub fn start_server(hub: Arc<PipeHub>, log: Option<Arc<crate::activity_log::ActivityLog>>) {
+pub fn start_server(
+    hub: Arc<PipeHub>,
+    results: Arc<RunResults>,
+    log: Option<Arc<crate::activity_log::ActivityLog>>,
+) {
     use crate::activity_log::Event;
     use pipe::win::{pipe_name, sibling_exe, Server};
     use pipe::{read_frame, FrameError};
@@ -269,11 +292,7 @@ pub fn start_server(hub: Arc<PipeHub>, log: Option<Arc<crate::activity_log::Acti
         // This runs on the client's own thread: read until it drops.
         loop {
             match read_frame(&mut &*stream) {
-                Ok(Message::Decision { id, choice }) => {
-                    hub.push_decision(id, choice);
-                }
-                // Other messages carry no behaviour yet.
-                Ok(_) => {}
+                Ok(msg) => on_message(&hub, &results, msg),
                 Err(FrameError::BadJson) => {}
                 Err(_) => break,
             }
@@ -312,6 +331,54 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn a_finish_reaches_the_results_and_a_decision_the_wait() {
+        struct Lab(Mutex<Vec<serde_json::Value>>);
+        impl crate::machine_call::MachineTransport for Lab {
+            fn call(
+                &self,
+                _: &str,
+                body: &serde_json::Value,
+            ) -> Result<(u16, serde_json::Value), String> {
+                self.0.lock().unwrap().push(body.clone());
+                Ok((200, serde_json::Value::Null))
+            }
+        }
+        let (hub, results) = (PipeHub::new(), Arc::new(RunResults::new(None)));
+        hub.expect_decision("a");
+        on_message(
+            &hub,
+            &results,
+            Message::Decision {
+                id: "a".into(),
+                choice: "once".into(),
+            },
+        );
+        assert_eq!(
+            hub.take_decision("a", Instant::now()).as_deref(),
+            Some("once")
+        );
+        let lab = Arc::new(Lab(Mutex::new(Vec::new())));
+        let as_lab = Arc::clone(&lab) as Arc<dyn crate::machine_call::MachineTransport>;
+        results.expect("a");
+        for id in ["a", "unknown"] {
+            results.accepted(id, &as_lab);
+            on_message(
+                &hub,
+                &results,
+                Message::RunFinished {
+                    id: id.into(),
+                    exit_code: 3,
+                    tail: "x".into(),
+                },
+            );
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        let sent = lab.0.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["commandId"], "a");
     }
 
     #[test]

@@ -19,9 +19,12 @@
 //!
 //! [`hash`] is the lowercase hex SHA-256 of `serde_json::to_string` of the
 //! recipe. The field order is the declared order and is part of the format:
-//! recipe (name, title, folder, command, params, admin), param (name, kind,
-//! choices; omitted when none). Changing it changes every hash, so it is a
-//! version bump.
+//! recipe (name, title, folder, command, params, admin, returnResult;
+//! omitted when off), param (name, kind, choices; omitted when none).
+//! Changing it changes every hash, so it is a version bump. returnResult
+//! came later and is left out when off, so a recipe that does not use it
+//! keeps its hash and its timed approvals. Turning it on changes the hash:
+//! no approval given before covers sending output.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -70,6 +73,14 @@ pub struct Recipe {
     /// Marks a recipe whose approval is always "once".
     #[serde(default)]
     pub admin: bool,
+    /// Sends the exit code and the last lines of the output back to the Lab.
+    /// Off unless the person turns it on in the Recipes window.
+    #[serde(default, skip_serializing_if = "is_off")]
+    pub return_result: bool,
+}
+
+fn is_off(b: &bool) -> bool {
+    !*b
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -553,6 +564,7 @@ mod tests {
             command: command.to_owned(),
             params,
             admin: false,
+            return_result: false,
         }
     }
 
@@ -1019,6 +1031,9 @@ mod tests {
         v.admin = true;
         variants.push(v);
         let mut v = base.clone();
+        v.return_result = true;
+        variants.push(v);
+        let mut v = base.clone();
         v.params[0].name = "z".to_owned();
         variants.push(v);
         let mut v = base.clone();
@@ -1034,6 +1049,38 @@ mod tests {
         for v in &variants {
             assert!(seen.insert(hash(v)), "a field change kept the hash");
         }
+    }
+
+    #[test]
+    fn return_result_is_off_by_default_and_then_not_in_the_hash() {
+        // A recipe as an earlier version wrote it, in the hash's form.
+        let old =
+            r#"{"name":"t","title":"T","folder":"C:\\x","command":"ls","params":[],"admin":false}"#;
+        let r: Recipe = serde_json::from_str(old).unwrap();
+        assert!(!r.return_result);
+        // Byte for byte the same text, so the same hash as before.
+        assert_eq!(serde_json::to_string(&r).unwrap(), old);
+        let on = Recipe {
+            return_result: true,
+            ..r.clone()
+        };
+        assert_ne!(hash(&on), hash(&r));
+        let text = serde_json::to_string(&on).unwrap();
+        assert!(text.ends_with(r#","returnResult":true}"#), "{text}");
+        assert_eq!(serde_json::from_str::<Recipe>(&text).unwrap(), on);
+    }
+
+    #[test]
+    fn an_old_recipes_file_loads_with_return_result_off() {
+        let home = temp("old-file-home");
+        fs::write(
+            home.join(RECIPES_FILE),
+            r#"{"version":1,"recipes":[{"name":"t","title":"T","folder":"C:\\x","command":"ls","params":[],"admin":true}]}"#,
+        )
+        .unwrap();
+        let v = load(&home);
+        assert!(!v.damaged);
+        assert!(v.recipes[0].admin && !v.recipes[0].return_result);
     }
 
     #[test]
