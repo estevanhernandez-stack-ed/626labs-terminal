@@ -9,6 +9,12 @@
   </head>
   <body>
     <header class="bar"><span class="title">626 Labs Terminal</span></header>
+    <nav class="tabs" id="tabs">
+      <div class="tab-list" id="tab-list" role="tablist"></div>
+      <button type="button" class="new-tab" id="new-tab" title="New tab (Ctrl+Shift+T)" aria-label="New tab">+</button>
+      <select id="shell-pick" class="shell-pick" title="Shell for new tabs" aria-label="Shell for new tabs"></select>
+    </nav>
+    <div class="notice" id="notice" role="status" hidden></div>
     <main id="term"></main>
     <script src="vendor/xterm.js"></script>
     <script src="vendor/addon-fit.js"></script>

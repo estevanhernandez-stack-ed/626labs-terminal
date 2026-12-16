@@ -1,13 +1,25 @@
 //! Shells on ConPTY through portable-pty. A tab is one shell. Output goes to
 //! the window as the `pty-output` event; input is only what the person types.
 
+use crate::folder::check_folder;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
+
+#[derive(Clone, Serialize)]
+struct Exited {
+    id: u32,
+}
+
+#[derive(Clone, Serialize)]
+pub struct Spawned {
+    pub id: u32,
+    pub folder: String,
+}
 
 #[derive(Clone, Serialize)]
 struct Output {
@@ -27,31 +39,122 @@ pub struct Sessions {
     tabs: Mutex<HashMap<u32, Tab>>,
 }
 
-/// Picks the shell: pwsh.exe on PATH, else pwsh.exe under ProgramFiles, else
-/// powershell.exe. The caller passes the PATH and ProgramFiles values.
-pub fn choose_shell(path: Option<&str>, program_files: Option<&str>) -> PathBuf {
+/// One shell this machine has. `id` is the only thing the window may send.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shell {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub path: PathBuf,
+}
+
+#[derive(Clone, Serialize)]
+pub struct ShellInfo {
+    pub id: &'static str,
+    pub label: &'static str,
+}
+
+/// Lists the shells found on this machine, in picker order: PowerShell 7
+/// (pwsh.exe on PATH, else under ProgramFiles), Windows PowerShell, Command
+/// Prompt. The caller passes the PATH, ProgramFiles and SystemRoot values.
+pub fn list_shells(
+    path: Option<&str>,
+    program_files: Option<&str>,
+    system_root: Option<&str>,
+) -> Vec<Shell> {
+    let mut out = Vec::new();
+    let mut pwsh: Option<PathBuf> = None;
     if let Some(path) = path {
         for dir in path.split(';').filter(|d| !d.is_empty()) {
             let candidate = Path::new(dir).join("pwsh.exe");
             if candidate.is_file() {
-                return candidate;
+                pwsh = Some(candidate);
+                break;
             }
         }
     }
-    if let Some(pf) = program_files {
-        let candidate = Path::new(pf).join("PowerShell").join("7").join("pwsh.exe");
-        if candidate.is_file() {
-            return candidate;
+    if pwsh.is_none() {
+        if let Some(pf) = program_files {
+            let candidate = Path::new(pf).join("PowerShell").join("7").join("pwsh.exe");
+            if candidate.is_file() {
+                pwsh = Some(candidate);
+            }
         }
     }
-    PathBuf::from("powershell.exe")
+    if let Some(path) = pwsh {
+        out.push(Shell {
+            id: "pwsh",
+            label: "PowerShell 7",
+            path,
+        });
+    }
+    if let Some(root) = system_root {
+        let sys = Path::new(root).join("System32");
+        let ps = sys
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        if ps.is_file() {
+            out.push(Shell {
+                id: "powershell",
+                label: "Windows PowerShell",
+                path: ps,
+            });
+        }
+        let cmd = sys.join("cmd.exe");
+        if cmd.is_file() {
+            out.push(Shell {
+                id: "cmd",
+                label: "Command Prompt",
+                path: cmd,
+            });
+        }
+    }
+    out
 }
 
-fn start_folder(folder: Option<String>) -> Option<PathBuf> {
-    folder
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from))
-        .filter(|p| p.is_dir())
+fn shells_here() -> Vec<Shell> {
+    list_shells(
+        std::env::var("PATH").ok().as_deref(),
+        std::env::var("ProgramFiles").ok().as_deref(),
+        std::env::var("SystemRoot").ok().as_deref(),
+    )
+}
+
+pub fn shell_infos() -> Vec<ShellInfo> {
+    shells_here()
+        .into_iter()
+        .map(|s| ShellInfo {
+            id: s.id,
+            label: s.label,
+        })
+        .collect()
+}
+
+/// Picks a shell by id from the list only; no id means the first one found.
+/// With nothing found it falls back to powershell.exe by name.
+fn pick_shell(shells: &[Shell], id: Option<&str>) -> Result<PathBuf, String> {
+    match id {
+        Some(id) => shells
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| s.path.clone())
+            .ok_or_else(|| "unknown shell".to_owned()),
+        None => Ok(shells
+            .first()
+            .map(|s| s.path.clone())
+            .unwrap_or_else(|| PathBuf::from("powershell.exe"))),
+    }
+}
+
+/// The folder a tab starts in: a checked folder, else the user profile.
+fn start_folder(folder: Option<&str>) -> Result<PathBuf, String> {
+    match folder {
+        Some(raw) => check_folder(raw).map_err(|r| r.message().to_owned()),
+        None => std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .ok_or_else(|| "no user profile folder".to_owned()),
+    }
 }
 
 /// Splits bytes into the longest valid UTF-8 prefix, lossy where bytes are
@@ -88,9 +191,12 @@ impl Sessions {
         &self,
         app: AppHandle,
         folder: Option<String>,
+        shell: Option<String>,
         cols: u16,
         rows: u16,
-    ) -> Result<u32, String> {
+    ) -> Result<Spawned, String> {
+        let shell = pick_shell(&shells_here(), shell.as_deref())?;
+        let dir = start_folder(folder.as_deref())?;
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows: rows.max(1),
@@ -99,14 +205,8 @@ impl Sessions {
                 pixel_height: 0,
             })
             .map_err(|e| e.to_string())?;
-        let shell = choose_shell(
-            std::env::var("PATH").ok().as_deref(),
-            std::env::var("ProgramFiles").ok().as_deref(),
-        );
         let mut cmd = CommandBuilder::new(shell);
-        if let Some(dir) = start_folder(folder) {
-            cmd.cwd(dir);
-        }
+        cmd.cwd(&dir);
         let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
@@ -126,6 +226,26 @@ impl Sessions {
             },
         );
 
+        let watcher = app.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let sessions = watcher.state::<Sessions>();
+            let mut tabs = match sessions.tabs.lock() {
+                Ok(t) => t,
+                Err(_) => break,
+            };
+            match tabs.get_mut(&id) {
+                None => break,
+                Some(tab) => {
+                    if matches!(tab.child.try_wait(), Ok(Some(_))) {
+                        drop(tabs);
+                        let _ = watcher.emit("pty-exit", Exited { id });
+                        break;
+                    }
+                }
+            }
+        });
+
         std::thread::spawn(move || {
             let mut raw = [0u8; 8192];
             let mut pending: Vec<u8> = Vec::new();
@@ -143,7 +263,10 @@ impl Sessions {
                 }
             }
         });
-        Ok(id)
+        Ok(Spawned {
+            id,
+            folder: dir.to_string_lossy().into_owned(),
+        })
     }
 
     pub fn write(&self, id: u32, data: &[u8]) -> Result<(), String> {
@@ -193,16 +316,41 @@ mod tests {
         fs::write(dir.join("pwsh.exe"), b"").unwrap();
     }
 
+    fn fake_system(root: &Path) {
+        let sys = root.join("System32");
+        fs::create_dir_all(sys.join("WindowsPowerShell").join("v1.0")).unwrap();
+        fs::write(
+            sys.join("WindowsPowerShell")
+                .join("v1.0")
+                .join("powershell.exe"),
+            b"",
+        )
+        .unwrap();
+        fs::write(sys.join("cmd.exe"), b"").unwrap();
+    }
+
+    fn ids(shells: &[Shell]) -> Vec<&'static str> {
+        shells.iter().map(|s| s.id).collect()
+    }
+
     #[test]
-    fn pwsh_on_path_wins() {
+    fn pwsh_on_path_wins_and_the_list_has_three() {
         let t = tempfile_dir("path");
         let bin = t.join("bin");
         fake_pwsh(&bin);
         let pf = t.join("pf");
         fake_pwsh(&pf.join("PowerShell").join("7"));
+        let win = t.join("win");
+        fake_system(&win);
         let path = format!("C:\\nowhere;{}", bin.display());
-        let got = choose_shell(Some(&path), Some(pf.to_str().unwrap()));
-        assert_eq!(got, bin.join("pwsh.exe"));
+        let got = list_shells(
+            Some(&path),
+            Some(pf.to_str().unwrap()),
+            Some(win.to_str().unwrap()),
+        );
+        assert_eq!(ids(&got), ["pwsh", "powershell", "cmd"]);
+        assert_eq!(got[0].path, bin.join("pwsh.exe"));
+        assert_eq!(got[0].label, "PowerShell 7");
     }
 
     #[test]
@@ -210,16 +358,49 @@ mod tests {
         let t = tempfile_dir("pf");
         let pf = t.join("pf");
         fake_pwsh(&pf.join("PowerShell").join("7"));
-        let got = choose_shell(Some("C:\\nowhere"), Some(pf.to_str().unwrap()));
-        assert_eq!(got, pf.join("PowerShell").join("7").join("pwsh.exe"));
+        let got = list_shells(Some("C:\\nowhere"), Some(pf.to_str().unwrap()), None);
+        assert_eq!(ids(&got), ["pwsh"]);
+        assert_eq!(
+            got[0].path,
+            pf.join("PowerShell").join("7").join("pwsh.exe")
+        );
     }
 
     #[test]
-    fn windows_powershell_is_the_fallback() {
+    fn only_shells_that_exist_are_listed() {
         let t = tempfile_dir("none");
-        let got = choose_shell(Some("C:\\nowhere"), Some(t.to_str().unwrap()));
-        assert_eq!(got, PathBuf::from("powershell.exe"));
-        assert_eq!(choose_shell(None, None), PathBuf::from("powershell.exe"));
+        let win = t.join("win");
+        fake_system(&win);
+        let got = list_shells(
+            Some("C:\\nowhere"),
+            Some(t.to_str().unwrap()),
+            Some(win.to_str().unwrap()),
+        );
+        assert_eq!(ids(&got), ["powershell", "cmd"]);
+        assert!(list_shells(None, None, None).is_empty());
+        let empty = t.join("empty");
+        fs::create_dir_all(&empty).unwrap();
+        assert!(list_shells(None, None, Some(empty.to_str().unwrap())).is_empty());
+    }
+
+    #[test]
+    fn a_shell_is_picked_by_listed_id_only() {
+        let shells = vec![Shell {
+            id: "cmd",
+            label: "Command Prompt",
+            path: PathBuf::from("C:\\x\\cmd.exe"),
+        }];
+        assert_eq!(
+            pick_shell(&shells, Some("cmd")),
+            Ok(PathBuf::from("C:\\x\\cmd.exe"))
+        );
+        assert!(pick_shell(&shells, Some("pwsh")).is_err());
+        assert!(pick_shell(&shells, Some("C:\\evil.exe")).is_err());
+        assert_eq!(
+            pick_shell(&shells, None),
+            Ok(PathBuf::from("C:\\x\\cmd.exe"))
+        );
+        assert_eq!(pick_shell(&[], None), Ok(PathBuf::from("powershell.exe")));
     }
 
     #[test]

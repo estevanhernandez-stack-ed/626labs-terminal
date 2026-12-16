@@ -20,3 +20,20 @@ body { display: flex; flex-direction: column; }
 .title { font-family: var(--font-display); font-size: 0.8rem; color: var(--fg-3); letter-spacing: 0.04em; }
 #term { flex: 1 1 auto; min-height: 0; padding: 6px 0 0 8px; }
 #term .xterm { height: 100%; }
+.tabs { flex: 0 0 auto; display: flex; align-items: stretch; height: 30px; background: var(--bg-1); border-bottom: 1px solid var(--border-1); }
+.tab-list { display: flex; min-width: 0; overflow: hidden; }
+.tab { display: flex; align-items: center; gap: 0.4rem; max-width: 180px; min-width: 60px; padding: 0 0.5rem 0 0.75rem; font-family: var(--font-display); font-size: 0.78rem; color: var(--fg-3); cursor: pointer; border-right: 1px solid var(--border-1); border-bottom: 2px solid transparent; }
+.tab.active { color: var(--fg-1); background: var(--bg-0); border-bottom-color: var(--cyan); }
+.tab .tab-title { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab .tab-close { flex: 0 0 auto; border: 0; background: transparent; color: inherit; font-size: 0.8rem; line-height: 1; padding: 2px 5px; border-radius: 3px; cursor: pointer; }
+.tab .tab-close:hover { background: var(--border-1); color: var(--magenta); }
+.new-tab, .shell-pick { align-self: center; margin-left: 0.25rem; height: 22px; border: 1px solid var(--border-1); background: var(--bg-0); color: var(--fg-1); border-radius: 4px; font-family: var(--font-display); font-size: 0.78rem; cursor: pointer; }
+.new-tab { width: 24px; padding: 0; }
+.new-tab:hover, .shell-pick:hover { border-color: var(--cyan); }
+.shell-pick { max-width: 150px; }
+.notice { flex: 0 0 auto; padding: 0.35rem 0.75rem; font-family: var(--font-display); font-size: 0.8rem; color: var(--fg-1); background: rgba(242, 47, 137, 0.18); border-bottom: 1px solid var(--magenta); cursor: pointer; }
+.notice[hidden] { display: none; }
+#term { position: relative; }
+#term .pane { position: absolute; inset: 6px 0 0 8px; }
+#term .pane.hidden { display: none; }
+#term .pane .xterm { height: 100%; }
