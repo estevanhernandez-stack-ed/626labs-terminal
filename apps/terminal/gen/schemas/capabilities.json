@@ -1,1 +1,0 @@
-{"default":{"identifier":"default","description":"The terminal window. Core defaults only: events for shell output, and the app's own pty commands.","local":true,"windows":["main"],"permissions":["core:default"]}}
