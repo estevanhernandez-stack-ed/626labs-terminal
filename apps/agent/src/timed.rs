@@ -251,21 +251,25 @@ pub fn duration_ms(choice: &str) -> Option<u64> {
 }
 
 /// Whole days left, rounded UP: a 7-day grant just made shows 7, not 6.
-/// Under one full day is 0, which reads "less than a day left".
+/// Under one hour is 0, which reads "less than an hour left".
+const HOUR_MS: u64 = 3_600_000;
+
 pub fn days_left(expires_at_ms: u64, now: u64) -> u64 {
     let left = expires_at_ms.saturating_sub(now);
-    if left < DAY_MS {
+    // Round up, so a grant just made reads its full length. Under an hour
+    // is 0, said as "less than an hour left".
+    if left < HOUR_MS {
         0
     } else {
         left.div_ceil(DAY_MS)
     }
 }
 
-/// The words for a day count: "less than a day left", "1 day left", "N days left".
+/// The words for a day count: "less than an hour left", "1 day left", "N days left".
 /// The one shared wording for the toast, the reply and the approvals view.
 pub fn days_left_words(days: u64) -> String {
     match days {
-        0 => "less than a day left".to_owned(),
+        0 => "less than an hour left".to_owned(),
         1 => "1 day left".to_owned(),
         n => format!("{n} days left"),
     }
@@ -953,7 +957,7 @@ mod tests {
         );
         assert_eq!(
             run_toast_text("x", 0),
-            "Ran x under your approval, less than a day left"
+            "Ran x under your approval, less than an hour left"
         );
         assert_eq!(days_left(NOW + 3 * DAY_MS + 5, NOW), 4);
         assert_eq!(days_left(NOW - 1, NOW), 0);
@@ -967,7 +971,10 @@ mod tests {
         }
         assert_eq!(days_left(NOW + 7 * DAY_MS - 1000, NOW), 7);
         let words = |ms| days_left_words(days_left(NOW + ms, NOW));
-        assert_eq!(words(23 * 3_600_000), "less than a day left");
+        assert_eq!(words(23 * HOUR_MS), "1 day left");
+        assert_eq!(words(HOUR_MS), "1 day left");
+        assert_eq!(words(HOUR_MS - 1), "less than an hour left");
+        assert_eq!(words(DAY_MS - 1), "1 day left");
         assert_eq!(words(DAY_MS), "1 day left");
         assert_eq!(words(DAY_MS + 1), "2 days left");
         assert_eq!(words(7 * DAY_MS - 1), "7 days left");
