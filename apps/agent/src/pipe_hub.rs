@@ -1,21 +1,33 @@
 //! The Agent's end of the local pipe to the Terminal (crates/pipe).
 //!
-//! The hub holds the connected Terminal clients and a queue of the decisions
-//! they send back. Behaviour on messages comes later: now it only answers the
-//! hello (inside the pipe crate), keeps the clients, and queues Decisions.
+//! The hub holds the connected Terminal clients and the decisions they send
+//! back. A Decision is kept only for a proposal that is waiting for it
+//! (`expect`), under that proposal's id, and the first one wins. A Decision
+//! for an id nobody waits for (an unknown id, or a proposal whose deadline
+//! has passed) is dropped.
 
 use pipe::Message;
+use std::collections::HashMap;
 use std::io::Write;
-use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-/// A choice the Terminal sent for a proposal. The choice is already one of
-/// the five valid words.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Decision {
-    pub id: String,
-    pub choice: String,
+/// At most this many proposals wait for a decision at once.
+const MAX_WAITING: usize = 16;
+
+/// What the command flow needs from the Terminal link. `PipeHub` is the real
+/// one; tests use a fake.
+pub trait Terminal: Send + Sync {
+    /// A Terminal is connected, starting it when needed, within `wait`.
+    fn ensure(&self, wait: Duration) -> bool;
+    /// Sends one message. False when no Terminal took it.
+    fn send(&self, msg: &Message) -> bool;
+    /// Starts waiting for the decision on `id`. Call before sending the
+    /// Propose, so a fast answer is not lost.
+    fn expect(&self, id: &str);
+    /// The choice for `id`, waiting until `deadline`. Ends the wait: a
+    /// Decision that arrives later is dropped. `None` when none came.
+    fn wait_decision(&self, id: &str, deadline: Instant) -> Option<String>;
 }
 
 type Writer = Arc<Mutex<Box<dyn Write + Send>>>;
@@ -30,8 +42,9 @@ struct Clients {
 pub struct PipeHub {
     clients: Mutex<Clients>,
     changed: Condvar,
-    tx: Sender<Decision>,
-    rx: Mutex<Receiver<Decision>>,
+    /// Proposal id to its choice, once it came. Present means "waiting".
+    decisions: Mutex<HashMap<String, Option<String>>>,
+    arrived: Condvar,
 }
 
 impl Default for PipeHub {
@@ -42,12 +55,11 @@ impl Default for PipeHub {
 
 impl PipeHub {
     pub fn new() -> Self {
-        let (tx, rx) = channel();
         Self {
             clients: Mutex::new(Clients::default()),
             changed: Condvar::new(),
-            tx,
-            rx: Mutex::new(rx),
+            decisions: Mutex::new(HashMap::new()),
+            arrived: Condvar::new(),
         }
     }
 
@@ -93,18 +105,51 @@ impl PipeHub {
         }
     }
 
-    /// Queues a Decision from the Terminal. A choice outside the five words
-    /// is dropped.
+    /// Starts waiting for the decision on `id`. False when too many wait.
+    pub fn expect_decision(&self, id: &str) -> bool {
+        let mut d = self.decisions.lock().unwrap();
+        if d.len() >= MAX_WAITING && !d.contains_key(id) {
+            return false;
+        }
+        d.insert(id.to_owned(), None);
+        true
+    }
+
+    /// Keeps a Decision from the Terminal for the proposal waiting on `id`.
+    /// A choice outside the five words, an id nobody waits for, and a second
+    /// Decision for the same id are dropped.
     pub fn push_decision(&self, id: String, choice: String) -> bool {
         if !pipe::is_valid_choice(&choice) {
             return false;
         }
-        self.tx.send(Decision { id, choice }).is_ok()
+        let mut d = self.decisions.lock().unwrap();
+        match d.get_mut(&id) {
+            Some(slot @ None) => {
+                *slot = Some(choice);
+                self.arrived.notify_all();
+                true
+            }
+            _ => false,
+        }
     }
 
-    /// The next Decision, waiting up to `wait`. For the items that act on them.
-    pub fn next_decision(&self, wait: Duration) -> Option<Decision> {
-        self.rx.lock().unwrap().recv_timeout(wait).ok()
+    /// The choice for `id`, waiting until `deadline`. The wait ends here
+    /// either way: later Decisions for `id` are dropped.
+    pub fn take_decision(&self, id: &str, deadline: Instant) -> Option<String> {
+        let mut d = self.decisions.lock().unwrap();
+        loop {
+            match d.get(id) {
+                None => return None,
+                Some(Some(_)) => return d.remove(id).flatten(),
+                Some(None) => {}
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                d.remove(id);
+                return None;
+            }
+            d = self.arrived.wait_timeout(d, left).unwrap().0;
+        }
     }
 
     /// Waits up to `wait` for a client. True when one is connected.
@@ -147,6 +192,26 @@ impl PipeHub {
             },
             timeout,
         )
+    }
+}
+
+impl Terminal for PipeHub {
+    #[cfg(windows)]
+    fn ensure(&self, wait: Duration) -> bool {
+        self.ensure_terminal(wait)
+    }
+    #[cfg(not(windows))]
+    fn ensure(&self, _wait: Duration) -> bool {
+        self.connected()
+    }
+    fn send(&self, msg: &Message) -> bool {
+        PipeHub::send(self, msg)
+    }
+    fn expect(&self, id: &str) {
+        self.expect_decision(id);
+    }
+    fn wait_decision(&self, id: &str, deadline: Instant) -> Option<String> {
+        self.take_decision(id, deadline)
     }
 }
 
@@ -254,18 +319,47 @@ mod tests {
     }
 
     #[test]
-    fn decisions_are_queued_and_bad_choices_dropped() {
+    fn a_decision_is_routed_by_id_and_the_first_wins() {
         let hub = PipeHub::new();
+        // Nobody waits yet: dropped.
+        assert!(!hub.push_decision("p".into(), "once".into()));
+        assert!(hub.expect_decision("p"));
+        assert!(hub.expect_decision("q"));
         assert!(!hub.push_decision("p".into(), "forever".into()));
         assert!(hub.push_decision("p".into(), "7d".into()));
+        assert!(!hub.push_decision("p".into(), "deny".into()));
+        let soon = Instant::now() + Duration::from_millis(50);
+        // q's waiter is not handed p's decision.
+        assert_eq!(hub.take_decision("q", soon), None);
+        assert_eq!(hub.take_decision("p", soon), Some("7d".into()));
+        // Taken once only.
+        assert_eq!(hub.take_decision("p", soon), None);
+    }
+
+    #[test]
+    fn a_decision_after_the_deadline_is_dropped() {
+        let hub = PipeHub::new();
+        assert!(hub.expect_decision("p"));
+        assert_eq!(hub.take_decision("p", Instant::now()), None);
+        assert!(!hub.push_decision("p".into(), "once".into()));
+        // And the waiter, if it asks again, finds nothing.
         assert_eq!(
-            hub.next_decision(Duration::from_millis(10)),
-            Some(Decision {
-                id: "p".into(),
-                choice: "7d".into()
-            })
+            hub.take_decision("p", Instant::now() + Duration::from_millis(10)),
+            None
         );
-        assert_eq!(hub.next_decision(Duration::from_millis(10)), None);
+    }
+
+    #[test]
+    fn a_waiting_proposal_wakes_on_its_decision() {
+        let hub = Arc::new(PipeHub::new());
+        assert!(hub.expect_decision("p"));
+        let h2 = Arc::clone(&hub);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            h2.push_decision("p".into(), "once".into());
+        });
+        let got = hub.take_decision("p", Instant::now() + Duration::from_secs(5));
+        assert_eq!(got, Some("once".into()));
     }
 
     #[test]

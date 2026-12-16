@@ -28,12 +28,14 @@ pub const FINISHED_FILE: &str = "finished.json";
 /// How many finished ids are kept.
 pub const FINISHED_KEEP: usize = 500;
 /// The actions this Agent can run, sent with each heartbeat.
-pub const CAPABILITIES: [&str; 5] = [
+pub const CAPABILITIES: [&str; 7] = [
     "showNotification",
     "askUser",
     "openFile",
     "openTerminal",
     "showReport",
+    "proposeCommand",
+    "runRecipe",
 ];
 
 /// The loop's intervals. The defaults are the build plan's; tests shorten them.
