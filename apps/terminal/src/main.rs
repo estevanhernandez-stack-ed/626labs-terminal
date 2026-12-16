@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agent_link;
+mod approval;
 mod folder;
 mod pty;
 mod vendor;
@@ -47,7 +48,7 @@ fn startup_info(startup: State<'_, Startup>) -> Startup {
 
 #[tauri::command]
 fn agent_link_status(link: State<'_, agent_link::LinkState>) -> bool {
-    link.0.load(std::sync::atomic::Ordering::SeqCst)
+    link.up.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 #[tauri::command]
@@ -83,8 +84,61 @@ fn pty_resize(sessions: State<'_, Sessions>, id: u32, cols: u16, rows: u16) -> R
 }
 
 #[tauri::command]
-fn pty_kill(sessions: State<'_, Sessions>, id: u32) {
+fn pty_kill(
+    app: tauri::AppHandle,
+    sessions: State<'_, Sessions>,
+    approvals: State<'_, approval::Approvals>,
+    id: u32,
+) {
     sessions.kill(id);
+    // A proposal waiting on this tab can no longer run.
+    let changed = approvals
+        .0
+        .lock()
+        .map(|mut m| m.on_tab_closed(id))
+        .unwrap_or_default();
+    agent_link::emit_states(&app, &changed);
+}
+
+/// The person's answer to an approval bar. The decision logic is in
+/// `approval.rs`; this only sends the Decision it returns.
+#[tauri::command]
+fn approval_decide(
+    app: tauri::AppHandle,
+    approvals: State<'_, approval::Approvals>,
+    link: State<'_, agent_link::LinkState>,
+    id: String,
+    choice: String,
+) -> Result<(), String> {
+    let result = approval_decide_inner(&approvals, &link, &id, &choice);
+    agent_link::emit_states(&app, std::slice::from_ref(&id));
+    result
+}
+
+#[cfg(windows)]
+fn approval_decide_inner(
+    approvals: &approval::Approvals,
+    link: &agent_link::LinkState,
+    id: &str,
+    choice: &str,
+) -> Result<(), String> {
+    let stream = link
+        .stream
+        .lock()
+        .map_err(|_| "link unavailable".to_owned())?
+        .clone()
+        .ok_or_else(|| "The Agent is not connected.".to_owned())?;
+    approval::decide_and_send(approvals, id, choice, approval::now_ms(), &mut &*stream)
+}
+
+#[cfg(not(windows))]
+fn approval_decide_inner(
+    _approvals: &approval::Approvals,
+    _link: &agent_link::LinkState,
+    _id: &str,
+    _choice: &str,
+) -> Result<(), String> {
+    Err("The Agent is not connected.".to_owned())
 }
 
 fn main() {
@@ -108,9 +162,11 @@ fn main() {
         }))
         .manage(Sessions::default())
         .manage(agent_link::LinkState::default())
+        .manage(approval::Approvals::default())
         .setup(|app| {
             let state = app.state::<agent_link::LinkState>().inner().clone();
             agent_link::start(app.handle().clone(), state);
+            agent_link::start_ticker(app.handle().clone());
             Ok(())
         })
         .manage(startup_from(&args))
@@ -122,6 +178,7 @@ fn main() {
             pty_shells,
             startup_info,
             agent_link_status,
+            approval_decide,
             close_window
         ])
         .on_window_event(|window, event| {

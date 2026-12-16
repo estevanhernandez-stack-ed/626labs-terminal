@@ -7,6 +7,7 @@
   --fg-3: #a4aebd;
   --cyan: #17d4fa;
   --magenta: #f22f89;
+  --teal: #2ee6c9;
   --border-1: rgba(255, 255, 255, 0.08);
   --gradient: linear-gradient(135deg, var(--cyan) 0%, var(--magenta) 100%);
   --font-display: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
@@ -38,5 +39,22 @@ body { display: flex; flex-direction: column; }
 .notice[hidden] { display: none; }
 #term { position: relative; }
 #term .pane { position: absolute; inset: 6px 0 0 8px; }
+#term .pane { display: flex; flex-direction: column; }
 #term .pane.hidden { display: none; }
+#term .pane .term-host { flex: 1 1 auto; min-height: 0; }
 #term .pane .xterm { height: 100%; }
+.approval { flex: 0 0 auto; margin: 0 8px 6px 0; padding: 0.55rem 0.75rem; background: var(--bg-1); border: 1px solid var(--border-1); border-left: 4px solid var(--magenta); border-radius: 4px; font-family: var(--font-display); font-size: 0.85rem; outline: none; }
+.approval.ok { border-left-color: var(--teal); }
+.approval.ended { border-left-color: var(--fg-3); }
+.approval .ap-head { color: var(--fg-1); }
+.approval .ap-cmd { margin: 0.4rem 0; padding: 0.45rem 0.6rem; background: var(--bg-0); border: 1px solid var(--border-1); border-radius: 4px; font-family: var(--font-mono); font-size: 0.85rem; white-space: pre-wrap; word-break: break-all; }
+.approval .ap-where, .approval .ap-recipe, .approval .ap-count { color: var(--fg-3); font-size: 0.78rem; }
+.approval .ap-buttons { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.5rem; }
+.approval .ap-buttons[hidden] { display: none; }
+.approval .ap-btn { border: 1px solid var(--cyan); background: transparent; color: var(--fg-1); border-radius: 4px; padding: 0.3rem 0.7rem; font: inherit; font-size: 0.8rem; cursor: pointer; }
+.approval .ap-btn:hover:not(:disabled) { background: rgba(23, 212, 250, 0.15); }
+.approval .ap-btn.deny { border-color: var(--magenta); }
+.approval .ap-btn:disabled { opacity: 0.45; cursor: default; }
+.approval .ap-status { margin-top: 0.4rem; font-weight: 600; color: var(--magenta); }
+.approval.ok .ap-status { color: var(--teal); }
+.approval.ended .ap-status { color: var(--fg-3); }

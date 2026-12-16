@@ -55,7 +55,10 @@
       t.tabEl.setAttribute("aria-selected", on ? "true" : "false");
     });
     refit(tab);
-    tab.term.focus();
+    // A tab with an open approval bar keeps keyboard focus on the bar
+    // container, never on a button, so a stray Enter cannot approve.
+    if (tab.bar && tab.bar.pending) tab.bar.el.focus();
+    else tab.term.focus();
   }
 
   function closeTab(tab) {
@@ -97,9 +100,14 @@
     else if (which === "prev") step(-1);
   }
 
-  function newTab(folder) {
+  // opts.adopt: the pty id of a shell Rust already opened (an approval tab).
+  function newTab(folder, opts) {
+    var adopt = opts && typeof opts.adopt === "number" ? opts.adopt : null;
     var pane = document.createElement("div");
     pane.className = "pane";
+    var host = document.createElement("div");
+    host.className = "term-host";
+    pane.appendChild(host);
     termHost.appendChild(pane);
 
     var term = new window.Terminal({
@@ -138,6 +146,8 @@
       term: term,
       fit: fit,
       pane: pane,
+      host: host,
+      bar: null,
       tabEl: tabEl,
       titleEl: titleEl,
       closed: false,
@@ -161,12 +171,27 @@
       }
     });
 
+    if (opts && opts.bar) attachBar(tab, opts.bar);
     activate(tab);
-    term.open(pane);
+    term.open(host);
     try {
       fit.fit();
     } catch (e) {
       /* sized on the next resize */
+    }
+
+    if (adopt !== null) {
+      tab.id = adopt;
+      titleEl.textContent = lastSegment(folder);
+      pending = pending.filter(function (p) {
+        if (p.id === tab.id) {
+          term.write(p.data);
+          return false;
+        }
+        return true;
+      });
+      refit(tab);
+      return tab;
     }
 
     var shell = shellPick.value || null;
@@ -191,7 +216,7 @@
           return true;
         });
         refit(tab);
-        if (active === tab) term.focus();
+        if (active === tab && !(tab.bar && tab.bar.pending)) term.focus();
       },
       function (err) {
         titleEl.textContent = "error";
@@ -200,6 +225,176 @@
     );
     return tab;
   }
+
+  // ---- Approval bar. All text is set with textContent. The decision logic
+  // lives in Rust; this only shows it and reports the click.
+  var CHOICE_LABELS = {
+    once: "Approve once",
+    "1d": "Approve for 1 day",
+    "7d": "Approve for 7 days",
+    "30d": "Approve for 30 days",
+  };
+
+  function div(cls, text) {
+    var el = document.createElement("div");
+    el.className = cls;
+    if (text !== undefined) el.textContent = text;
+    return el;
+  }
+
+  function approvedText(choice) {
+    if (choice === "once") return "Approved once";
+    var n = parseInt(choice, 10);
+    if (n === 1) return "Approved for 1 day";
+    if (n > 1) return "Approved for " + n + " days";
+    return "Approved";
+  }
+
+  function countdownText(ms) {
+    var left = Math.max(0, Math.ceil((ms - Date.now()) / 1000));
+    var m = Math.floor(left / 60);
+    var s = left % 60;
+    return "Expires in " + m + ":" + (s < 10 ? "0" : "") + s;
+  }
+
+  function attachBar(tab, view) {
+    var el = div("approval waiting");
+    el.tabIndex = -1;
+    el.setAttribute("role", "group");
+    el.setAttribute("aria-label", "Approval request");
+    var bar = {
+      el: el,
+      id: view.id,
+      pending: false,
+      expiresAtMs: view.expiresAtMs,
+      timer: null,
+      buttons: [],
+    };
+    el.appendChild(
+      div("ap-head", view.senderName + " (" + view.senderWords + ") asks to run:")
+    );
+    var cmd = document.createElement("pre");
+    cmd.className = "ap-cmd";
+    cmd.textContent = view.command;
+    el.appendChild(cmd);
+    el.appendChild(div("ap-where", "in " + view.folder));
+    if (view.recipeTitle) el.appendChild(div("ap-recipe", view.recipeTitle));
+    bar.countEl = div("ap-count", "");
+    bar.statusEl = div("ap-status", "");
+    bar.buttonsEl = div("ap-buttons");
+    el.appendChild(bar.countEl);
+    el.appendChild(bar.buttonsEl);
+    el.appendChild(bar.statusEl);
+    var offered = (view.choices || []).filter(function (c) {
+      return CHOICE_LABELS[c] !== undefined;
+    });
+    offered.push("deny");
+    offered.forEach(function (choice) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = choice === "deny" ? "ap-btn deny" : "ap-btn";
+      b.textContent = choice === "deny" ? "Deny" : CHOICE_LABELS[choice];
+      b.addEventListener("click", function (e) {
+        // A real pointer click, or Enter or Space on a button the person
+        // reached with Tab. A scripted click event is not trusted.
+        if (!e.isTrusted || bar.buttons[0].disabled) return;
+        setDisabled(bar, true);
+        invoke("approval_decide", { id: bar.id, choice: choice }).then(
+          function () {},
+          function (err) {
+            bar.statusEl.textContent = String(err);
+          }
+        );
+      });
+      bar.buttons.push(b);
+      bar.buttonsEl.appendChild(b);
+    });
+    tab.pane.insertBefore(el, tab.host);
+    tab.bar = bar;
+    bar.timer = setInterval(function () {
+      if (bar.pending) bar.countEl.textContent = countdownText(bar.expiresAtMs);
+    }, 1000);
+    applyView(tab, view);
+  }
+
+  function setDisabled(bar, on) {
+    bar.buttons.forEach(function (b) {
+      b.disabled = on;
+    });
+  }
+
+  function applyView(tab, view) {
+    var bar = tab.bar;
+    if (!bar) return;
+    var wasPending = bar.pending;
+    var s = view.state;
+    bar.pending = s === "proposed" || s === "decided";
+    var cls = "approval";
+    var text = "";
+    if (s === "proposed") {
+      cls += " waiting";
+      setDisabled(bar, false);
+      bar.countEl.textContent = countdownText(view.expiresAtMs);
+    } else if (s === "decided") {
+      cls += " waiting";
+      setDisabled(bar, true);
+      text = "Waiting for the Agent";
+      bar.countEl.textContent = countdownText(view.expiresAtMs);
+    } else {
+      setDisabled(bar, true);
+      bar.countEl.textContent = "";
+      if (s === "running") {
+        cls += " ok";
+        text =
+          view.choice === "timed"
+            ? "Ran under your approval: " + (view.label || "")
+            : approvedText(view.choice);
+      } else if (s === "denied") {
+        cls += " ended";
+        text = "Denied";
+      } else if (s === "expired") {
+        cls += " ended";
+        text = "Expired, not run";
+      } else {
+        cls += " ended";
+        text = "Withdrawn, not run";
+      }
+    }
+    bar.el.className = cls;
+    bar.statusEl.textContent = text;
+    bar.buttonsEl.hidden = !bar.pending;
+    if (!bar.pending && bar.timer !== null) {
+      clearInterval(bar.timer);
+      bar.timer = null;
+    }
+    // The bar changed height: fit the terminal again.
+    if (wasPending !== bar.pending || s === "decided") refit(tab);
+    // If focus sat on a button that is now disabled, park it on the bar.
+    if (active === tab && document.activeElement && document.activeElement.disabled) {
+      bar.el.focus();
+    }
+    // The bar is settled: the terminal takes keyboard focus back.
+    if (wasPending && !bar.pending && active === tab && document.activeElement === bar.el) {
+      tab.term.focus();
+    }
+  }
+
+  function tabForBar(id) {
+    for (var i = 0; i < tabs.length; i++) {
+      if (tabs[i].bar && tabs[i].bar.id === id) return tabs[i];
+    }
+    return null;
+  }
+
+  listen("approval-open", function (event) {
+    var p = event.payload;
+    newTab(p.folder, { adopt: p.tab, bar: p.bar });
+  });
+
+  listen("approval-state", function (event) {
+    var tab = tabForBar(event.payload.id);
+    if (tab) applyView(tab, event.payload);
+  });
 
   function markExited(tab) {
     tab.exited = true;
@@ -235,7 +430,7 @@
     setLink(!!event.payload.connected);
   });
   invoke("agent_link_status").then(setLink, function () {});
-  // The window ignores the Agent's messages for now.
+  // Other Agent messages are ignored for now; proposals never reach here.
   listen("agent-message", function () {});
 
   listen("terminal-notice", function (event) {
