@@ -309,6 +309,10 @@ impl Finished {
 /// The text a re-delivered, already finished command is reported with.
 pub const ALREADY_FINISHED: &str = "Already finished on this machine.";
 
+/// Called after each heartbeat the Lab accepted, with the signed line to it.
+/// It runs on the loop's thread, so it must return at once.
+pub type OnHeartbeat = Box<dyn Fn(&Arc<dyn MachineTransport>) + Send + Sync>;
+
 /// Called when the connection state changes (the tray tooltip).
 pub type OnChange = Box<dyn Fn(&ConnectionView) + Send + Sync>;
 
@@ -326,6 +330,7 @@ pub struct Connection {
     /// Told when the Lab accepted a command as answered: a recipe's result
     /// may go out only after that.
     results: Option<Arc<RunResults>>,
+    on_heartbeat: Mutex<Option<OnHeartbeat>>,
 }
 
 impl Connection {
@@ -349,6 +354,7 @@ impl Connection {
             timing,
             on_change,
             results,
+            on_heartbeat: Mutex::new(None),
         })
     }
 
@@ -368,6 +374,11 @@ impl Connection {
                 f(&view);
             }
         }
+    }
+
+    /// Set before `start`.
+    pub fn set_on_heartbeat(&self, f: OnHeartbeat) {
+        *self.on_heartbeat.lock().unwrap() = Some(f);
     }
 
     /// Starts the loop on its own thread.
@@ -419,6 +430,9 @@ impl Connection {
                 )
                 .map(|_| {
                     last_heartbeat = Some(Instant::now());
+                    if let Some(f) = self.on_heartbeat.lock().unwrap().as_ref() {
+                        f(&self.transport);
+                    }
                 })
             } else {
                 Ok(())
@@ -705,6 +719,28 @@ mod tests {
         // Many polls run between two heartbeats.
         assert!(lab.count("poll_ide_commands") > lab.count("register_ide_session"));
         c.stop();
+    }
+
+    #[test]
+    fn the_heartbeat_hook_runs_with_each_heartbeat_and_not_with_each_poll() {
+        let lab = Arc::new(FakeLab::default());
+        let c = Connection::new(
+            lab.clone(),
+            Arc::new(RefuseAll),
+            None,
+            Finished::in_memory(),
+            fast(),
+            None,
+            None,
+        );
+        c.set_on_heartbeat(Box::new(|line| {
+            let _ = line.call("phone_status", &json!({}));
+        }));
+        c.start();
+        assert!(wait_for(|| lab.count("phone_status") >= 2));
+        c.stop();
+        assert!(lab.count("phone_status") <= lab.count("register_ide_session"));
+        assert!(lab.count("poll_ide_commands") > lab.count("phone_status"));
     }
 
     #[test]

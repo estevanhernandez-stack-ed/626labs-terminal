@@ -24,6 +24,10 @@ base64 = "0.22"
 keyring = { version = "3", features = ["windows-native"] }
 ureq = { version = "2", features = ["json"] }
 sha2 = "0.10"
+hmac = "0.12"
+hkdf = "0.12"
+p256 = { version = "0.13", features = ["pkcs8"] }
+qrcodegen = "1.8"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 ammonia = "4"
 pipe = { path = "../../crates/pipe" }
