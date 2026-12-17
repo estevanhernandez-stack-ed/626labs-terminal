@@ -1,6 +1,6 @@
 # Phone approvals: protocol and threat model
 
-Status: the owner answered the open questions on 2026-12-16 (section 10). Nothing here is built. Each later change cites a section of this file.
+Status: the owner answered the open questions on 2026-12-16 (section 10). The Lab's part (sections 4 to 6) is live. The Agent's pairing (section 4) and the suspend check (section 6) are built. The Agent's use of an answer (section 5) and the phone app are not built. Each change cites a section of this file.
 
 ## 1. The result
 
@@ -80,6 +80,24 @@ sequenceDiagram
 - Only the Phones view can add a phone. Nothing from the Lab can.
 - The Lab keeps its own record of the phone, approved by the owner in the dashboard, as for a machine. That record lets the phone call the Lab. It gives no power over an Agent.
 - The seal key for section 5 comes from `s` through HKDF, with its own label. The Agent keeps it in Windows Credential Manager and the phone keeps it in the Keystore.
+
+### 4.1 The pairing bytes
+
+`LP(x)` is the length of `x` as an unsigned 64-bit little-endian integer, then `x`. Text is UTF-8. A public key is SubjectPublicKeyInfo in DER, P-256, 91 bytes. "base64" has padding; "base64url" has none.
+
+| Value | Bytes |
+|---|---|
+| QR text | `626labs-pair:1:<machine id>:<s, base64url>:<SHA-256(r), base64url>` |
+| Body `P` | `LP("626labs-phone-pair-offer-v1") LP(machine id) LP(phone id) LP(name) LP(approval key) LP(Lab key)` |
+| MAC key | HKDF-SHA-256, key `s`, salt `626labs-phone-pairing-v1`, info `LP("mac") LP(machine id)`, 32 bytes |
+| Seal key | the same, info `LP("seal") LP(machine id) LP(phone id)`, 32 bytes |
+| Offer, phone to Agent | base64 of `P`, then `HMAC-SHA-256(MAC key, P)` |
+| Reveal, Agent to phone | base64 of `r` |
+| Digits | the first 8 bytes of `SHA-256(LP("626labs-phone-pair-digits-v1") LP(r) LP(P))` as a big-endian integer, modulo 1,000,000, with leading zeros |
+
+The Agent reads an offer in this order: the MAC in constant time, then exactly 6 fields with no bytes left over. The machine id must be its own. The phone id must be the one that the Lab stamped. The two keys must differ, and each must be a point on the curve in its one canonical form. The name has 1 to 60 characters, with no control characters and no hidden ones. The Agent passes over an offer that fails any of these and keeps waiting.
+
+`apps/agent/tests/phone-vectors.json` holds test values. A Node script beside it makes them and shares no code with the Agent. The phone app must pass the same file.
 
 ## 5. From a request to an answer
 
@@ -185,6 +203,7 @@ If a phone is lost: revoke it in the dashboard first, then remove it in each Age
 2. **The Lab can lie about who asks.** The sender name comes from the Lab, today as well. Judge a request by its command and folder, not by its sender name.
 3. **A phone with root malware.** We accept this in the first version. The limits in section 1 keep the cost down.
 4. **The admin check is a text check.** It looks for words such as `runas` and `sudo`. A person who wants to hide a request for admin rights can write it in another way. It is a help, not a wall. Windows still asks for permission on its own screen at the machine, unless the Agent already runs as administrator.
+5. **A photo of the QR code can cost privacy.** The seal key comes from `s` alone. Someone with a photo of the QR code and control of the Lab could read the sealed copies for that phone: the folder and the command. They could not approve anything. To end it, remove the phone and pair it again.
 
 ## 9. Not in the first version
 

@@ -22,9 +22,9 @@
 }
 * { box-sizing: border-box; }
 body { font-family: var(--font-body); margin: 0; background: var(--bg-0); color: var(--fg-1); font-size: 14px; }
-nav { display: flex; gap: 1.25rem; padding: 0.75rem 1rem; border-bottom: 1px solid var(--border-1); position: relative; }
+nav { display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; padding: 0.75rem 1rem; border-bottom: 1px solid var(--border-1); position: relative; }
 nav::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px; background: var(--gradient); opacity: 0.6; }
-nav a { color: var(--fg-2); text-decoration: none; font-family: var(--font-display); }
+nav a { white-space: nowrap; color: var(--fg-2); text-decoration: none; font-family: var(--font-display); }
 nav a:hover, nav a:focus-visible { color: var(--cyan); }
 main { padding: 1rem 1.25rem 2rem; }
 h1 { font-family: var(--font-display); font-size: 1.35rem; margin: 0 0 0.75rem; }
@@ -100,5 +100,10 @@ button.link:hover .rep-title { color: var(--cyan); }
 .rec-param { display: grid; grid-template-columns: 1fr max-content 2fr max-content; gap: 0.4rem; margin-bottom: 0.4rem; align-items: center; }
 .rec-param select { background: var(--bg-0); color: var(--fg-1); border: 1px solid var(--border-2); border-radius: 6px; padding: 0.35rem 0.5rem; font: inherit; }
 .rec-param select:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
-#rec-list li > div:first-child, #timed-list li > div:first-child { flex: 1; }
+#rec-list li > div:first-child, #timed-list li > div:first-child, #ph-list li > div:first-child { flex: 1; }
 .rec-meta { font-family: var(--font-mono); font-size: 0.75rem; color: var(--fg-3); word-break: break-all; }
+.ph-pair { margin-top: 1rem; }
+/* Dark on white with a margin of 4 modules: phones read it best so. */
+#ph-qr[hidden] { display: none; }
+#ph-qr { display: block; width: 220px; height: 220px; margin: 0.5rem 0; background: #fff; image-rendering: pixelated; border-radius: 4px; }
+.state-suspended { font-size: 0.8rem; color: var(--danger); }

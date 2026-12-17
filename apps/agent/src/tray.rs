@@ -22,6 +22,7 @@ pub const REPORTS_ID: &str = "reports";
 pub const SESSIONS_ID: &str = "sessions";
 pub const RECIPES_ID: &str = "recipes";
 pub const TIMED_ID: &str = "timed";
+pub const PHONES_ID: &str = "phones";
 pub const MISSED_ID: &str = "missed";
 pub const STOP_SESSIONS_ID: &str = "stop-sessions";
 pub const QUIT_ID: &str = "quit";
@@ -37,6 +38,8 @@ pub enum View {
     Recipes,
     /// Timed approvals: what may run without a prompt, and until when.
     Timed,
+    /// The phones that may answer for a person at this machine.
+    Phones,
     /// Remote Control sessions started here.
     Sessions,
     /// Questions and approval prompts nobody answered in time.
@@ -53,6 +56,7 @@ impl View {
             View::Reports => "reports",
             View::Recipes => "recipes",
             View::Timed => "timed",
+            View::Phones => "phones",
             View::Sessions => "sessions",
             View::Missed => "missed",
             View::Question => "question",
@@ -78,6 +82,7 @@ pub fn action_for(menu_id: &str) -> TrayAction {
         REPORTS_ID => TrayAction::Show(View::Reports),
         RECIPES_ID => TrayAction::Show(View::Recipes),
         TIMED_ID => TrayAction::Show(View::Timed),
+        PHONES_ID => TrayAction::Show(View::Phones),
         SESSIONS_ID => TrayAction::Show(View::Sessions),
         MISSED_ID => TrayAction::Show(View::Missed),
         STOP_SESSIONS_ID => TrayAction::StopSessions,
@@ -150,6 +155,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let reports = MenuItem::with_id(app, REPORTS_ID, "Reports", true, None::<&str>)?;
     let recipes = MenuItem::with_id(app, RECIPES_ID, "Recipes", true, None::<&str>)?;
     let timed = MenuItem::with_id(app, TIMED_ID, "Timed approvals", true, None::<&str>)?;
+    let phones = MenuItem::with_id(app, PHONES_ID, "Phones", true, None::<&str>)?;
     let sessions = MenuItem::with_id(app, SESSIONS_ID, sessions_label(0), true, None::<&str>)?;
     let missed = MenuItem::with_id(app, MISSED_ID, missed_label(0), true, None::<&str>)?;
     let stop_sessions = MenuItem::with_id(
@@ -179,6 +185,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
             &reports,
             &recipes,
             &timed,
+            &phones,
             &settings,
             &update,
             &separator,
@@ -263,6 +270,7 @@ mod tests {
             View::Reports,
             View::Recipes,
             View::Timed,
+            View::Phones,
             View::Sessions,
             View::Missed,
             View::Question,

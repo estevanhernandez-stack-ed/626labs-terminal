@@ -143,6 +143,11 @@ pub enum Event {
     TimedRun(CommandId),
     /// A timed approval was revoked. The id only.
     TimedRevoked(CommandId),
+    /// A phone was paired, removed, or suspended by the Lab. The id only:
+    /// never its name or a key.
+    PhonePaired(CommandId),
+    PhoneRemoved(CommandId),
+    PhoneSuspended(CommandId),
 }
 
 impl Event {
@@ -164,6 +169,9 @@ impl Event {
             Self::TimedGranted(id) => format!("timed granted {}", id.0),
             Self::TimedRun(id) => format!("timed run {}", id.0),
             Self::TimedRevoked(id) => format!("timed revoked {}", id.0),
+            Self::PhonePaired(id) => format!("phone paired {}", id.0),
+            Self::PhoneRemoved(id) => format!("phone removed {}", id.0),
+            Self::PhoneSuspended(id) => format!("phone suspended {}", id.0),
             Self::LateAnswer(id, how) => format!("late answer {} {how}", id.0),
             Self::RunResult(id, how) => format!("run result {} {how}", id.0),
             Self::SessionReport(name) => format!("session report {}", log_name(name)),

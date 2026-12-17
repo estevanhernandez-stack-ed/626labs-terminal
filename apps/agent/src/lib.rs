@@ -19,7 +19,10 @@ pub mod enrollment;
 pub mod identity;
 pub mod machine_call;
 pub mod missed;
+pub mod pairing;
 pub mod paths;
+pub mod phone_crypto;
+pub mod phones;
 pub mod pipe_hub;
 pub mod policy;
 pub mod propose;
@@ -155,8 +158,24 @@ fn connect(app: &AppHandle, home: &Path) {
         app.try_state::<Arc<run_result::RunResults>>()
             .map(|r| Arc::clone(r.inner())),
     );
+    if let Some(phones) = app.try_state::<Arc<phones::Phones>>() {
+        // A phone the owner revoked in the dashboard is suspended here too.
+        let phones = Arc::clone(phones.inner());
+        c.set_on_heartbeat(Box::new(move |lab| phones.sync_soon(Arc::clone(lab))));
+    }
     c.start();
     *slot.0.lock().unwrap() = Some(c);
+}
+
+/// A signed line to the Lab, when both the machine id and the key are here.
+fn machine_line(home: &Path) -> Option<Arc<dyn machine_call::MachineTransport>> {
+    let machine = enrollment::load_machine(home)?;
+    let key = identity::CredentialManager.load().ok()??;
+    Some(Arc::new(machine_call::HttpsMachine::new(
+        enrollment::LAB_BASE_URL,
+        machine.machine_id,
+        key,
+    )))
 }
 
 /// The four actions when the policy loaded; otherwise refuse everything.
@@ -313,6 +332,49 @@ fn timed_revoke_all(
         }
     }
     Ok(timed::load(&home.0, now))
+}
+
+/// The paired phones for the Phones view. No keys.
+#[tauri::command]
+fn phones_list(phones: State<'_, Arc<phones::Phones>>) -> phones::PhonesView {
+    phones.view()
+}
+
+#[tauri::command]
+fn phones_remove(
+    id: String,
+    phones: State<'_, Arc<phones::Phones>>,
+) -> Result<phones::PhonesView, String> {
+    phones.remove(&id)?;
+    Ok(phones.view())
+}
+
+#[tauri::command]
+fn phones_remove_all(phones: State<'_, Arc<phones::Phones>>) -> Result<phones::PhonesView, String> {
+    phones.remove_all()?;
+    Ok(phones.view())
+}
+
+/// Pairing starts, ends and is confirmed from the Phones view only: the Lab
+/// and the pipe have no command that reaches these.
+#[tauri::command]
+fn pair_status(flow: State<'_, Arc<pairing::PairFlow>>) -> pairing::PairView {
+    flow.view()
+}
+
+#[tauri::command]
+fn pair_start(flow: State<'_, Arc<pairing::PairFlow>>) -> pairing::PairView {
+    flow.start()
+}
+
+#[tauri::command]
+fn pair_cancel(flow: State<'_, Arc<pairing::PairFlow>>) -> pairing::PairView {
+    flow.cancel()
+}
+
+#[tauri::command]
+fn pair_confirm(token: u64, flow: State<'_, Arc<pairing::PairFlow>>) -> pairing::PairView {
+    flow.confirm(token)
 }
 
 #[tauri::command]
@@ -639,6 +701,9 @@ fn reset_enrollment(
 ) -> EnrollView {
     // Stop using the key before it is wiped.
     slot.stop();
+    // The phones were paired with the old machine id.
+    app.state::<Arc<pairing::PairFlow>>().cancel();
+    let _ = app.state::<Arc<phones::Phones>>().remove_all();
     tray::set_status(&app, "Not enrolled");
     flow.reset()
 }
@@ -686,6 +751,23 @@ pub fn run() {
                         .with_log(Arc::clone(&log));
                     app.manage(Arc::new(s));
                 }
+                let id_home = home.clone();
+                let phones = phones::Phones::new(
+                    home.clone(),
+                    Arc::new(phones::CredentialSealKeys),
+                    Box::new(move || {
+                        enrollment::load_machine(&id_home)
+                            .map(|m| m.machine_id)
+                            .unwrap_or_default()
+                    }),
+                    Some(Arc::clone(&log)),
+                );
+                let lab_home = home.clone();
+                app.manage(pairing::PairFlow::new(
+                    Arc::clone(&phones),
+                    Box::new(move || machine_line(&lab_home)),
+                ));
+                app.manage(phones);
                 app.manage(log);
                 app.manage(Arc::new(missed::Missed::new(home.clone())));
                 app.manage(AgentHome(home.clone()));
@@ -761,7 +843,14 @@ pub fn run() {
             recipes_check_folder,
             timed_list,
             timed_revoke,
-            timed_revoke_all
+            timed_revoke_all,
+            phones_list,
+            phones_remove,
+            phones_remove_all,
+            pair_status,
+            pair_start,
+            pair_cancel,
+            pair_confirm
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {

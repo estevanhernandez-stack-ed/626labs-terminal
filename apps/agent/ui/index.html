@@ -14,6 +14,7 @@
       <a href="#reports">Reports</a>
       <a href="#recipes">Recipes</a>
       <a href="#timed">Timed approvals</a>
+      <a href="#phones">Phones</a>
       <a href="#settings">Settings</a>
     </nav>
     <main>
@@ -146,6 +147,29 @@
         <p id="timed-status" class="help" role="status"></p>
       </section>
 
+      <section id="phones" data-view hidden>
+        <h1>Phones</h1>
+        <p class="help">A paired phone can approve a request once, or deny it, with your fingerprint. It cannot give a timed approval or approve a command that asks for admin rights. Pair each phone here, at this machine. The Lab cannot add one.</p>
+        <p id="ph-damaged" class="help" role="status" hidden>phones.json could not be trusted, so no phone is paired. Remove all deletes the file.</p>
+        <p id="ph-none" class="help">No phones paired.</p>
+        <ul id="ph-list" class="reports"></ul>
+        <div class="actions">
+          <button id="ph-add" type="button">Add a phone</button>
+          <button id="ph-remove-all" type="button" class="quiet" hidden>Remove all</button>
+        </div>
+        <div id="ph-pair" class="card ph-pair" hidden>
+          <p id="ph-pair-text" role="status"></p>
+          <canvas id="ph-qr" role="img" aria-label="QR code for the phone app" hidden></canvas>
+          <p id="ph-digits" class="code" hidden></p>
+          <p id="ph-left" class="help" hidden></p>
+          <div class="actions">
+            <button id="ph-match" type="button" hidden>The digits match</button>
+            <button id="ph-cancel" type="button" class="quiet">Cancel</button>
+          </div>
+        </div>
+        <p id="ph-status" class="help" role="status"></p>
+      </section>
+
       <section id="settings" data-view hidden>
         <h1>Settings</h1>
 
@@ -195,5 +219,6 @@
     <script src="settings.js"></script>
     <script src="recipes.js"></script>
     <script src="timed.js"></script>
+    <script src="phones.js"></script>
   </body>
 </html>

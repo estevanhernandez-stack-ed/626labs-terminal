@@ -1,0 +1,30 @@
+{
+  "pairing": [
+    {
+      "machineId": "machine_ABC-123",
+      "phoneId": "phone_XYZ-789",
+      "name": "Fold",
+      "s": "uwalCYJAMD7V8hk0WMzMcKpx+cKz4TZocmVGfxV61VE=",
+      "r": "Grdqud5LhGbyTF3n8WBPewgtJA+vKKCjDMx2fv4wf5k=",
+      "approvalKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEIvIMNlJ6oCIbnMHNkhA4Dh7aVCXMclZiD3yLqubysP2Q6CJQdwoxAnFh8J7HdynZuAObeDSXYYUa+jTCSx+2ZA==",
+      "labKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEUgyT6FXkUf3sryQJ7vrGD3gTWNtZ9wdvPsxFIf97flOS2MtFrHZGdpDJQSZChjLHAfv7BE/tKHSxlcwH5lppPA==",
+      "qr": "626labs-pair:1:machine_ABC-123:uwalCYJAMD7V8hk0WMzMcKpx-cKz4TZocmVGfxV61VE:wzRGMW4wl7NS0xlPU3-6PxQeGIg48dcvKjOA4PeYkwE",
+      "offer": "GwAAAAAAAAA2MjZsYWJzLXBob25lLXBhaXItb2ZmZXItdjEPAAAAAAAAAG1hY2hpbmVfQUJDLTEyMw0AAAAAAAAAcGhvbmVfWFlaLTc4OQQAAAAAAAAARm9sZFsAAAAAAAAAMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEIvIMNlJ6oCIbnMHNkhA4Dh7aVCXMclZiD3yLqubysP2Q6CJQdwoxAnFh8J7HdynZuAObeDSXYYUa+jTCSx+2ZFsAAAAAAAAAMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEUgyT6FXkUf3sryQJ7vrGD3gTWNtZ9wdvPsxFIf97flOS2MtFrHZGdpDJQSZChjLHAfv7BE/tKHSxlcwH5lppPP8Hv8Q/2U2hJbUPYmSXCaMyM2d7CiDGkX5D93TZt14I",
+      "digits": "611562",
+      "sealKey": "13RjqO+b34stIUHqTddOMZZ0U286qSoRpkXg16Ofpz0="
+    },
+    {
+      "machineId": "machine_ABC-123",
+      "phoneId": "phone_XYZ-789",
+      "name": "Teléfono de prueba 📱",
+      "s": "NGWVPbOfngMBlaRtEP+PzYG/bd7fz8meUlbp936HVNs=",
+      "r": "KawWZj8rMT9AvZWFdWy67pkR/NkiydZdLmGkqB1C29E=",
+      "approvalKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEZqZ9TBzzdUUPwa0ka7kdNz70umzT+q9u79+7L5/jpzEe1FlIRnh6+psjMtUapq76i2sr02hjsKx8saNuAADX/g==",
+      "labKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEuET93G4tZvd1sRlmpYfpmVzFvN+LWudEfL5+Ss3YeCvZOBmuzXL6oCHyDD7qdatjIBThzm7YX0cBJ8BU134J+w==",
+      "qr": "626labs-pair:1:machine_ABC-123:NGWVPbOfngMBlaRtEP-PzYG_bd7fz8meUlbp936HVNs:43CL3i8CuoMiUU5B4jE_w53ZVSBH9c1hck79n8HAz7g",
+      "offer": "GwAAAAAAAAA2MjZsYWJzLXBob25lLXBhaXItb2ZmZXItdjEPAAAAAAAAAG1hY2hpbmVfQUJDLTEyMw0AAAAAAAAAcGhvbmVfWFlaLTc4ORgAAAAAAAAAVGVsw6lmb25vIGRlIHBydWViYSDwn5OxWwAAAAAAAAAwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAARmpn1MHPN1RQ/BrSRruR03PvS6bNP6r27v37svn+OnMR7UWUhGeHr6myMy1RqmrvqLayvTaGOwrHyxo24AANf+WwAAAAAAAAAwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAS4RP3cbi1m93WxGWalh+mZXMW834ta50R8vn5Kzdh4K9k4Ga7NcvqgIfIMPup1q2MgFOHObthfRwEnwFTXfgn7UfbrQlAT8Gpb2QhTgqeubcK4epoRB+Sj0KjLYap8KMQ=",
+      "digits": "764248",
+      "sealKey": "Ht0ZhO1dZQrWkKQw72EU0d2Xn1cFoInxBL3LHvunuQk="
+    }
+  ]
+}
