@@ -28,6 +28,10 @@
 //! wait is 70 s and the report back up to 5 s, so the answer lands inside
 //! the lease ([`PROPOSAL_WAIT`], with a compile-time check).
 //!
+//! A paired phone may answer too, with once or deny (`phone_answer.rs`). Its
+//! answer goes in the same slot as the bar's, and the first one wins. The
+//! Terminal then gets a PhoneDecision before the RunApproved.
+//!
 //! # What is never sent or logged
 //!
 //! No command output goes back to the Lab, with one exception: a recipe
@@ -51,7 +55,8 @@ use crate::approval::{RateLimit, LAB_LEASE};
 use crate::approval_history;
 use crate::connection::{Command, Reply};
 use crate::missed;
-use crate::pipe_hub::Terminal;
+use crate::phone_answer::{self, PhoneAnswers};
+use crate::pipe_hub::{Terminal, PHONE_DENY, PHONE_ONCE};
 use crate::policy::{PathKind, Placed, Refusal};
 use crate::recipes::{self, Recipe};
 use crate::run_result::RunResults;
@@ -87,6 +92,8 @@ pub struct Proposals {
     turn: Mutex<()>,
     /// Without it no recipe's result is asked for or sent.
     results: Option<Arc<RunResults>>,
+    /// Without it only the bar can answer.
+    phones: Option<Arc<PhoneAnswers>>,
 }
 
 impl Proposals {
@@ -105,7 +112,14 @@ impl Proposals {
             limit: RateLimit::default(),
             turn: Mutex::new(()),
             results: None,
+            phones: None,
         }
+    }
+
+    /// Lets paired phones answer.
+    pub fn with_phones(mut self, phones: Arc<PhoneAnswers>) -> Self {
+        self.phones = Some(phones);
+        self
     }
 
     /// Lets a recipe with `returnResult` send its result back.
@@ -216,6 +230,8 @@ fn choice_word(choice: &str) -> &'static str {
         "7d" => "7d",
         "30d" => "30d",
         "deny" => "deny",
+        PHONE_ONCE => "oncePhone",
+        PHONE_DENY => "denyPhone",
         _ => "noAnswer",
     }
 }
@@ -406,7 +422,7 @@ impl Actions {
         pr.terminal.expect(&c.id);
         let proposed = pr.terminal.send(&Message::Propose {
             id: c.id.clone(),
-            sender_name,
+            sender_name: sender_name.clone(),
             sender_kind: c.sender_kind.clone(),
             folder: plan.folder.clone(),
             command: plan.command.clone(),
@@ -423,7 +439,30 @@ impl Actions {
             pr.terminal.wait_decision(&c.id, Instant::now());
             return terminal_failed();
         }
+        // Phones may answer until the wait ends.
+        let phones = pr.phones.as_ref().and_then(|p| {
+            let (terminal, id) = (Arc::clone(&pr.terminal), c.id.clone());
+            p.offer(
+                phone_answer::Request {
+                    command_id: c.id.clone(),
+                    sender_kind: c.sender_kind.clone(),
+                    sender_name,
+                    folder: plan.folder.clone(),
+                    command: plan.command.clone(),
+                    recipe_hash: recipe_hash.clone().unwrap_or_default(),
+                    recipe_title: recipe_ref
+                        .map(|r| display_text(&r.title, 80))
+                        .unwrap_or_default(),
+                    sends_output: pr.results_for(&plan).is_some(),
+                    admin: recipe_ref.is_some_and(|r| r.admin),
+                    expires_at_ms,
+                },
+                deadline,
+                Box::new(move |once| terminal.phone_decision(&id, once)),
+            )
+        });
         let got = pr.terminal.wait_decision(&c.id, deadline);
+        drop(phones);
         // An answer after the deadline is ignored.
         let answer = got.filter(|_| Instant::now() <= deadline);
         let log_choice = |word: &'static str| {
@@ -453,6 +492,23 @@ impl Actions {
             );
             return rejected("No answer on the machine.");
         };
+
+        // A phone answered. The bar closes before anything runs.
+        if choice == PHONE_ONCE || choice == PHONE_DENY {
+            log_choice(choice_word(&choice));
+            let once = choice == PHONE_ONCE;
+            pr.terminal.send(&Message::PhoneDecision {
+                id: c.id.clone(),
+                choice: if once { "once" } else { "deny" }.to_owned(),
+            });
+            if !once {
+                return rejected("Denied on your phone.");
+            }
+            if !pr.run_approved(&c.id, &plan) {
+                return terminal_failed();
+            }
+            return answered("Approved on your phone; started in a new tab.");
+        }
 
         // e. Deny, and any choice this proposal did not offer.
         if choice == "deny" || !offered.contains(&choice) {
@@ -517,6 +573,7 @@ mod tests {
     use crate::activity_log::CommandKind;
     use crate::approval;
     use crate::missed::Missed;
+    use crate::phone_answer::fake;
     use crate::policy::{Loaded, Policy};
     use serde_json::json;
     use std::collections::VecDeque;
@@ -532,6 +589,8 @@ mod tests {
         Silence,
         /// An answer comes after the deadline.
         Late(&'static str),
+        /// The person does nothing at the bar; a phone may answer.
+        Phone,
     }
 
     struct FakeTerminal {
@@ -539,6 +598,7 @@ mod tests {
         sent: Mutex<Vec<Message>>,
         script: Mutex<VecDeque<Script>>,
         ensures: Mutex<usize>,
+        by_phone: Mutex<Option<bool>>,
     }
 
     impl FakeTerminal {
@@ -548,6 +608,7 @@ mod tests {
                 sent: Mutex::new(Vec::new()),
                 script: Mutex::new(VecDeque::new()),
                 ensures: Mutex::new(0),
+                by_phone: Mutex::new(None),
             })
         }
         fn then(&self, s: Script) {
@@ -571,6 +632,9 @@ mod tests {
             true
         }
         fn expect(&self, _id: &str) {}
+        fn phone_decision(&self, _id: &str, once: bool) -> bool {
+            self.by_phone.lock().unwrap().replace(once).is_none()
+        }
         fn wait_decision(&self, _id: &str, deadline: Instant) -> Option<String> {
             let step = self.script.lock().unwrap().pop_front();
             match step {
@@ -583,6 +647,16 @@ mod tests {
                     std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
                     std::thread::sleep(Duration::from_millis(20));
                     Some(c.to_owned())
+                }
+                Some(Script::Phone) => {
+                    while Instant::now() < deadline {
+                        if let Some(once) = *self.by_phone.lock().unwrap() {
+                            let word = if once { PHONE_ONCE } else { PHONE_DENY };
+                            return Some(word.to_owned());
+                        }
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    None
                 }
                 // A call with nothing scripted means the flow prompted when
                 // the test said it must not.
@@ -637,6 +711,14 @@ mod tests {
     }
 
     fn rig_with(starts: bool, edit: impl FnOnce(&mut Policy)) -> Rig {
+        rig_and(starts, edit, |_, p| p.with_wait(Duration::from_millis(150)))
+    }
+
+    fn rig_and(
+        starts: bool,
+        edit: impl FnOnce(&mut Policy),
+        more: impl FnOnce(&Path, Proposals) -> Proposals,
+    ) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("Projects");
         let app = root.join("app");
@@ -654,8 +736,8 @@ mod tests {
         let missed = Arc::new(Missed::new(home.clone()));
         let proposals = Proposals::new(home.clone(), terminal.clone(), None)
             .with_machine_id(|| "m_1".to_owned())
-            .with_wait(Duration::from_millis(150))
             .with_limit(RateLimit::new(100));
+        let proposals = more(&home, proposals);
         let actions = Actions::new(Arc::clone(&policy), desktop.clone())
             .with_missed(Arc::clone(&missed))
             .with_proposals(proposals);
@@ -787,7 +869,12 @@ mod tests {
         let t = Arc::clone(lab) as Arc<dyn crate::machine_call::MachineTransport>;
         results.accepted(id, &t);
         results.finished(id, 0, "out");
-        std::thread::sleep(Duration::from_millis(80));
+        // One result comes at most. With none, give a busy machine time.
+        let until = Instant::now() + Duration::from_millis(400);
+        while lab.0.lock().unwrap().is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(40));
         let n = lab.0.lock().unwrap().len();
         n
     }
@@ -874,6 +961,105 @@ mod tests {
     }
 
     const APPROVED: &str = "Approved on the machine; started in a new tab.";
+
+    /// Two paired phones; p1 answers every request with `choice`.
+    fn phone_rig(choice: &'static str) -> (Rig, Arc<fake::Lab>) {
+        let lab = Arc::new(fake::Lab::new(move |put| {
+            if put["phoneId"] != "p1" {
+                return vec![];
+            }
+            let copy = fake::open_copy(put);
+            vec![fake::answer(&copy, "p1", choice, &fake::signing_key(1))]
+        }));
+        let l2 = Arc::clone(&lab);
+        let r = rig_and(
+            true,
+            |_| {},
+            move |home, p| {
+                p.with_wait(Duration::from_secs(5))
+                    .with_phones(fake::answers(fake::phones(home), &l2))
+            },
+        );
+        (r, lab)
+    }
+
+    #[test]
+    fn a_phone_can_approve_once_and_the_bar_hears_it_before_the_run() {
+        let (r, lab) = phone_rig("once");
+        r.terminal.then(Script::Phone);
+        let reply = run_cmd(&r, "c1", "git status");
+        assert_eq!(reply.outcome, Outcome::Answered);
+        assert_eq!(
+            reply.response,
+            "Approved on your phone; started in a new tab."
+        );
+        let sent = r.terminal.sent();
+        assert_eq!(sent.len(), 3, "{sent:?}");
+        let decision = Message::PhoneDecision {
+            id: "c1".into(),
+            choice: "once".into(),
+        };
+        assert_eq!(sent[1], decision);
+        let Message::RunApproved {
+            folder, command, ..
+        } = &sent[2]
+        else {
+            panic!("{sent:?}");
+        };
+        // The phone saw the strings that run.
+        let copy = fake::open_copy(&lab.bodies("phone_request_put")[0]);
+        assert_eq!(
+            (&copy["folder"], &copy["command"]),
+            (&json!(folder), &json!(command))
+        );
+        assert_eq!(copy["senderName"], "Claude Duet");
+        // Once is once: no timed approval was made.
+        assert!(timed::load(&r.home, timed::now_ms()).entries.is_empty());
+        lab.wait_for_end();
+    }
+
+    #[test]
+    fn a_phone_can_deny() {
+        let (r, _lab) = phone_rig("deny");
+        r.terminal.then(Script::Phone);
+        let reply = run_cmd(&r, "c1", "git status");
+        assert_eq!(reply.outcome, Outcome::Refused);
+        assert_eq!(reply.response, "Denied on your phone.");
+        let sent = r.terminal.sent();
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(matches!(&sent[1], Message::PhoneDecision { choice, .. } if choice == "deny"));
+    }
+
+    #[test]
+    fn an_answer_at_the_bar_ends_the_phones_wait() {
+        let (r, lab) = phone_rig("30d");
+        r.terminal.then(Script::Choice("once"));
+        assert_eq!(run_cmd(&r, "c1", "git status").response, APPROVED);
+        lab.wait_for_end();
+        assert_eq!(*r.terminal.by_phone.lock().unwrap(), None);
+    }
+
+    #[test]
+    fn admin_commands_and_flagged_recipes_never_reach_a_phone() {
+        let (r, lab) = phone_rig("once");
+        r.terminal.then(Script::Choice("deny"));
+        run_cmd(&r, "c1", "sudo reboot");
+        let mut flagged = recipe(&r, "cargo build", vec![]);
+        flagged.admin = true;
+        save_recipe(&r, flagged);
+        r.terminal.then(Script::Choice("deny"));
+        run_recipe_cmd(&r, "c2", json!({ "name": "build" }));
+        // A copy would go out on its own thread: give one time to show.
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(lab.calls.lock().unwrap().is_empty());
+        // The same recipe without the flag does, with its hash.
+        save_recipe(&r, recipe(&r, "cargo build", vec![]));
+        r.terminal.then(Script::Phone);
+        run_recipe_cmd(&r, "c3", json!({ "name": "build" }));
+        let copy = fake::open_copy(&lab.bodies("phone_request_put")[0]);
+        assert_eq!(copy["recipeHash"].as_str().unwrap().len(), 64);
+        assert_eq!(copy["recipeTitle"], "Build it");
+    }
 
     #[test]
     fn approve_once_runs_with_the_exact_strings_of_the_propose() {

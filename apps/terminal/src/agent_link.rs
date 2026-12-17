@@ -359,6 +359,17 @@ fn handle(app: &AppHandle, link: &LinkState, msg: Message) {
             }
             crate::deliver(app, item);
         }
+        Message::PhoneDecision { id, choice } => {
+            let changed = app
+                .state::<Approvals>()
+                .0
+                .lock()
+                .map(|mut m| m.on_phone_decision(&id, &choice, now))
+                .unwrap_or(false);
+            if changed {
+                emit_state(app, &id);
+            }
+        }
         Message::Withdraw { id } => {
             let changed = app
                 .state::<Approvals>()

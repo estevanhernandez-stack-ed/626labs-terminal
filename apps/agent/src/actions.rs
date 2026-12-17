@@ -1677,6 +1677,9 @@ mod tests {
             self.takes
         }
         fn expect(&self, _id: &str) {}
+        fn phone_decision(&self, _id: &str, _once: bool) -> bool {
+            false
+        }
         fn wait_decision(&self, _id: &str, _deadline: Instant) -> Option<String> {
             None
         }

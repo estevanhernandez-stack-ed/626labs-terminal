@@ -148,6 +148,8 @@ pub enum Event {
     PhonePaired(CommandId),
     PhoneRemoved(CommandId),
     PhoneSuspended(CommandId),
+    /// An answer said to come from a phone failed a check. The command's id.
+    PhoneAnswerRefused(CommandId),
 }
 
 impl Event {
@@ -172,6 +174,7 @@ impl Event {
             Self::PhonePaired(id) => format!("phone paired {}", id.0),
             Self::PhoneRemoved(id) => format!("phone removed {}", id.0),
             Self::PhoneSuspended(id) => format!("phone suspended {}", id.0),
+            Self::PhoneAnswerRefused(id) => format!("phone answer refused {}", id.0),
             Self::LateAnswer(id, how) => format!("late answer {} {how}", id.0),
             Self::RunResult(id, how) => format!("run result {} {how}", id.0),
             Self::SessionReport(name) => format!("session report {}", log_name(name)),

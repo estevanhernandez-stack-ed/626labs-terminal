@@ -344,6 +344,36 @@ impl Phones {
         Ok(())
     }
 
+    /// Each phone that may answer, with the key that seals its copies. A phone
+    /// whose key is missing is left out.
+    pub fn seal_keys(&self) -> Vec<(String, [u8; 32])> {
+        let _file = self.file.lock().unwrap();
+        load(&self.home, &self.machine_id())
+            .phones
+            .into_iter()
+            .filter(|p| !p.suspended)
+            .filter_map(|p| Some((p.id.clone(), self.keys.load(&p.id).ok()??)))
+            .collect()
+    }
+
+    /// The key that must have signed an answer from this phone. `None` when
+    /// the phone is not paired with this machine id, or is suspended.
+    pub fn approval_key(&self, machine_id: &str, id: &str) -> Option<String> {
+        let _file = self.file.lock().unwrap();
+        if machine_id != self.machine_id() {
+            return None;
+        }
+        load(&self.home, machine_id)
+            .phones
+            .into_iter()
+            .find(|p| p.id == id && !p.suspended)
+            .map(|p| p.approval_key)
+    }
+
+    pub fn suspend_one(&self, id: &str) {
+        self.suspend(&HashSet::from([id]));
+    }
+
     /// Marks phones as suspended. Only `add` clears the mark.
     fn suspend(&self, ids: &HashSet<&str>) {
         let _file = self.file.lock().unwrap();

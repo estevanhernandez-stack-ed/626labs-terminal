@@ -387,6 +387,7 @@
   }
 
   function approvedText(choice) {
+    if (choice === "phone") return "Approved once on your phone";
     if (choice === "once") return "Approved once";
     var n = parseInt(choice, 10);
     if (n === 1) return "Approved for 1 day";
@@ -506,7 +507,7 @@
             : approvedText(view.choice);
       } else if (s === "denied") {
         cls += " ended";
-        text = "Denied";
+        text = view.byPhone ? "Denied on your phone" : "Denied";
       } else if (s === "expired") {
         cls += " ended";
         text = "Expired, not run";
