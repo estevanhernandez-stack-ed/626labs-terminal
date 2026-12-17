@@ -31,7 +31,7 @@ fn put(buf: &mut Vec<u8>, field: &[u8]) {
     buf.extend_from_slice(field);
 }
 
-fn fields(all: &[&[u8]]) -> Vec<u8> {
+pub fn fields(all: &[&[u8]]) -> Vec<u8> {
     let mut buf = Vec::new();
     for f in all {
         put(&mut buf, f);
@@ -74,8 +74,8 @@ pub fn public_key_b64(der: &[u8]) -> Option<String> {
     (der.len() == SPKI_BYTES && again.as_bytes() == der).then(|| B64.encode(der))
 }
 
-fn random32() -> Result<[u8; 32], String> {
-    let mut b = [0u8; 32];
+pub fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
+    let mut b = [0u8; N];
     getrandom::getrandom(&mut b).map_err(|e| format!("no randomness: {e}"))?;
     Ok(b)
 }
@@ -104,8 +104,8 @@ pub struct Offer {
 impl PairSecrets {
     pub fn generate() -> Result<Self, String> {
         Ok(Self {
-            s: random32()?,
-            r: random32()?,
+            s: random_bytes()?,
+            r: random_bytes()?,
         })
     }
 

@@ -21,6 +21,7 @@ pub mod machine_call;
 pub mod missed;
 pub mod pairing;
 pub mod paths;
+pub mod phone_answer;
 pub mod phone_crypto;
 pub mod phones;
 pub mod pipe_hub;
@@ -226,6 +227,9 @@ fn executor_for(app: &AppHandle) -> Arc<dyn Executor> {
                 );
                 if let Some(r) = app.try_state::<Arc<run_result::RunResults>>() {
                     proposals = proposals.with_results(Arc::clone(r.inner()));
+                }
+                if let Some(p) = app.try_state::<Arc<phone_answer::PhoneAnswers>>() {
+                    proposals = proposals.with_phones(Arc::clone(p.inner()));
                 }
                 actions = actions.with_proposals(proposals);
             }
@@ -766,6 +770,17 @@ pub fn run() {
                 app.manage(pairing::PairFlow::new(
                     Arc::clone(&phones),
                     Box::new(move || machine_line(&lab_home)),
+                ));
+                let (answer_home, name_home) = (home.clone(), home.clone());
+                app.manage(phone_answer::PhoneAnswers::new(
+                    Arc::clone(&phones),
+                    Box::new(move || machine_line(&answer_home)),
+                    Box::new(move || {
+                        enrollment::load_machine(&name_home)
+                            .map(|m| m.name)
+                            .unwrap_or_default()
+                    }),
+                    Some(Arc::clone(&log)),
                 ));
                 app.manage(phones);
                 app.manage(log);

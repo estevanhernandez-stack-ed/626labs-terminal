@@ -59,6 +59,13 @@ pub enum Message {
         #[serde(default)]
         return_result: bool,
     },
+    /// Agent to Terminal: a paired phone answered this proposal, and the
+    /// Agent checked the answer. `choice` is `once` or `deny`. A Terminal
+    /// from before this message drops it and runs nothing.
+    PhoneDecision {
+        id: String,
+        choice: String,
+    },
     /// Agent to Terminal.
     Withdraw {
         id: String,

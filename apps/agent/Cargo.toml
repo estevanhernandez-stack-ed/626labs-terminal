@@ -26,6 +26,7 @@ ureq = { version = "2", features = ["json"] }
 sha2 = "0.10"
 hmac = "0.12"
 hkdf = "0.12"
+aes-gcm = "0.10"
 p256 = { version = "0.13", features = ["pkcs8"] }
 qrcodegen = "1.8"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }

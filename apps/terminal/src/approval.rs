@@ -5,6 +5,8 @@
 //! end as Denied, Expired or Withdrawn. The only way a proposed command comes
 //! out of this module is `on_run_approved`, and it hands back the command and
 //! the tab recorded from the ORIGINAL Propose, never fields from RunApproved.
+//! A choice comes from the person at the bar (`decide`), or from a paired phone
+//! whose answer the Agent checked (`on_phone_decision`).
 //! `on_timed_run` is the one other path: a RunApproved the Terminal never saw
 //! a Propose for (a live timed approval the Agent already holds).
 //!
@@ -79,6 +81,8 @@ struct Entry {
     typed: bool,
     /// The one RunFinished is out, or was refused for good.
     reported: bool,
+    /// The answer came from a paired phone.
+    by_phone: bool,
 }
 
 /// What the window draws. Plain text only; the window sets it with textContent.
@@ -100,6 +104,8 @@ pub struct BarView {
     pub choice: Option<String>,
     /// The bar then says that the output goes back.
     pub return_result: bool,
+    /// The bar then says that the answer came from a phone.
+    pub by_phone: bool,
 }
 
 pub fn sender_words(kind: &str) -> &'static str {
@@ -244,6 +250,7 @@ impl Machine {
             nonce: None,
             typed: false,
             reported: false,
+            by_phone: false,
         }
     }
 
@@ -295,6 +302,7 @@ impl Machine {
                 nonce: None,
                 typed: false,
                 reported: false,
+                by_phone: false,
             },
         );
         ProposeOutcome::Accepted { folder }
@@ -399,6 +407,24 @@ impl Machine {
         })
     }
 
+    /// The Agent checked an answer from a paired phone, and it came first. It
+    /// is once or deny, never a timed choice. Deny also ends a proposal the
+    /// person just approved here; once never undoes a deny or an end. Running
+    /// still takes the Agent's RunApproved. True when the state changed.
+    pub fn on_phone_decision(&mut self, id: &str, choice: &str, now: u64) -> bool {
+        let Some(e) = self.entries.get_mut(id).filter(|e| e.state.is_open()) else {
+            return false;
+        };
+        e.state = match choice {
+            "deny" => State::Denied,
+            _ if now >= e.expires_at_ms => State::Expired,
+            "once" if e.choices.iter().any(|c| c == "once") => State::Decided("phone".to_owned()),
+            _ => return false,
+        };
+        e.by_phone = matches!(choice, "once" | "deny") && e.state != State::Expired;
+        true
+    }
+
     /// The Agent says run it. Allowed once, only from Decided with a real
     /// choice, only before expiry, and only when the folder, the command and
     /// what the bar said about the output match the proposal. A mismatch ends the proposal as Withdrawn. The command
@@ -467,6 +493,7 @@ impl Machine {
                 nonce: None,
                 typed: false,
                 reported: false,
+                by_phone: false,
             },
         );
         Some(folder)
@@ -533,6 +560,7 @@ impl Machine {
             state: e.state.word().to_owned(),
             choice,
             return_result: e.return_result,
+            by_phone: e.by_phone,
         })
     }
 }
@@ -752,6 +780,63 @@ mod tests {
             ProposeOutcome::Accepted { .. }
         ));
         m.bind_tab(id, 7);
+    }
+
+    #[test]
+    fn a_phones_answer_moves_the_bar_but_runs_nothing_by_itself() {
+        let mut m = Machine::default();
+        proposed(&mut m, "a");
+        assert!(m.on_phone_decision("a", "once", NOW));
+        assert_eq!(m.state_of("a"), Some(State::Decided("phone".into())));
+        // The bar is closed for the person, and the window may drop back.
+        assert_eq!(m.decide("a", "30d", NOW), Err(DecideError::WrongState));
+        assert!(!m.any_waiting());
+        let p = pin("a");
+        // The run still needs the Agent's word, with the same strings.
+        assert!(m
+            .on_run_approved("a", &p.folder, &p.command, NOW, false)
+            .is_some());
+        let v = m.view("a").unwrap();
+        assert_eq!((v.state.as_str(), v.by_phone), ("running", true));
+        assert!(m
+            .on_run_approved("a", &p.folder, &p.command, NOW, false)
+            .is_none());
+
+        proposed(&mut m, "b");
+        assert!(m.on_phone_decision("b", "once", NOW));
+        assert!(m
+            .on_run_approved("b", &p.folder, "other", NOW, false)
+            .is_none());
+    }
+
+    #[test]
+    fn a_phones_deny_always_wins_and_its_once_never_undoes_a_deny() {
+        let mut m = Machine::default();
+        proposed(&mut m, "a");
+        m.decide("a", "1d", NOW).unwrap();
+        assert!(m.on_phone_decision("a", "deny", NOW));
+        assert_eq!(m.state_of("a"), Some(State::Denied));
+        assert!(m.view("a").unwrap().by_phone);
+
+        proposed(&mut m, "b");
+        m.decide("b", "deny", NOW).unwrap();
+        assert!(!m.on_phone_decision("b", "once", NOW));
+        assert_eq!(m.state_of("b"), Some(State::Denied));
+        assert!(!m.view("b").unwrap().by_phone);
+    }
+
+    #[test]
+    fn a_phone_cannot_answer_late_with_a_timed_choice_or_for_an_unknown_id() {
+        let mut m = Machine::default();
+        proposed(&mut m, "a");
+        for choice in ["1d", "30d", "phone", "", "ONCE"] {
+            assert!(!m.on_phone_decision("a", choice, NOW), "{choice}");
+        }
+        assert_eq!(m.state_of("a"), Some(State::Proposed));
+        assert!(!m.on_phone_decision("zzz", "once", NOW));
+        assert!(m.on_phone_decision("a", "once", LATER));
+        assert_eq!(m.state_of("a"), Some(State::Expired));
+        assert!(!m.view("a").unwrap().by_phone);
     }
 
     #[test]

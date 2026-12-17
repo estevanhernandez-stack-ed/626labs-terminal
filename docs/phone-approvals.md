@@ -1,6 +1,6 @@
 # Phone approvals: protocol and threat model
 
-Status: the owner answered the open questions on 2026-12-16 (section 10). The Lab's part (sections 4 to 6) is live. The Agent's pairing (section 4) and the suspend check (section 6) are built. The Agent's use of an answer (section 5) and the phone app are not built. Each change cites a section of this file.
+Status: the owner answered the open questions on 2026-12-16 (section 10). The Lab's part (sections 4 to 6) is live. The Agent's part (sections 4 to 6) is built. The phone app is not built. Each change cites a section of this file.
 
 ## 1. The result
 
@@ -114,6 +114,17 @@ The wait stays 70 seconds from receipt, because the Lab's lease is 90 seconds. T
 
 Today the Agent never tells the Lab which folder a request resolved to, or the text of a recipe. The phone must show both. So the Agent encrypts the copy with AES-256-GCM, with the seal key from pairing and a new random nonce. The machine id, the phone id and the command id are the associated data. The Lab stores the copy until the request expires, and cannot read it.
 
+The sealed copy is base64 of the nonce (12 bytes), then the AES-256-GCM output with its tag of 16 bytes at the end. The associated data is `LP("626labs-phone-sealed-v1") LP(machine id) LP(phone id) LP(command id)`, with `LP` from section 4.1. Inside is one JSON object:
+
+| Field | Value |
+|---|---|
+| `v` | `1`. The phone refuses another number. |
+| `machineId`, `commandId`, `senderKind`, `senderName`, `folder`, `command`, `recipeHash`, `sendsOutput`, `expiresAtMs` | as in section 5.2. `sendsOutput` is true or false. |
+| `proposalId` | base64 of the 32 bytes |
+| `machineName`, `recipeTitle` | to show only. They are not signed. |
+
+The Agent sends the same sealed copy again if the Lab did not answer, 3 times at most. A new copy would clear an answer.
+
 ### 5.2 The signed bytes
 
 Each field is an unsigned 64-bit little-endian length, then the bytes of the field. `timed.rs` uses the same encoding. Text is UTF-8. The order is fixed:
@@ -136,7 +147,9 @@ Each field is an unsigned 64-bit little-endian length, then the bytes of the fie
 
 The phone builds these bytes from the fields that it shows. It never signs bytes that someone else built.
 
-Both repos keep the same test vectors: one for a command, one for a recipe, one with non-ASCII text.
+The signature is ECDSA with SHA-256 in DER, the form that Android gives.
+
+Both repos keep the same test vectors: one for a command, one for a recipe, one with non-ASCII text. They are in `apps/agent/tests/phone-answer-vectors.json`, with the sealed copies. A Node script beside the file makes them and shares no code with the Agent.
 
 ### 5.3 The check in the Agent
 
@@ -149,7 +162,9 @@ The Agent builds the bytes again from its own copy of the request in memory. It 
 5. The deadline has not passed, by the Agent's own clock. The phone's clock does not matter.
 6. The ECDSA signature is valid for that phone's approval key.
 
-After 5 bad answers for one request, the Agent ignores phone answers for it. The bar still works.
+After 5 bad answers for one request, the Agent ignores phone answers for it. The bar still works. The same answer, read again, counts once.
+
+A good answer goes into the same slot as the answer from the bar, and the first one wins. The Agent then sends the Terminal a `PhoneDecision`, and for `once` a `RunApproved` after it. The Terminal runs nothing on the `PhoneDecision` alone. If the person presses Deny in the same moment that a phone approves, the Terminal runs nothing, but the reply to the sender can say that it started.
 
 A good answer ends the wait in the bar and on every other phone. The history says where the answer came from, for example "Approved on your phone".
 
@@ -228,8 +243,8 @@ The plan's items 7 to 10 were written before this file. They need these changes:
 
 - **Item 7 (Lab: phones).** The phone needs two keys. The pending list returns sealed copies, not folders and commands. The Lab needs a signed call for the Agent to send them, and a relay for the pairing messages.
 - **Item 8 (Lab: relay).** The relay carries the proposal id, the phone id, the choice and the signature. It does not carry the signed bytes, because the Agent builds them itself.
-- **Item 9 (Agent).** The proposal id must be new random bytes. Today it is the Lab's command id.
-- **Item 9 also needs a Terminal change.** Today the Terminal runs a proposed command only after someone decided in its own bar. It needs a pipe message that says the Agent accepted a phone answer, so that the bar closes and the command runs.
+- **Item 9 (Agent).** The proposal id must be new random bytes, not the Lab's command id.
+- **Item 9 also needs a Terminal change.** Before that change, the Terminal ran a proposed command only after someone decided in its own bar. The new pipe message `PhoneDecision` says that the Agent accepted a phone answer.
 - **Item 10 (phone app).** The screen rules are in section 5.4.
 
 ## 12. Sources

@@ -31,7 +31,16 @@ pub trait Terminal: Send + Sync {
     /// The choice for `id`, waiting until `deadline`. Ends the wait: a
     /// Decision that arrives later is dropped. `None` when none came.
     fn wait_decision(&self, id: &str, deadline: Instant) -> Option<String>;
+    /// Answers `id` for a paired phone, in the same slot as the bar: the first
+    /// answer wins. `wait_decision` then gives [`PHONE_ONCE`] or
+    /// [`PHONE_DENY`]. True when this answer was first.
+    fn phone_decision(&self, id: &str, once: bool) -> bool;
 }
+
+/// A phone's answer, as `wait_decision` gives it. No Terminal can send these
+/// words: `push_decision` takes the five choices only.
+pub const PHONE_ONCE: &str = "phone:once";
+pub const PHONE_DENY: &str = "phone:deny";
 
 type Writer = Arc<Mutex<Box<dyn Write + Send>>>;
 
@@ -122,11 +131,13 @@ impl PipeHub {
     /// A choice outside the five words, an id nobody waits for, and a second
     /// Decision for the same id are dropped.
     pub fn push_decision(&self, id: String, choice: String) -> bool {
-        if !pipe::is_valid_choice(&choice) {
-            return false;
-        }
+        pipe::is_valid_choice(&choice) && self.fill(&id, choice)
+    }
+
+    /// Fills the slot of a proposal that waits and has no answer yet.
+    fn fill(&self, id: &str, choice: String) -> bool {
         let mut d = self.decisions.lock().unwrap();
-        match d.get_mut(&id) {
+        match d.get_mut(id) {
             Some(slot @ None) => {
                 *slot = Some(choice);
                 self.arrived.notify_all();
@@ -229,6 +240,9 @@ impl Terminal for PipeHub {
     }
     fn wait_decision(&self, id: &str, deadline: Instant) -> Option<String> {
         self.take_decision(id, deadline)
+    }
+    fn phone_decision(&self, id: &str, once: bool) -> bool {
+        self.fill(id, if once { PHONE_ONCE } else { PHONE_DENY }.to_owned())
     }
 }
 
@@ -407,8 +421,12 @@ mod tests {
         assert!(hub.expect_decision("p"));
         assert!(hub.expect_decision("q"));
         assert!(!hub.push_decision("p".into(), "forever".into()));
+        // The words for a phone's answer cannot come from a Terminal.
+        assert!(!hub.push_decision("p".into(), PHONE_ONCE.into()));
+        assert!(!hub.phone_decision("nobody", true));
         assert!(hub.push_decision("p".into(), "7d".into()));
         assert!(!hub.push_decision("p".into(), "deny".into()));
+        assert!(!hub.phone_decision("p", false));
         let soon = Instant::now() + Duration::from_millis(50);
         // q's waiter is not handed p's decision.
         assert_eq!(hub.take_decision("q", soon), None);
