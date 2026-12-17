@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>626 machine feed</title>
+<meta name="claude:search" content="A live, read-only view of the machines that run the 626 Labs Agent. It shows which machines are online and the last 20 requests sent to each, with the status, the answer and, for recipes that allow it, the exit code and last lines of output. A person picks a machine and reads its requests. Dark navy page with cyan and magenta accents. Also called eyes, machine log or remote monitor.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap">
+<style>
+/* Layout: a rail of machines, then one machine's requests. One column below 600px, two panes from there (an open fold). Dark only, by brand. */
+:root {
+  color-scheme: dark;
+  --page: #0f1f31;
+  --panel: #192e44;
+  --raised: #223a54;
+  --line: rgba(255, 255, 255, .14);
+  --hair: rgba(255, 255, 255, .08);
+  --ink: #ffffff;
+  --ink-2: #c4cdda;
+  --ink-3: #a4aebd;
+  --cyan: #17d4fa;
+  --magenta: #f22f89;
+  --good: #2bd99a;
+  --warn: #ffb454;
+  --bad: #ff7d93;
+  --well: #0a1524;
+  --display: "Space Grotesk", "Inter", system-ui, sans-serif;
+  --body: "Inter", system-ui, -apple-system, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html { background: var(--page); }
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font: 400 15px/1.5 var(--body);
+  -webkit-font-smoothing: antialiased;
+}
+button { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+[hidden] { display: none !important; }
+
+.page { max-width: 1080px; margin: 0 auto; padding: 20px 16px 40px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
+
+header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; padding-bottom: 16px; border-bottom: 2px solid; border-image: linear-gradient(90deg, var(--cyan), var(--magenta)) 1; }
+h1 { margin: 0; font: 700 26px/1.15 var(--display); letter-spacing: -.02em; text-wrap: balance; }
+.sum { margin: 4px 0 0; color: var(--ink-2); }
+.fresh { display: flex; align-items: center; gap: 12px; color: var(--ink-3); font-size: 13px; }
+.plain { min-height: 40px; padding: 0 16px; border: 1px solid var(--line); border-radius: 10px; background: transparent; font-weight: 600; cursor: pointer; }
+.plain:hover { background: var(--raised); }
+.plain:disabled { color: var(--ink-3); cursor: default; background: transparent; }
+
+.notice { padding: 14px 16px; border: 1px solid var(--line); border-left: 3px solid var(--warn); border-radius: 10px; background: var(--panel); }
+.notice strong { display: block; font-weight: 600; }
+.notice p { margin: 2px 0 0; color: var(--ink-2); max-width: 65ch; }
+.notice button { margin-top: 12px; }
+
+.panes { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; }
+.rail { display: grid; gap: 8px; align-content: start; margin: 0; padding: 0; list-style: none; min-width: 0; }
+.machine { width: 100%; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 12px; padding: 12px 14px; text-align: left; border: 1px solid var(--hair); border-radius: 10px; background: var(--panel); cursor: pointer; }
+.machine:hover { background: var(--raised); }
+.machine[aria-pressed="true"] { border-color: var(--cyan); background: var(--raised); }
+.machine b { font-weight: 600; overflow-wrap: anywhere; }
+.machine small { flex: 0 0 100%; color: var(--ink-3); font-size: 13px; overflow-wrap: anywhere; }
+.on, .off { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; white-space: nowrap; }
+.on { color: var(--good); }
+.off { color: var(--ink-3); }
+.on::before, .off::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.off::before { background: transparent; box-shadow: inset 0 0 0 2px currentColor; }
+
+.detail { min-width: 0; }
+h2 { margin: 0 0 4px; font: 600 20px/1.25 var(--display); letter-spacing: -.01em; overflow-wrap: anywhere; }
+.seen { margin: 0 0 12px; color: var(--ink-3); font-size: 13px; }
+.log { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--hair); }
+.log > li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 14px 0; border-bottom: 1px solid var(--hair); }
+.top { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.label { min-width: 0; font: 500 14px/1.45 var(--mono); font-variant-ligatures: none; overflow-wrap: anywhere; }
+.status { flex: none; padding: 1px 10px; border: 1px solid currentColor; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 1.6; color: var(--ink-2); }
+.status.wait { color: var(--page); background: var(--warn); border-color: var(--warn); }
+.status.no { color: var(--bad); }
+.status.old { color: var(--ink-3); border-style: dashed; }
+.meta { color: var(--ink-3); font-size: 13px; }
+.said { color: var(--ink-2); overflow-wrap: anywhere; }
+.ask { color: var(--warn); font-weight: 600; }
+details { margin-top: 4px; }
+summary { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; cursor: pointer; font-size: 13px; font-weight: 600; }
+summary .ok { color: var(--good); }
+summary .fail { color: var(--bad); }
+summary span:last-child { color: var(--ink-3); font-weight: 400; }
+pre { margin: 6px 0 0; padding: 12px 14px; max-height: 420px; overflow: auto; border: 1px solid var(--hair); border-radius: 10px; background: var(--well); color: var(--ink-2); font: 400 12.5px/1.55 var(--mono); font-variant-ligatures: none; tab-size: 4; }
+.none { margin: 0; padding: 20px 0; color: var(--ink-3); }
+
+@media (min-width: 600px) {
+  .page { padding: 28px 24px 48px; }
+  .panes { grid-template-columns: minmax(200px, 32%) minmax(0, 1fr); }
+}
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <div>
+      <h1>626 machine feed</h1>
+      <p class="sum" id="sum" role="status">Reading the feed from the Lab.</p>
+    </div>
+    <div class="fresh"><span id="age"></span><button class="plain" id="refresh" type="button" disabled>Refresh</button></div>
+  </header>
+  <section class="notice" id="notice" hidden><strong id="n-title"></strong><p id="n-text"></p><button class="plain" id="n-again" type="button">Try again</button></section>
+  <main class="panes" id="panes" hidden>
+    <ul class="rail" id="rail" aria-label="Machines"></ul>
+    <section class="detail" id="detail" aria-live="off"></section>
+  </main>
+</div>
+<script>
+"use strict";
+// Read only. The one tool this page may call is machine_feed. Every value from the feed is set as text, never as HTML.
+const SERVER = "626Labs Dash", TOOL = "machine_feed", INPUT = { limit: 20 }, EVERY = 60000, WAIT = 180000;
+const KINDS = { runRecipe: "Recipe", proposeCommand: "Command", showNotification: "Notification", askUser: "Question", openFile: "Open a file", openTerminal: "Open a terminal", showReport: "Report" };
+const SENDERS = { oauth: "a connected app", agent: "an agent key" };
+const $ = id => document.getElementById(id);
+const view = { mcp: null, machines: null, at: 0, pick: null, open: new Map(), busy: false };
+try { view.pick = localStorage.getItem("eyes.machine"); } catch { /* no storage here */ }
+
+const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = String(text); return n; };
+const str = v => (typeof v === "string" ? v : "");
+const plural = (n, one) => n + " " + one + (n === 1 ? "" : "s");
+const ago = ms => {
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  return s < 60 ? "just now" : s < 3600 ? Math.floor(s / 60) + " min ago" : s < 86400 ? Math.floor(s / 3600) + " h ago" : plural(Math.floor(s / 86400), "day") + " ago";
+};
+const clock = ms => new Date(ms).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+
+function readResult(r) {
+  if (!r || typeof r !== "object" || !Number.isFinite(r.exitCode)) return null;
+  return { code: r.exitCode, tail: str(r.tail) };
+}
+function readFeed(payload) {
+  let d = payload;
+  if (typeof d === "string") { try { d = JSON.parse(d); } catch { d = null; } }
+  if (!d || !Array.isArray(d.machines)) return null;
+  return d.machines.filter(m => m && typeof m.id === "string").map(m => ({
+    id: m.id, name: str(m.name) || "Machine", online: m.online === true, seen: Date.parse(m.lastSeenAt) || 0,
+    log: (Array.isArray(m.commands) ? m.commands : []).filter(c => c && typeof c === "object").map((c, i) => {
+      const kind = str(c.command), label = str(c.label), at = Date.parse(c.createdAt) || 0, status = str(c.status) || "unknown";
+      return { id: str(c.id) || m.id + i, kind: KINDS[kind] ?? (kind || "Request"), label: label && label !== kind ? label : "", from: SENDERS[c.senderKind] ?? "an unknown sender", status, at,
+        waits: (status === "pending" || status === "delivered") && at > 0, said: str(c.response), result: readResult(c.result) };
+    }),
+  }));
+}
+const isWaiting = c => c.waits && Date.now() - c.at < WAIT;
+function statusOf(c) {
+  if (isWaiting(c)) return ["Waiting", "wait"];
+  if (c.waits) return ["No answer yet", "old"];
+  const word = c.status[0].toUpperCase() + c.status.slice(1);
+  return [word, c.status === "rejected" || c.status === "failed" ? "no" : c.status === "expired" ? "old" : ""];
+}
+
+function drawRequest(c, name, newest) {
+  const li = el("li"), top = el("div", "top"), [word, cls] = statusOf(c);
+  top.append(el("span", "label", c.label || c.kind), el("span", "status " + cls, word));
+  li.append(top, el("div", "meta", (c.label ? c.kind + " from " : "From ") + c.from + (c.at ? ", " + ago(c.at) + " (" + clock(c.at) + ")" : "")));
+  if (isWaiting(c)) li.append(el("div", "ask", "Answer it on " + name + "."));
+  if (c.said) li.append(el("div", "said", c.said));
+  if (c.result) {
+    const d = el("details"), s = el("summary"), ok = c.result.code === 0, lines = c.result.tail ? c.result.tail.split("\n").length : 0;
+    d.open = view.open.has(c.id) ? view.open.get(c.id) : newest;
+    s.append(el("span", ok ? "ok" : "fail", "Exit code " + c.result.code), el("span", "", lines ? "last " + plural(lines, "line") : "no output"));
+    s.addEventListener("click", () => view.open.set(c.id, !d.open));
+    d.append(s);
+    if (lines) { const pre = el("pre", "", c.result.tail); pre.tabIndex = 0; d.append(pre); }
+    li.append(d);
+  }
+  return li;
+}
+
+function draw() {
+  const list = view.machines;
+  $("panes").hidden = !list || !list.length;
+  $("refresh").disabled = !view.mcp || view.busy;
+  $("age").textContent = list && view.at ? "Read " + ago(view.at) : "";
+  if (!list) return;
+  const up = list.filter(m => m.online).length, waiting = list.reduce((n, m) => n + m.log.filter(isWaiting).length, 0);
+  const sum = !list.length ? "No machine is enrolled." : up + " of " + plural(list.length, "machine") + " online" + (waiting ? ", " + plural(waiting, "request") + " waiting" : "");
+  if ($("sum").textContent !== sum) $("sum").textContent = sum;
+  if (!list.length) return;
+
+  const now = list.find(m => m.id === view.pick) ?? list.find(m => m.log.some(isWaiting)) ?? list.find(m => m.online) ?? list[0];
+  const focused = document.activeElement?.dataset?.machine;
+  $("rail").replaceChildren(...list.map(m => {
+    const li = el("li"), b = el("button", "machine"), last = m.log[0];
+    b.type = "button"; b.dataset.machine = m.id; b.setAttribute("aria-pressed", String(m === now));
+    b.append(el("b", "", m.name), el("span", m.online ? "on" : "off", m.online ? "Online" : "Offline"),
+      el("small", "", last ? (last.label || last.kind) + ": " + statusOf(last)[0].toLowerCase() : "No requests yet"));
+    b.addEventListener("click", () => { view.pick = m.id; try { localStorage.setItem("eyes.machine", m.id); } catch { /* not kept */ } draw(); });
+    li.append(b);
+    return li;
+  }));
+  if (focused) [...$("rail").querySelectorAll("button")].find(b => b.dataset.machine === focused)?.focus({ preventScroll: true });
+
+  const log = el("ul", "log");
+  const firstResult = now.log.find(c => c.result);
+  log.append(...now.log.map(c => drawRequest(c, now.name, c === firstResult)));
+  $("detail").replaceChildren(el("h2", "", now.name), el("p", "seen", now.online ? "Online now" : now.seen ? "Last seen " + ago(now.seen) + " (" + clock(now.seen) + ")" : "Not seen yet"),
+    now.log.length ? log : el("p", "none", "No requests yet. What you send to " + now.name + " shows here."));
+}
+
+// Each failure says what fixes it. `drop` takes the data away: the viewer may no longer see it.
+const FAILS = {
+  no_mcp: ["This page needs Claude", "Open it on claude.ai or in the Claude app, signed in to the account that has the 626Labs Dash connector.", true],
+  needs_reauth: ["Reconnect 626Labs Dash", "The sign-in for this connector ran out. Reconnect it in claude.ai, Settings, Connectors.", true],
+  server_not_connected: ["626Labs Dash is not connected", "Connect it in claude.ai, Settings, Connectors, then try again.", true],
+  selection_required: ["Choose a connector", "You have more than one connector named 626Labs Dash. Choose one when Claude asks.", true],
+  approval_required: ["The page needs your approval", "Press Try again, then allow this page to read the machine feed.", true],
+  consent_required: ["The page needs your approval", "Press Try again, then allow this page to read the machine feed.", true],
+  not_in_manifest: ["The feed is turned off for this page", "Allow 626Labs Dash for this page, then reload it.", true],
+  blocked_by_policy: ["The feed is not available here", "This account or connector does not offer machine_feed to pages.", true],
+  server_unavailable: ["The Lab did not answer", "The page tries again every minute.", false],
+  rate_limited: ["Too many reads", "The page tries again in a minute.", false],
+};
+function fail(code, message) {
+  const [title, text, drop] = FAILS[code] ?? ["The feed could not be read", message || "The page tries again every minute.", false];
+  if (drop) { view.machines = null; view.at = 0; }
+  $("n-title").textContent = title; $("n-text").textContent = text; $("n-again").hidden = !view.mcp; $("notice").hidden = false;
+  if (!view.machines) $("sum").textContent = "Nothing to show yet.";
+  draw();
+}
+function take(result) {
+  const feed = readFeed(result?.payload);
+  if (!feed) { fail("bad_feed", "The Lab sent an answer that this page does not understand."); return; }
+  view.machines = feed; view.at = result.cache?.storedAt ?? Date.now();
+  $("notice").hidden = true;
+  draw();
+}
+async function readNow() {
+  if (!view.mcp || view.busy) return;
+  view.busy = true; draw();
+  try { take(await view.mcp.callTool(SERVER, TOOL, INPUT, { cache: { refresh: true } })); }
+  catch (e) { fail(e?.code, e?.code === "tool_error" ? str(e.message) : ""); }
+  finally { view.busy = false; draw(); }
+}
+$("refresh").addEventListener("click", readNow);
+$("n-again").addEventListener("click", readNow);
+setInterval(draw, 30000);   // keeps the ages and the waiting state true between reads
+
+(async () => {
+  view.mcp = (await window.claude?.use("mcp").catch(() => null)) ?? null;
+  if (!view.mcp) { fail("no_mcp"); return; }
+  draw();
+  view.mcp.watchTool(SERVER, TOOL, INPUT, ev => (ev.type === "data" ? take(ev.result) : fail(ev.error?.code, ev.error?.code === "tool_error" ? str(ev.error.message) : "")), { refetchInterval: EVERY });
+})();
+</script>
+</body>
+</html>
