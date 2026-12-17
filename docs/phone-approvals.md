@@ -1,6 +1,6 @@
 # Phone approvals: protocol and threat model
 
-Status: draft for the owner's review. Nothing here is built. Each later change cites a section of this file.
+Status: the owner answered the open questions on 2026-12-16 (section 10). Nothing here is built. Each later change cites a section of this file.
 
 ## 1. The result
 
@@ -142,7 +142,7 @@ A good answer ends the wait in the bar and on every other phone. The history say
 - A line that says when the output goes back to the Lab.
 - The time that is left.
 
-The command must not hold control characters, invisible characters or characters that change the direction of text. The Agent must refuse them before it asks anyone, and the phone must not show an Approve button for them.
+The command must not hold control characters, invisible characters or characters that change the direction of text. The Agent refuses them before it asks anyone (since 0.7.1), and the phone must not show an Approve button for them.
 
 The app hides other apps' overlays while the screen is open, and ignores taps that come through an overlay.
 
@@ -192,14 +192,16 @@ If a phone is lost: revoke it in the dashboard first, then remove it in each Age
 - **Android Protected Confirmation.** It would let secure hardware show the command, which would close risk 3. The docs that we read describe it but do not say which current phones support it.
 - **More than one command in one approval, timed approvals, an iPhone app.**
 
-## 10. Decisions for the owner
+## 10. Decisions
 
-| # | Question | Proposal |
+The owner decided these on 2026-12-16:
+
+| # | Decision | Reason |
 |---|---|---|
-| 1 | Encrypt the copy that goes to the phone, so that the Lab cannot read folders and recipe text? | Yes. Pairing already gives both sides a shared secret, so it costs little. |
-| 2 | Let a revoke in the dashboard suspend the phone at each Agent? | Yes. It helps when the phone is lost and the machine is far away. |
-| 3 | Use Google's push service to wake the phone? | Yes, with no text in it. Without a push, the person must have the app open inside the 70 seconds. |
-| 4 | Leave out key attestation at first? | Yes. |
+| 1 | The copy that goes to the phone is encrypted. The Lab cannot read the folder or the recipe text. | Pairing already gives both sides a shared secret, so it costs little. |
+| 2 | A revoke in the dashboard suspends the phone at each Agent. Only a new pairing at the keyboard gives the access back. | It helps when the phone is lost and the machine is far away. |
+| 3 | Google's push service wakes the phone. The push holds no text. | Without a push, the person must have the app open inside the 70 seconds. |
+| 4 | The first version has no key attestation. | The gain is small when the person pairs their own phone (section 9). |
 
 ## 11. What this changes in the build plan
 
