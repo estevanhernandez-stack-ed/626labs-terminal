@@ -164,6 +164,11 @@ fn connect(app: &AppHandle, home: &Path) {
         let phones = Arc::clone(phones.inner());
         c.set_on_heartbeat(Box::new(move |lab| phones.sync_soon(Arc::clone(lab))));
     }
+    if let Some(sessions) = app.try_state::<Arc<sessions::Sessions>>() {
+        // A running session often sends a command soon: keep the short poll.
+        let sessions = Arc::clone(sessions.inner());
+        c.set_is_busy(Box::new(move || sessions.running() > 0));
+    }
     c.start();
     *slot.0.lock().unwrap() = Some(c);
 }
