@@ -1,7 +1,9 @@
 //! The connection loop (build plan B5).
 //!
 //! One loop per machine. It registers the session, polls for commands every
-//! 3 seconds and registers again every 30 as a heartbeat. On a failure it
+//! 3 seconds and registers again every 30 as a heartbeat. After 5 minutes
+//! with no command it polls every 10 seconds, until the next command comes
+//! (each poll costs the Lab database reads and a write). On a failure it
 //! backs off with jitter; a 403 means the machine was revoked and the loop
 //! stops. Each command runs on its own thread so a question that waits for an
 //! answer never holds up the poll.
@@ -43,6 +45,11 @@ pub const CAPABILITIES: [&str; 7] = [
 #[derive(Debug, Clone, Copy)]
 pub struct Timing {
     pub poll_every: Duration,
+    /// The poll interval when the machine is quiet.
+    pub quiet_poll_every: Duration,
+    /// The machine is quiet when no command came for this long, none runs,
+    /// and nothing on the machine says that it is busy.
+    pub quiet_after: Duration,
     pub heartbeat_every: Duration,
     pub backoff_base: Duration,
     pub backoff_max: Duration,
@@ -52,6 +59,10 @@ impl Default for Timing {
     fn default() -> Self {
         Self {
             poll_every: Duration::from_secs(3),
+            // Well inside the Lab's limits: a command waits 2 minutes to be
+            // fetched, and a machine counts as online for 90 seconds.
+            quiet_poll_every: Duration::from_secs(10),
+            quiet_after: Duration::from_secs(5 * 60),
             heartbeat_every: Duration::from_secs(30),
             backoff_base: Duration::from_secs(1),
             backoff_max: Duration::from_secs(60),
@@ -313,6 +324,10 @@ pub const ALREADY_FINISHED: &str = "Already finished on this machine.";
 /// It runs on the loop's thread, so it must return at once.
 pub type OnHeartbeat = Box<dyn Fn(&Arc<dyn MachineTransport>) + Send + Sync>;
 
+/// Says if something on this machine makes a command likely soon, such as a
+/// running session. The loop then keeps the short poll interval.
+pub type IsBusy = Box<dyn Fn() -> bool + Send + Sync>;
+
 /// Called when the connection state changes (the tray tooltip).
 pub type OnChange = Box<dyn Fn(&ConnectionView) + Send + Sync>;
 
@@ -331,6 +346,9 @@ pub struct Connection {
     /// may go out only after that.
     results: Option<Arc<RunResults>>,
     on_heartbeat: Mutex<Option<OnHeartbeat>>,
+    is_busy: Mutex<Option<IsBusy>>,
+    /// When the Lab last delivered a command.
+    last_command: Mutex<Option<Instant>>,
 }
 
 impl Connection {
@@ -355,6 +373,8 @@ impl Connection {
             on_change,
             results,
             on_heartbeat: Mutex::new(None),
+            is_busy: Mutex::new(None),
+            last_command: Mutex::new(None),
         })
     }
 
@@ -379,6 +399,30 @@ impl Connection {
     /// Set before `start`.
     pub fn set_on_heartbeat(&self, f: OnHeartbeat) {
         *self.on_heartbeat.lock().unwrap() = Some(f);
+    }
+
+    /// Set before `start`.
+    pub fn set_is_busy(&self, f: IsBusy) {
+        *self.is_busy.lock().unwrap() = Some(f);
+    }
+
+    /// How long to wait before the next poll. Short while a command runs,
+    /// for `quiet_after` from the last delivered command, and while the
+    /// machine says that it is busy. Long at all other times.
+    fn poll_interval(&self) -> Duration {
+        let recent = self
+            .last_command
+            .lock()
+            .unwrap()
+            .is_some_and(|t| t.elapsed() < self.timing.quiet_after);
+        if recent
+            || !self.in_flight.lock().unwrap().is_empty()
+            || self.is_busy.lock().unwrap().as_ref().is_some_and(|f| f())
+        {
+            self.timing.poll_every
+        } else {
+            self.timing.quiet_poll_every.max(self.timing.poll_every)
+        }
     }
 
     /// Starts the loop on its own thread.
@@ -441,6 +485,8 @@ impl Connection {
             .map(|body| {
                 let result = body.get("result").and_then(Value::as_str).unwrap_or("[]");
                 for command in parse_commands(result) {
+                    // Also a re-delivery: the sender is still at work.
+                    *self.last_command.lock().unwrap() = Some(Instant::now());
                     self.dispatch(command);
                 }
             });
@@ -451,7 +497,7 @@ impl Connection {
                 Ok(_) => {
                     attempt = 0;
                     self.set_view(ConnectionView::Connected);
-                    self.pause(self.timing.poll_every);
+                    self.pause(self.poll_interval());
                 }
                 Err(CallError::Revoked) => {
                     self.set_view(ConnectionView::Revoked);
@@ -545,6 +591,8 @@ mod tests {
     fn fast() -> Timing {
         Timing {
             poll_every: Duration::from_millis(10),
+            quiet_poll_every: Duration::from_millis(10),
+            quiet_after: Duration::from_secs(60),
             heartbeat_every: Duration::from_millis(200),
             backoff_base: Duration::from_millis(5),
             backoff_max: Duration::from_millis(20),
@@ -659,6 +707,159 @@ mod tests {
         assert_eq!(got[1].kind, CommandKind::OpenTerminal);
         assert!(parse_commands("not json").is_empty());
         assert!(parse_commands("{\"id\":\"c1\"}").is_empty());
+    }
+
+    /// Short polls every 10 ms, quiet polls every 2 s, quiet 300 ms after a
+    /// command. No heartbeat after the first, so only polls are counted.
+    fn quiet() -> Timing {
+        Timing {
+            poll_every: Duration::from_millis(10),
+            quiet_poll_every: Duration::from_secs(2),
+            quiet_after: Duration::from_millis(300),
+            heartbeat_every: Duration::from_secs(600),
+            ..fast()
+        }
+    }
+
+    fn polls(lab: &FakeLab) -> usize {
+        lab.count("poll_ide_commands")
+    }
+
+    #[test]
+    fn the_default_quiet_poll_fits_the_labs_limits() {
+        let t = Timing::default();
+        assert_eq!(t.poll_every, Duration::from_secs(3));
+        assert_eq!(t.quiet_poll_every, Duration::from_secs(10));
+        assert_eq!(t.quiet_after, Duration::from_secs(300));
+        // The Lab drops a command that nobody fetched in 2 minutes, and
+        // calls a machine offline after 90 seconds (Project-626Labs
+        // `COMMAND_TTL_MS`, `ONLINE_WINDOW_MS`). Stay far inside both, also
+        // with one lost poll.
+        assert!(t.quiet_poll_every * 3 <= Duration::from_secs(90));
+    }
+
+    #[test]
+    fn a_quiet_machine_polls_slowly() {
+        let lab = Arc::new(FakeLab::default());
+        let c = Connection::new(
+            lab.clone(),
+            Arc::new(RefuseAll),
+            None,
+            Finished::in_memory(),
+            quiet(),
+            None,
+            None,
+        );
+        c.start();
+        assert!(wait_for(|| polls(&lab) == 1));
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(
+            polls(&lab),
+            1,
+            "the second poll waits for the long interval"
+        );
+        c.stop();
+    }
+
+    #[test]
+    fn a_command_brings_the_short_interval_back_for_a_while() {
+        let lab = Arc::new(FakeLab::default());
+        lab.queue_commands(json!([command("c1")]));
+        let c = Connection::new(
+            lab.clone(),
+            Arc::new(Counting(AtomicUsize::new(0))),
+            None,
+            Finished::in_memory(),
+            quiet(),
+            None,
+            None,
+        );
+        c.start();
+        // Many polls inside `quiet_after`: 300 ms at 10 ms each.
+        assert!(wait_for(|| polls(&lab) >= 8));
+        // Then the long interval again. A poll that had started when the
+        // quiet time began can still land, so allow one more.
+        assert!(wait_for(|| c.poll_interval() == Duration::from_secs(2)));
+        std::thread::sleep(Duration::from_millis(50));
+        let before = polls(&lab);
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(polls(&lab) <= before + 1, "{} then {}", before, polls(&lab));
+        c.stop();
+    }
+
+    #[test]
+    fn a_running_command_keeps_the_short_interval() {
+        struct Slow;
+        impl Executor for Slow {
+            fn run(&self, _c: &Command) -> Reply {
+                std::thread::sleep(Duration::from_secs(2));
+                Reply {
+                    outcome: Outcome::Answered,
+                    response: "done".to_owned(),
+                }
+            }
+        }
+        let lab = Arc::new(FakeLab::default());
+        lab.queue_commands(json!([command("c1")]));
+        let c = Connection::new(
+            lab.clone(),
+            Arc::new(Slow),
+            None,
+            Finished::in_memory(),
+            quiet(),
+            None,
+            None,
+        );
+        c.start();
+        assert!(wait_for(|| polls(&lab) >= 1));
+        // Past `quiet_after` (300 ms), with the command still running.
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(c.poll_interval(), Duration::from_millis(10));
+        let before = polls(&lab);
+        assert!(wait_for(|| polls(&lab) >= before + 5));
+        c.stop();
+    }
+
+    #[test]
+    fn a_busy_machine_keeps_the_short_interval() {
+        let lab = Arc::new(FakeLab::default());
+        let c = Connection::new(
+            lab.clone(),
+            Arc::new(RefuseAll),
+            None,
+            Finished::in_memory(),
+            quiet(),
+            None,
+            None,
+        );
+        let busy = Arc::new(AtomicBool::new(true));
+        let seen = Arc::clone(&busy);
+        c.set_is_busy(Box::new(move || seen.load(Ordering::SeqCst)));
+        assert_eq!(c.poll_interval(), Duration::from_millis(10));
+        c.start();
+        assert!(wait_for(|| polls(&lab) >= 8));
+        busy.store(false, Ordering::SeqCst);
+        assert_eq!(c.poll_interval(), Duration::from_secs(2));
+        c.stop();
+    }
+
+    #[test]
+    fn the_quiet_interval_is_never_shorter_than_the_short_one() {
+        let lab = Arc::new(FakeLab::default());
+        let timing = Timing {
+            quiet_poll_every: Duration::from_millis(1),
+            ..quiet()
+        };
+        let c = Connection::new(
+            lab,
+            Arc::new(RefuseAll),
+            None,
+            Finished::in_memory(),
+            timing,
+            None,
+            None,
+        );
+        assert_eq!(c.poll_interval(), Duration::from_millis(10));
     }
 
     #[test]
