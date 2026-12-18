@@ -1,6 +1,6 @@
 # Phone approvals: protocol and threat model
 
-Status: the owner answered the open questions on 2026-12-16 (section 10). The Lab's part (sections 4 to 6) is live. The Agent's part (sections 4 to 6) is built. The phone app is not built. Each change cites a section of this file.
+Status: the owner answered the open questions on 2026-12-16 (section 10). The Lab's part (sections 4 to 6) is live. The Agent's part (sections 4 to 6) shipped in 0.9.0. The phone app is built, in its own repo. The whole path passed a live test on 2026-12-17 (section 13). Each change cites a section of this file.
 
 ## 1. The result
 
@@ -256,4 +256,28 @@ Read on 2026-12-16:
 - [Biometric authentication](https://developer.android.com/identity/sign-in/biometric-auth): `CryptoObject` and the supported types.
 - [Key attestation](https://developer.android.com/privacy-and-security/security-key-attestation): what it proves, and the list of roots.
 
-Not checked yet, to do in item 10: the overlay protection calls, and which of these settings the owner's phone supports.
+Checked in item 10:
+
+- The release build sets `FLAG_SECURE` and hides other apps' overlay windows. Both flags showed in the window state of an emulator and of the owner's phone. The app also drops a touch that comes through another window.
+- The approval key signs only after a fingerprint. A test on an emulator's real Keystore proves it, and each answer in the live test needed one.
+
+Not checked: if the approval key on the owner's phone is in StrongBox. The app asks for StrongBox first and falls back without it.
+
+## 13. The live test
+
+Run on 2026-12-17 by the owner: one Android 17 phone, the live Lab, and Agent 0.9.0 on one Windows machine. A session sent 5 harmless commands through the Lab.
+
+| Step | Result |
+|---|---|
+| Connect and pair | The digits matched. The Agent listed the phone as active. |
+| Approve once | The command ran 14 s after it was sent. The Lab's record said that a phone approved it. |
+| Deny | Nothing ran. The Lab's record said that a phone denied it. |
+| No answer | The request ended after 70 s. Nothing ran. It went to the Missed list. |
+| Wake | The push reached a locked phone. The notification showed no command and no folder. The approval took 10 s. |
+| Revoke in the dashboard | The Agent suspended the phone 3 s before the next command came. That command got no phone answer. The phone said that it was disconnected. |
+
+Not tested live:
+
+- A new fingerprint on the phone (tested on an emulator: every pairing ends, and the app says why).
+- An answer at the bar and on a phone in the same moment (section 5).
+- A second machine paired with the same phone.
