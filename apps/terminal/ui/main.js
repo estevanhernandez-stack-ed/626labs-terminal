@@ -19,6 +19,23 @@
     return parts.length ? parts[parts.length - 1] : String(folder);
   }
 
+  // The tab's name before the program in it sets a title: the folder.
+  function showFolder(tab, folder) {
+    tab.folder = String(folder);
+    if (tab.titleSeq === 0) {
+      tab.titleEl.textContent = lastSegment(folder);
+      tab.tabEl.title = tab.folder;
+    }
+  }
+
+  // t is the answer of tab_title: plain text, already cut to length.
+  function showTitle(tab, t) {
+    tab.titleEl.textContent = t.text;
+    tab.tabEl.classList.toggle("working", t.working === true);
+    tab.tabEl.title = t.named ? t.text + " \u00b7 " + tab.folder : tab.folder;
+    tab.tabEl.setAttribute("aria-label", t.working ? t.text + ", working" : t.text);
+  }
+
   function showNotice(message) {
     notice.textContent = message;
     notice.hidden = false;
@@ -286,6 +303,8 @@
       closed: false,
       touched: false,
       autoClose: null,
+      folder: folder || "",
+      titleSeq: 0,
     };
     tabs.push(tab);
     tabEl.addEventListener("click", function () {
@@ -299,6 +318,17 @@
     // A click in the terminal area (not the approval bar) also counts.
     host.addEventListener("mousedown", function () {
       touch(tab);
+    });
+
+    // The program in the tab set the terminal title (Claude Code does: a
+    // state glyph and the session's name). The rule for what the tab shows
+    // is in title.rs; a late answer for an older title is dropped.
+    term.onTitleChange(function (raw) {
+      var seq = ++tab.titleSeq;
+      invoke("tab_title", { raw: String(raw), folder: tab.folder }).then(function (t) {
+        if (tab.closed || seq !== tab.titleSeq) return;
+        showTitle(tab, t);
+      });
     });
 
     // Let the tab shortcuts through to the window instead of the shell.
@@ -326,7 +356,7 @@
       tab.id = adopt;
       // Before the output that waited is written.
       if (opts.nonce) watchResult(tab, opts.nonce);
-      titleEl.textContent = lastSegment(folder);
+      showFolder(tab, folder);
       pending = pending.filter(function (p) {
         if (p.id === tab.id) {
           term.write(p.data);
@@ -351,7 +381,7 @@
           return;
         }
         tab.id = res.id;
-        titleEl.textContent = lastSegment(res.folder);
+        showFolder(tab, res.folder);
         pending = pending.filter(function (p) {
           if (p.id === tab.id) {
             term.write(p.data);

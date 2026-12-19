@@ -5,6 +5,7 @@ mod approval;
 mod folder;
 mod pty;
 mod shell_report;
+mod title;
 mod vendor;
 
 use pty::{Sessions, ShellInfo, Spawned};
@@ -139,6 +140,13 @@ fn agent_link_status(link: State<'_, agent_link::LinkState>) -> bool {
 #[tauri::command]
 fn pty_shells() -> Vec<ShellInfo> {
     pty::shell_infos()
+}
+
+/// The name a tab shows for the title that the program in it set. The
+/// window passes the raw title; the rule is in `title.rs`.
+#[tauri::command]
+fn tab_title(raw: String, folder: String) -> title::TabTitle {
+    title::tab_title(&raw, &folder)
 }
 
 #[tauri::command]
@@ -318,6 +326,7 @@ fn main() {
             agent_link_status,
             approval_decide,
             run_finished,
+            tab_title,
             close_window
         ])
         .on_window_event(|window, event| {
