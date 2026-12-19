@@ -142,6 +142,25 @@ pub(crate) fn has_bad_char(s: &str) -> bool {
         .any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}')
 }
 
+/// A text value that the started program can read as something other than
+/// one plain argument. PowerShell quoting does not cover these, because they
+/// act after PowerShell:
+///
+/// - A first character that is a hyphen makes the value an option of the
+///   program (`claude '--settings=...'`). Leading spaces do not count. The
+///   3 dashes that PowerShell itself reads as a hyphen are refused too, to
+///   be safe: no program is known to read them as an option.
+/// - Windows PowerShell 5.1 does not escape `"` for a native program, so a
+///   value with one arrives as 2 or more arguments.
+/// - Windows PowerShell 5.1 wraps a value with a space in `"`, so a `\` at
+///   the end escapes the closing quote and takes in the arguments after it.
+pub(crate) fn changes_arguments(v: &str) -> bool {
+    let first = v.trim_start().chars().next();
+    matches!(first, Some('-' | '\u{2013}'..='\u{2015}'))
+        || v.contains('"')
+        || v.trim_end().ends_with('\\')
+}
+
 fn is_single_quote(c: char) -> bool {
     matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}')
 }
@@ -410,6 +429,7 @@ pub enum RenderRefusal {
     NotAChoice,
     TextTooLong,
     TextBadCharacter,
+    TextArgument,
     TextPosition,
     BadRecipe,
     HiddenCharacter,
@@ -425,6 +445,9 @@ impl RenderRefusal {
             Self::TextTooLong => "a text value is over 200 characters",
             Self::TextBadCharacter => {
                 "a text value has a control, invisible or text-direction character"
+            }
+            Self::TextArgument => {
+                "a text value starts with a hyphen, has a double quote or ends with a backslash"
             }
             Self::TextPosition => "a text parameter is not standing alone outside quotes",
             Self::BadRecipe => "the recipe is not valid",
@@ -495,6 +518,9 @@ pub fn render(recipe: &Recipe, params: &BTreeMap<String, String>) -> Result<Stri
                         }
                         if has_bad_char(value) || pipe::text::has_hidden(value) {
                             return Err(RenderRefusal::TextBadCharacter);
+                        }
+                        if changes_arguments(value) {
+                            return Err(RenderRefusal::TextArgument);
                         }
                         if !text_slot_position_ok(before) {
                             return Err(RenderRefusal::TextPosition);
@@ -886,7 +912,6 @@ mod tests {
             ("a;b", "'a;b'"),
             ("a&b", "'a&b'"),
             ("a&&b", "'a&&b'"),
-            ("say \"hi\"", "'say \"hi\"'"),
             ("it\u{2019}s", "'it\u{2019}\u{2019}s'"),
             ("\u{2018}", "'\u{2018}\u{2018}'"),
             ("\u{201A}", "'\u{201A}\u{201A}'"),
@@ -904,6 +929,42 @@ mod tests {
                 format!("Write-Host {quoted}"),
                 "{value:?}"
             );
+        }
+    }
+
+    /// A value must stay one plain argument of the started program, in
+    /// Windows PowerShell 5.1 too.
+    #[test]
+    fn a_text_value_cannot_become_an_option_or_split() {
+        for bad in [
+            "-",
+            "--version",
+            "-p",
+            "--settings={}",
+            "--dangerously-skip-permissions",
+            " --version",
+            "\u{2013}version",
+            "\u{2014}version",
+            "\u{2015}v",
+            "say \"hi there\" now",
+            "\"",
+            "a\" --version \"b",
+            "ends with a backslash\\",
+            "ends with a backslash\\ ",
+            "\\",
+        ] {
+            assert_eq!(rendered(bad), Err(RenderRefusal::TextArgument), "{bad:?}");
+        }
+        for good in [
+            "fix the build - then open a PR",
+            "a-b",
+            "use the --worktree flag in the docs",
+            "C:\\Users\\me\\file.txt",
+            "a \\ b",
+            "it's 5 o'clock",
+            "\u{201C}curly\u{201D} quotes",
+        ] {
+            assert!(rendered(good).is_ok(), "{good:?}");
         }
     }
 
@@ -1013,6 +1074,7 @@ mod tests {
             RenderRefusal::NotAChoice,
             RenderRefusal::TextTooLong,
             RenderRefusal::TextBadCharacter,
+            RenderRefusal::TextArgument,
             RenderRefusal::TextPosition,
             RenderRefusal::BadRecipe,
             RenderRefusal::HiddenCharacter,
