@@ -125,6 +125,16 @@ What the command does:
 3. A new tab opens, with a Claude Code session at work on the task in its own worktree.
 4. With Remote Control on in Claude Code, the session also shows in the Claude app. Answer its questions there.
 
+**See what each tab does:**
+
+- A tab shows the session's own short name, not the folder. Hold the pointer on the tab to see the folder.
+- A small dot that pulses means that the session works.
+- A larger magenta dot and bold text mean that the session asks for you: a permission or a question.
+- If the Terminal is behind another window when a session asks, its taskbar button flashes once. The Terminal makes no sound.
+- The mark comes off when you choose the tab, click in it or press a key in it, or when the session goes on by itself.
+
+The magenta mark needs one Claude Code setting, which you set once. In your Claude Code user settings file, add `"preferredNotifChannel": "terminal_bell"`. Claude Code then rings the terminal bell when it needs you, and the Terminal shows the mark. The setting applies in every terminal: another terminal rings or flashes as you set it to.
+
 **What your approval covers, and what it does not:**
 
 - You approve the text that you see. The session can do everything that your Claude Code settings allow, not only what the text says.

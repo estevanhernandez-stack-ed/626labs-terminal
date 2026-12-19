@@ -30,10 +30,53 @@
 
   // t is the answer of tab_title: plain text, already cut to length.
   function showTitle(tab, t) {
-    tab.titleEl.textContent = t.text;
-    tab.tabEl.classList.toggle("working", t.working === true);
-    tab.tabEl.title = t.named ? t.text + " \u00b7 " + tab.folder : tab.folder;
-    tab.tabEl.setAttribute("aria-label", t.working ? t.text + ", working" : t.text);
+    tab.view = t;
+    drawTab(tab);
+    // The session went on by itself: the mark comes off (rule in Rust).
+    if (t.working === true && tab.askedAt !== null) attention(tab, "working");
+  }
+
+  // The tab's name, its state and its tooltip. A tab that asks for the
+  // person shows that in place of "working": words too, not only a colour.
+  function drawTab(tab) {
+    var t = tab.view;
+    var asks = tab.askedAt !== null;
+    var name = t ? t.text : tab.titleEl.textContent;
+    var where = t && t.named ? t.text + " \u00b7 " + tab.folder : tab.folder;
+    if (t) tab.titleEl.textContent = t.text;
+    tab.tabEl.classList.toggle("asks", asks);
+    tab.tabEl.classList.toggle("working", !asks && !!t && t.working === true);
+    tab.tabEl.title = asks ? "Asks for you \u00b7 " + where : where;
+    var state = asks ? ", asks for you" : t && t.working === true ? ", working" : "";
+    tab.tabEl.setAttribute("aria-label", name + state);
+  }
+
+  // The person came back to the window: they see the chosen tab.
+  window.addEventListener("focus", function () {
+    if (active) attention(active, "touched");
+  });
+
+  // One signal for the tab's mark: "bell", "working" or "touched". The rule
+  // is in attention.rs. A touch clears at once, so the mark never lags a
+  // click; a late answer for an older signal is dropped.
+  function attention(tab, signal) {
+    var seq = ++tab.attnSeq;
+    if (signal === "touched") {
+      if (tab.askedAt === null) return;
+      tab.askedAt = null;
+      drawTab(tab);
+      return;
+    }
+    invoke("tab_attention", {
+      askedAt: tab.askedAt,
+      signal: signal,
+      now: Date.now(),
+      seen: active === tab && document.hasFocus(),
+    }).then(function (askedAt) {
+      if (tab.closed || seq !== tab.attnSeq) return;
+      tab.askedAt = typeof askedAt === "number" ? askedAt : null;
+      drawTab(tab);
+    });
   }
 
   function showNotice(message) {
@@ -65,6 +108,8 @@
 
   function activate(tab) {
     active = tab;
+    // The person chose this tab: its mark comes off.
+    attention(tab, "touched");
     tabs.forEach(function (t) {
       var on = t === tab;
       t.pane.classList.toggle("hidden", !on);
@@ -305,6 +350,9 @@
       autoClose: null,
       folder: folder || "",
       titleSeq: 0,
+      view: null,
+      askedAt: null,
+      attnSeq: 0,
     };
     tabs.push(tab);
     tabEl.addEventListener("click", function () {
@@ -318,6 +366,7 @@
     // A click in the terminal area (not the approval bar) also counts.
     host.addEventListener("mousedown", function () {
       touch(tab);
+      attention(tab, "touched");
     });
 
     // The program in the tab set the terminal title (Claude Code does: a
@@ -329,6 +378,18 @@
         if (tab.closed || seq !== tab.titleSeq) return;
         showTitle(tab, t);
       });
+    });
+
+    // The program rang the bell: it asks for the person. Claude Code does
+    // this for a permission or a question when its notification channel is
+    // the terminal bell. No sound is made.
+    term.onBell(function () {
+      attention(tab, "bell");
+    });
+    // A key clears the mark. Not onData: that also carries the terminal's
+    // own replies to the program, which are not the person.
+    term.onKey(function () {
+      attention(tab, "touched");
     });
 
     // Let the tab shortcuts through to the window instead of the shell.

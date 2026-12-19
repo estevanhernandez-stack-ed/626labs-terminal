@@ -30,6 +30,9 @@ body { display: flex; flex-direction: column; }
 .tab.active { color: var(--fg-1); background: var(--bg-0); border-bottom-color: var(--cyan); }
 .tab .tab-title { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab.working .tab-title::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 0.4rem; border-radius: 50%; background: var(--cyan); vertical-align: middle; animation: tab-working 1.6s ease-in-out infinite; }
+.tab.asks { color: var(--fg-1); }
+.tab.asks .tab-title { font-weight: 600; }
+.tab.asks .tab-title::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 0.4rem; border-radius: 50%; background: var(--magenta); vertical-align: middle; }
 @keyframes tab-working { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) { .tab.working .tab-title::before { animation: none; } }
 .tab .tab-close { flex: 0 0 auto; border: 0; background: transparent; color: inherit; font-size: 0.8rem; line-height: 1; padding: 2px 5px; border-radius: 3px; cursor: pointer; }

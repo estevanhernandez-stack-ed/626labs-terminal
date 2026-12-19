@@ -2,6 +2,7 @@
 
 mod agent_link;
 mod approval;
+mod attention;
 mod folder;
 mod pty;
 mod shell_report;
@@ -147,6 +148,25 @@ fn pty_shells() -> Vec<ShellInfo> {
 #[tauri::command]
 fn tab_title(raw: String, folder: String) -> title::TabTitle {
     title::tab_title(&raw, &folder)
+}
+
+/// Whether a tab asks for the person, after one signal. The window keeps
+/// the value for each tab; the rule is in `attention.rs`.
+#[tauri::command]
+fn tab_attention(
+    window: tauri::WebviewWindow,
+    asked_at: Option<u64>,
+    signal: attention::Signal,
+    now: u64,
+    seen: bool,
+) -> Option<u64> {
+    let next = attention::next(asked_at, signal, now, seen);
+    // A new mark while the person is in another program: the taskbar
+    // button flashes once. No sound, and never for a mark that is already up.
+    if asked_at.is_none() && next.is_some() && !window.is_focused().unwrap_or(true) {
+        let _ = window.request_user_attention(Some(tauri::UserAttentionType::Informational));
+    }
+    next
 }
 
 #[tauri::command]
@@ -327,6 +347,7 @@ fn main() {
             approval_decide,
             run_finished,
             tab_title,
+            tab_attention,
             close_window
         ])
         .on_window_event(|window, event| {
