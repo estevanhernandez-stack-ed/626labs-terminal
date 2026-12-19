@@ -1,0 +1,153 @@
+# Guide: approve work on your machine, from the bar or from your phone
+
+This guide takes you from a new install to an AI agent that opens Terminal tabs with tasks, which you approve from your phone. The rules behind phone approvals are in [phone-approvals.md](phone-approvals.md).
+
+## 1. What you get
+
+- **The Lab** is the 626 Labs server, with its dashboard. It carries requests to your machine. It cannot approve one.
+- **The Agent** sits in the Windows tray. It connects out to the Lab. No other computer can connect to it.
+- **The Terminal** is a window with tabs. It installs with the Agent and opens by itself when a request arrives. An approved command runs in a new tab.
+- **The 626 Labs Approvals app** (Android) shows the same request on your phone. You approve once or deny with your fingerprint.
+
+No command from the Lab runs without your approval: at the bar, on the phone, or by a timed approval that you gave before. Notifications, questions and reports need no approval. A file or a terminal inside an allowed folder opens with no approval.
+
+**Before you start, you need:**
+
+- A 626 Labs dashboard account.
+- Windows 11.
+- For section 6: an Android phone (Android 12 or later) with a fingerprint, and the Approvals app. The app is not public yet. Its owner builds it from the private 626labs-phone repo.
+- For section 7: Claude Code on the machine, and an AI agent with the 626 Labs Dash connector, such as Claude.
+
+## 2. Install and enroll
+
+1. Download `626Labs.Agent-win-Setup.exe` from the [latest release](https://github.com/estevanhernandez-stack-ed/626labs-terminal/releases/latest) and run it. 626Labs LLC signs it.
+2. Open the Agent from the tray and choose **Status**, then **Enroll this machine**. The window shows a code.
+3. In the dashboard, open **API Keys**, then **Machines**. Enter the code and name the machine.
+
+**Status** then reads "Enrolled as" and the name.
+
+The Agent looks for an update 2 minutes after it starts, then every 6 hours. An update installs when the Agent next starts, or from the tray item **Restart to install**.
+
+## 3. Say what is allowed
+
+Open **Settings** from the tray.
+
+- **Allowed folders.** Type a folder, press **Add**, then press **Save**. Inside these folders, files and terminals open with no prompt. For a path outside them, the Agent asks you first: **Allow once**, **Always allow** or **Deny**. Network paths are always refused.
+- **Who may do what.** A sender is a connected app, such as Claude, or one of your agent keys. Each action is on or off for each kind of sender. An action that is off stays off, with no prompt.
+
+Every chat that uses the same connected app is the same sender.
+
+## 4. Approve at the bar
+
+When a request arrives, the Terminal shows a bar with the sender, the folder and the whole command.
+
+| Choice | Effect |
+|---|---|
+| Approve once | This run only. |
+| Approve for 1, 7 or 30 days | The same command from the same sender runs with no prompt until then. |
+| Deny | Nothing runs. |
+
+The bar waits 70 seconds. With no answer, nothing runs, and the request goes to **Missed** in the tray.
+
+**Timed approvals.** A timed approval covers one exact command, or one recipe with the same parameter values. The bar offers only **Approve once** for a recipe with a text parameter, for an admin recipe, and for a command that asks for admin rights. See and revoke timed approvals under **Timed approvals** in the tray.
+
+Two rules keep a sender from filling your screen:
+
+- **One request waits at a time.** A second request that needs your answer is refused at once, not queued.
+- **3 requests a minute** for each kind of sender. A fourth is refused until a minute passed.
+
+A run under a timed approval has no such limit.
+
+## 5. Make a recipe
+
+A recipe is a named command for one folder. A sender can run a recipe by its name. The Lab cannot write, change or delete one: you write it at the machine. Open **Recipes** from the tray and fill in the form under **New recipe**.
+
+| Field | Rule |
+|---|---|
+| Name | 1 to 40 characters: lowercase letters, digits and hyphens. No capitals, no spaces. Each name once. |
+| Title | The label that you see. 1 to 80 characters. |
+| Folder | An allowed folder. Press **Check**. |
+| Command | One line. A parameter goes in braces, such as `{task}`. |
+| Parameters | Press **Add parameter** for each name in braces. |
+
+Press **Save recipe** at the end.
+
+A parameter is one of two kinds. A new one starts as Choice.
+
+- **Choice:** the sender picks from your list.
+- **Text:** the sender writes up to 200 characters. The Agent quotes the text, so PowerShell cannot read it as a second command. Put a text parameter after a space, with no quotes around it. Right: `claude {task}`. Wrong: `claude "{task}"`.
+
+Two options, both off by default:
+
+- **Always ask once** marks an admin recipe. It never gets a timed approval, and it never goes to a phone.
+- **Send the result back** sends the exit code and the last 20 lines of output to the Lab. Leave it off for a command that can print a secret.
+
+Try a harmless recipe first, such as `git status` in one repo.
+
+## 6. Pair your phone
+
+1. In the app, tap **Connect this phone**. Enter its code in the dashboard: **API Keys**, then **Phones**.
+2. In the Agent, open **Phones** and choose **Add a phone**. In the app, tap **Scan the QR code**.
+3. Compare the 6 digits on both screens. If they are the same, press **The digits match** on the machine and tap **They match** on the phone.
+4. In the app, tap **Turn on notifications**. Without them, the phone shows a request only while the app is open.
+
+From then on, a waiting request also goes to the phone. A push wakes the phone, and the notification shows no command. The push can fail: the bar on the machine always works. The first answer wins, from the bar or from the phone.
+
+- A phone can approve once or deny. It cannot give a timed approval.
+- A request that asks for admin rights never goes to a phone.
+- If someone adds a fingerprint to the phone, every pairing ends. Pair again.
+- To remove a phone, use **Phones** in the Agent, or revoke it in the dashboard.
+- Each machine needs its own pairing and its own recipes.
+
+**If you lose the phone,** revoke it in the dashboard first. Each Agent then stops accepting its answers.
+
+## 7. Let an AI agent open task tabs
+
+An AI agent hands out tasks, each to its own Terminal tab, and you approve each one from wherever you are.
+
+**Set up once for each repo:**
+
+1. Make a recipe named `task-<repo>`, for example `task-my-app`.
+2. Set its folder to the repo, and its command to `claude {task}`.
+3. Add one parameter named `task`, and set its kind to Text.
+
+**Then the AI agent can start work:**
+
+1. It runs the recipe with a task text. It sends one task at a time.
+2. You see the folder and the whole task text. Approve it at the bar or on the phone.
+3. A new tab opens in the repo, with a Claude Code session at work on the task.
+4. With Remote Control on in Claude Code, the session also shows in the Claude app. Answer its questions there.
+
+**What your approval covers, and what it does not:**
+
+- You approve the text that you see. The session can do everything that your Claude Code settings allow, not only what the text says.
+- **Put the whole task in the text.** If the text points at a task that lives elsewhere, such as "do task 123", you do not see that task. The session does what it says when it reads it, and other people or programs can change it after you approve.
+- Never approve a text that starts with a hyphen. It is an option of the program, not a task.
+- Do not use double quotes in a task text, and do not end it with a backslash. On a machine without PowerShell 7, both can change what the program receives.
+- Put no secret in a task text. It passes through the Lab.
+
+**Limits to plan for:**
+
+| Limit | What to do |
+|---|---|
+| The task text holds 200 characters. | Write a short, complete task. |
+| Each tab needs its own approval. | 5 tasks are 5 approvals. The bar offers no timed approval for this recipe. |
+| One request waits at a time, and 3 a minute at most. | The AI agent sends a task, waits for your answer, then sends the next. 5 tasks take 1 minute or more. |
+| One recipe opens one folder. | Make a recipe for each repo. |
+| All tabs of one recipe share one checkout. | Sessions that change files in the same folder can collide. Start with tasks in different repos. |
+
+## 8. When something goes wrong
+
+If the Lab is down, nothing arrives and nothing runs.
+
+| What you see | What it means |
+|---|---|
+| "Missed (1)" in the tray | Nobody answered in time. Nothing ran. Ask the sender to send it again. |
+| The tray's tooltip says "Reconnecting" | The Agent cannot reach the Lab. Check the network and the PC's clock. If it stays, update the Agent. |
+| The tray's tooltip says "Revoked" | The machine was revoked in the dashboard. Open **Status**, press **Reset enrollment**, then enroll again. Pair each phone again. |
+| The sender reports "Refused: another approval is already waiting at this machine." | It sent a request while one was at the bar. It must wait for your answer first. |
+| The sender reports "Refused: too many approval requests ..." | More than 3 requests came in one minute. It must wait a minute. |
+| "Not saved: ... name" in Recipes | The name has a character that is not allowed, or another recipe has this name. |
+| The phone says "The Lab does not know this phone any more." | The phone was revoked. Tap **Forget everything on this phone**, then connect and pair again. |
+| A phone in **Phones** shows "Revoked in the dashboard." | Remove it, then pair it again here. |
+| No request on the phone | Open the app once: it asks the Lab when it opens. Check that notifications are on. |
