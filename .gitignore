@@ -5,4 +5,5 @@ dist/
 *.pem
 .env*
 apps/agent/gen/
+.claude/worktrees/
 apps/terminal/gen/

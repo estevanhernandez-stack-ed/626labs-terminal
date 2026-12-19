@@ -108,14 +108,21 @@ An AI agent hands out tasks, each to its own Terminal tab, and you approve each 
 **Set up once for each repo:**
 
 1. Make a recipe named `task-<repo>`, for example `task-my-app`.
-2. Set its folder to the repo, and its command to `claude {task}`.
+2. Set its folder to the repo, and its command to `claude {task} --worktree --permission-mode auto`.
 3. Add one parameter named `task`, and set its kind to Text.
+4. Add the line `.claude/worktrees/` to the repo's `.gitignore`.
+
+What the command does:
+
+- `{task}` comes first. If `--worktree` stands before it, Claude Code reads the task as a name and stops.
+- `--worktree` gives each tab its own copy of the repo, a git worktree, on its own branch. Tabs for the same repo do not change each other's files. The worktree starts from the remote's main branch (`origin/main`), not from the branch that the folder is on.
+- `--permission-mode auto` lets the session work without asking at each step. Use `plan` for a session that must show you its plan first. You can make a second recipe for that.
 
 **Then the AI agent can start work:**
 
 1. It runs the recipe with a task text. It sends one task at a time.
 2. You see the folder and the whole task text. Approve it at the bar or on the phone.
-3. A new tab opens in the repo, with a Claude Code session at work on the task.
+3. A new tab opens, with a Claude Code session at work on the task in its own worktree.
 4. With Remote Control on in Claude Code, the session also shows in the Claude app. Answer its questions there.
 
 **What your approval covers, and what it does not:**
@@ -134,7 +141,7 @@ An AI agent hands out tasks, each to its own Terminal tab, and you approve each 
 | Each tab needs its own approval. | 5 tasks are 5 approvals. The bar offers no timed approval for this recipe. |
 | One request waits at a time, and 3 a minute at most. | The AI agent sends a task, waits for your answer, then sends the next. 5 tasks take 1 minute or more. |
 | One recipe opens one folder. | Make a recipe for each repo. |
-| All tabs of one recipe share one checkout. | Sessions that change files in the same folder can collide. Start with tasks in different repos. |
+| Each tab leaves a worktree and a branch. | They stay in `.claude/worktrees/` in the repo after the tab closes. List them with `git worktree list`. Remove one with `git worktree remove <path>` when its work is merged or dropped. |
 
 ## 8. When something goes wrong
 
