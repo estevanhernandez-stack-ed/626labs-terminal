@@ -31,23 +31,27 @@
   // t is the answer of tab_title: plain text, already cut to length.
   function showTitle(tab, t) {
     tab.view = t;
+    if (t.working === true) tab.workedAt = Date.now();
     drawTab(tab);
     // The session went on by itself: the mark comes off (rule in Rust).
-    if (t.working === true && tab.askedAt !== null) attention(tab, "working");
+    if (t.working === true && tab.mark !== null) attention(tab, "working");
   }
 
-  // The tab's name, its state and its tooltip. A tab that asks for the
-  // person shows that in place of "working": words too, not only a colour.
+  // The tab's name, its state and its tooltip. A mark shows in place of
+  // "working", in words and in shape too, not only as a colour: a tab that
+  // asks has a filled dot and bold text, a tab that is done has a ring.
   function drawTab(tab) {
     var t = tab.view;
-    var asks = tab.askedAt !== null;
+    var kind = tab.mark ? tab.mark.kind : null;
     var name = t ? t.text : tab.titleEl.textContent;
     var where = t && t.named ? t.text + " \u00b7 " + tab.folder : tab.folder;
     if (t) tab.titleEl.textContent = t.text;
-    tab.tabEl.classList.toggle("asks", asks);
-    tab.tabEl.classList.toggle("working", !asks && !!t && t.working === true);
-    tab.tabEl.title = asks ? "Asks for you \u00b7 " + where : where;
-    var state = asks ? ", asks for you" : t && t.working === true ? ", working" : "";
+    tab.tabEl.classList.toggle("asks", kind === "asks");
+    tab.tabEl.classList.toggle("done", kind === "done");
+    tab.tabEl.classList.toggle("working", kind === null && !!t && t.working === true);
+    var words = kind === "asks" ? "Asks for you" : kind === "done" ? "Done" : "";
+    tab.tabEl.title = words ? words + " \u00b7 " + where : where;
+    var state = words ? ", " + words.toLowerCase() : t && t.working === true ? ", working" : "";
     tab.tabEl.setAttribute("aria-label", name + state);
   }
 
@@ -62,19 +66,20 @@
   function attention(tab, signal) {
     var seq = ++tab.attnSeq;
     if (signal === "touched") {
-      if (tab.askedAt === null) return;
-      tab.askedAt = null;
+      if (tab.mark === null) return;
+      tab.mark = null;
       drawTab(tab);
       return;
     }
     invoke("tab_attention", {
-      askedAt: tab.askedAt,
+      mark: tab.mark,
       signal: signal,
       now: Date.now(),
       seen: active === tab && document.hasFocus(),
-    }).then(function (askedAt) {
+      workedAt: tab.workedAt,
+    }).then(function (mark) {
       if (tab.closed || seq !== tab.attnSeq) return;
-      tab.askedAt = typeof askedAt === "number" ? askedAt : null;
+      tab.mark = mark && (mark.kind === "asks" || mark.kind === "done") ? mark : null;
       drawTab(tab);
     });
   }
@@ -351,7 +356,8 @@
       folder: folder || "",
       titleSeq: 0,
       view: null,
-      askedAt: null,
+      mark: null,
+      workedAt: null,
       attnSeq: 0,
     };
     tabs.push(tab);
@@ -380,9 +386,10 @@
       });
     });
 
-    // The program rang the bell: it asks for the person. Claude Code does
-    // this for a permission or a question when its notification channel is
-    // the terminal bell. No sound is made.
+    // The program rang the bell: it wants the person. Claude Code does
+    // this for a permission or a question, and when a session is done and
+    // sits idle, if its notification channel is the terminal bell. No
+    // sound is made.
     term.onBell(function () {
       attention(tab, "bell");
     });

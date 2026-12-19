@@ -129,11 +129,12 @@ What the command does:
 
 - A tab shows the session's own short name, not the folder. Hold the pointer on the tab to see the folder.
 - A small dot that pulses means that the session works.
-- A larger magenta dot and bold text mean that the session asks for you: a permission or a question.
-- If the Terminal is behind another window when a session asks, its taskbar button flashes once. The Terminal makes no sound.
-- The mark comes off when you choose the tab, click in it or press a key in it, or when the session goes on by itself.
+- A magenta dot and bold text mean that the session asks for you: a permission or a question.
+- A teal ring means that the session is done. It shows 1 minute after the session stopped.
+- If the Terminal is behind another window when a mark shows, its taskbar button flashes once. The Terminal makes no sound.
+- A mark comes off when you choose the tab, click in it or press a key in it, or when the session goes on by itself.
 
-The magenta mark needs one Claude Code setting, which you set once. In your Claude Code user settings file, add `"preferredNotifChannel": "terminal_bell"`. Claude Code then rings the terminal bell when it needs you, and the Terminal shows the mark. The setting applies in every terminal: another terminal rings or flashes as you set it to.
+The magenta and teal marks need one Claude Code setting, which you set once. In your Claude Code user settings file, add `"preferredNotifChannel": "terminal_bell"`. Claude Code then rings the terminal bell when it needs you, and the Terminal shows the mark. The setting applies in every terminal: another terminal rings or flashes as you set it to.
 
 **What your approval covers, and what it does not:**
 
