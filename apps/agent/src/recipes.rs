@@ -932,6 +932,29 @@ mod tests {
         }
     }
 
+    /// The task recipe of docs/guide.md: options after the text slot stay
+    /// options, and the task stays one quoted argument before them.
+    #[test]
+    fn a_task_recipe_keeps_its_options_after_the_text() {
+        let r = recipe(
+            r"C:\x",
+            "claude {task} --worktree --permission-mode auto",
+            vec![text_param("task")],
+        );
+        assert!(check_shape(&r).is_ok());
+        assert_eq!(
+            render(&r, &map(&[("task", "fix the build, then open a PR")])).unwrap(),
+            "claude 'fix the build, then open a PR' --worktree --permission-mode auto"
+        );
+        for bad in ["--permission-mode plan", "x\"", "x y\\"] {
+            assert_eq!(
+                render(&r, &map(&[("task", bad)])),
+                Err(RenderRefusal::TextArgument),
+                "{bad:?}"
+            );
+        }
+    }
+
     /// A value must stay one plain argument of the started program, in
     /// Windows PowerShell 5.1 too.
     #[test]
