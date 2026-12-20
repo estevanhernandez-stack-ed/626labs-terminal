@@ -98,7 +98,7 @@
 
       <section id="recipes" data-view hidden>
         <h1>Recipes</h1>
-        <p class="help">A recipe is a named command for a folder, with parameters. Recipes are written here, on this machine, and nowhere else: the Lab cannot add, change or delete one. Use {name} in the command for a parameter. A text parameter is quoted for PowerShell, and must stand alone after a space, outside quotes.</p>
+        <p class="help">A recipe is a named command for a folder, with parameters. Recipes are written here, on this machine, and nowhere else: the Lab cannot add, change or delete one. Use {name} in the command for a parameter. A text parameter is quoted for PowerShell, and must stand alone after a space, outside quotes. {session-id} needs no parameter: the Agent puts a new session id there on each run.</p>
         <p id="rec-damaged" class="help" role="status" hidden>recipes.json could not be read, so no recipe is shown. Saving a recipe here writes a new file.</p>
         <p id="rec-none" class="help">No recipes yet.</p>
         <ul id="rec-list" class="reports"></ul>

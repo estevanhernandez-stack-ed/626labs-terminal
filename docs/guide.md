@@ -77,6 +77,8 @@ A parameter is one of two kinds. A new one starts as Choice.
 - **Choice:** the sender picks from your list.
 - **Text:** the sender writes up to 200 characters. The Agent quotes the text, so PowerShell cannot read it as a second command. Put a text parameter after a space, with no quotes around it. Right: `claude {task}`. Wrong: `claude "{task}"`.
 
+One name is built in: `{session-id}`. It needs no parameter. The Agent puts a new session id there on each run, and a sender cannot set it. Use it as `--session-id {session-id}` in a Claude Code command.
+
 Two options, both off by default:
 
 - **Always ask once** marks an admin recipe. It never gets a timed approval, and it never goes to a phone.
