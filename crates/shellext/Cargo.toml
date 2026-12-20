@@ -1,0 +1,26 @@
+[package]
+name = "shellext"
+version = "0.12.0"
+description = "The Explorer command behind \"Open in 626 Terminal\" on the Windows 11 menu: a small COM server that starts the 626 Labs Terminal at a folder."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+# Windows' host process loads the DLL. The rlib makes `cargo test` build the
+# DLL before `tests/loaded.rs` loads it, and lets a test in another crate
+# read the constants.
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(windows)'.dependencies]
+# The same windows version as the Agent.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+] }
+# The `implement` macro's output names this crate.
+windows-core = "0.62"
