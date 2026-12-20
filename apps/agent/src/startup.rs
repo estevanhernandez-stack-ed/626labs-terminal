@@ -74,13 +74,14 @@ pub fn unregister_toast_app_id() -> std::io::Result<()> {
 }
 
 /// The uninstall hook: removes what the Agent wrote to the registry (the Run
-/// key value and the toast sender). It keeps `%USERPROFILE%\.626labs\agent\`
+/// key value, the toast sender and the Explorer menu entries). It keeps `%USERPROFILE%\.626labs\agent\`
 /// and the machine key, so a reinstall resumes; Reset enrollment wipes them.
 /// Errors are ignored: an uninstall must not fail on a missing value.
 #[cfg(windows)]
 pub fn remove_all() {
     let _ = disable();
     let _ = unregister_toast_app_id();
+    crate::shell_menu::remove();
 }
 
 #[cfg(not(windows))]

@@ -113,6 +113,20 @@ pub enum DirArg {
     MissingValue,
 }
 
+/// Explorer's menu starts the Terminal with `--dir "%V"`. For a drive that
+/// is `--dir "C:\"`, and Windows reads the backslash and the closing quote
+/// as a quote character: the value arrives as `C:"`. Only that exact shape
+/// (a letter, a colon, one quote) is put back to `C:\`. Every other value
+/// stays as it came, and goes through the folder checks.
+pub fn repair_drive_root(value: &str) -> String {
+    let b = value.as_bytes();
+    if b.len() == 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'"' {
+        format!("{}:\\", &value[..1])
+    } else {
+        value.to_owned()
+    }
+}
+
 /// Reads the arguments after the program name. Only `--dir <folder>` counts;
 /// anything else is ignored. The last `--dir` wins.
 pub fn parse_args<S: AsRef<str>>(args: &[S]) -> DirArg {
@@ -122,7 +136,7 @@ pub fn parse_args<S: AsRef<str>>(args: &[S]) -> DirArg {
         if args[i].as_ref() == "--dir" {
             match args.get(i + 1) {
                 Some(v) => {
-                    out = DirArg::Value(v.as_ref().to_owned());
+                    out = DirArg::Value(repair_drive_root(v.as_ref()));
                     i += 1;
                 }
                 None => out = DirArg::MissingValue,
@@ -146,6 +160,27 @@ pub fn resolve(arg: &DirArg) -> Result<Option<PathBuf>, Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drive_from_explorers_menu_is_put_back() {
+        // What `--dir "C:\"` becomes on the way in.
+        assert_eq!(parse_args(&["--dir", "C:\""]), DirArg::Value("C:\\".into()));
+        assert_eq!(repair_drive_root("d:\""), "d:\\");
+        assert!(check_folder_text(&repair_drive_root("C:\"")).is_ok());
+        // Nothing else is changed.
+        for other in [
+            "C:\\Users\\me\"",
+            "\"",
+            "C:",
+            "C:\"\"",
+            "1:\"",
+            "CC:\"",
+            "C:\\\"",
+            "\\\\h\\s\"",
+        ] {
+            assert_eq!(repair_drive_root(other), other, "{other:?}");
+        }
+    }
 
     #[test]
     fn no_arguments_means_no_dir() {
