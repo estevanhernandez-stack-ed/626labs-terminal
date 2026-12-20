@@ -80,7 +80,10 @@ jobs:
 
       - name: Check the signatures
         # Stops the release if a shipped binary is unsigned or signed by
-        # anyone but 626Labs LLC. agent.exe and terminal.exe are checked inside the package.
+        # anyone but 626Labs LLC. agent.exe, terminal.exe, shellext.dll and
+        # menu.msix are checked inside the package. For menu.msix the
+        # manifest's Publisher must also equal the signer's subject in full:
+        # Windows refuses the package on the user's machine when they differ.
         shell: pwsh
         env:
           CERT_SUBJECT: ${{ vars.CERT_SUBJECT }}
@@ -91,8 +94,8 @@ jobs:
           if (-not $full) { throw 'The full package is missing.' }
           $x = Join-Path $env:RUNNER_TEMP 'pkg'
           Expand-Archive $full.FullName $x -Force
-          $files = @(Get-ChildItem $x -Recurse -Include agent.exe, terminal.exe, Squirrel.exe, Update.exe) + @(Get-ChildItem dist/release -Filter *Setup.exe)
-          foreach ($exe in 'agent.exe', 'terminal.exe') {
+          $files = @(Get-ChildItem $x -Recurse -Include agent.exe, terminal.exe, shellext.dll, menu.msix, Squirrel.exe, Update.exe) + @(Get-ChildItem dist/release -Filter *Setup.exe)
+          foreach ($exe in 'agent.exe', 'terminal.exe', 'shellext.dll', 'menu.msix') {
             if (-not ($files | Where-Object Name -eq $exe)) { throw "$exe is not in the package." }
           }
           foreach ($f in $files) {
@@ -101,6 +104,22 @@ jobs:
             Write-Host "$($f.Name): $($s.Status), $who"
             if ($s.Status -ne 'Valid') { throw "$($f.Name) is not validly signed ($($s.Status))." }
             if ($who -ne $cn) { throw "$($f.Name) is signed by '$who', expected '$cn'." }
+            if ($f.Name -eq 'menu.msix') {
+              Add-Type -AssemblyName System.IO.Compression.FileSystem
+              $zip = [IO.Compression.ZipFile]::OpenRead($f.FullName)
+              try {
+                $entry = $zip.GetEntry('AppxManifest.xml')
+                if (-not $entry) { throw 'menu.msix holds no AppxManifest.xml.' }
+                $reader = New-Object IO.StreamReader($entry.Open())
+                $manifest = [xml]$reader.ReadToEnd()
+                $reader.Dispose()
+              } finally { $zip.Dispose() }
+              $publisher = $manifest.Package.Identity.Publisher
+              $version = $manifest.Package.Identity.Version
+              Write-Host "menu.msix: Publisher '$publisher', Version $version"
+              if ($publisher -cne $s.SignerCertificate.Subject) { throw "menu.msix names Publisher '$publisher', but its signer's subject is '$($s.SignerCertificate.Subject)'." }
+              if ($version -ne "${{ steps.ver.outputs.version }}.0") { throw "menu.msix has Version $version, expected ${{ steps.ver.outputs.version }}.0." }
+            }
           }
 
       - name: Upload to a draft GitHub Release

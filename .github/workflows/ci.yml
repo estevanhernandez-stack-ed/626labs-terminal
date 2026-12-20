@@ -26,6 +26,11 @@ jobs:
         run: cargo build
       - name: Test
         run: cargo test
+      # The release packs and signs this package. Packing it here, unsigned,
+      # shows that the manifest and the SDK tool work before a release tag.
+      - name: Pack the menu package (unsigned)
+        shell: pwsh
+        run: pwsh scripts/pack-menu.ps1 -OutFile dist/menu.msix
 
   secret-scan:
     runs-on: windows-latest
