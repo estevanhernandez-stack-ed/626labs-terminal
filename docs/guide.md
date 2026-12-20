@@ -7,7 +7,10 @@ This guide takes you from a new install to an AI agent that opens Terminal tabs 
 - **The Lab** is the 626 Labs server, with its dashboard. It carries requests to your machine. It cannot approve one.
 - **The Agent** sits in the Windows tray. It connects out to the Lab. No other computer can connect to it.
 - **The Terminal** is a window with tabs. It installs with the Agent and opens by itself when a request arrives. An approved command runs in a new tab.
-- **Open in 626 Terminal** is in Explorer's right-click menu, on a folder, on the background of an open folder and on a drive. It opens a tab at that folder and types nothing. On Windows 11, press **Show more options** first, or hold Shift when you right-click. A network folder is refused. The entry shows after the Agent starts once, and an uninstall removes it.
+- **Open in 626 Terminal** is in Explorer's right-click menu, on a folder, on the background of an open folder and on a drive. It opens a tab at that folder and types nothing. A network folder is refused. The entry shows after the Agent starts once, and an uninstall removes it.
+  - **A folder, or the background of an open folder, on Windows 11.** The entry is in the right-click menu itself. The newest Windows 11 menu puts the entries of apps in a submenu, **App extensions**, and the entry is there. To put it on the main menu, open Windows **Settings > Personalization > Context menu** and choose it there. Windows lets only you make that choice, not an app.
+  - **A drive.** Press **Show more options** first, or hold Shift when you right-click. Windows has no place for a drive in the new menu.
+  - **If the entry is not in the new menu.** Press **Show more options**. The Agent could not register its menu package on this machine, so it keeps the entry there for a folder too.
 - **The 626 Labs Approvals app** (Android) shows the same request on your phone. You approve once or deny with your fingerprint.
 
 No command from the Lab runs without your approval: at the bar, on the phone, or by a timed approval that you gave before. Notifications, questions and reports need no approval. A file or a terminal inside an allowed folder opens with no approval.

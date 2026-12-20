@@ -82,6 +82,7 @@ pub fn remove_all() {
     let _ = disable();
     let _ = unregister_toast_app_id();
     crate::shell_menu::remove();
+    crate::menu_package::remove();
 }
 
 #[cfg(not(windows))]
@@ -115,6 +116,17 @@ mod tests {
         assert!(launched_at_login(["agent.exe", "--autostart"]));
         assert!(!launched_at_login(["agent.exe"]));
         assert!(!launched_at_login(["agent.exe", "--autostart=no"]));
+    }
+
+    /// An uninstall leaves nothing of the Agent in Explorer's menu: not the
+    /// classic entries, and not the package that Windows keeps on record.
+    #[test]
+    fn an_uninstall_removes_the_menu_entries_and_the_menu_package() {
+        let src = include_str!("startup.rs").replace("\r\n", "\n");
+        let start = src.find("#[cfg(windows)]\npub fn remove_all()").unwrap();
+        let body = &src[start..start + src[start..].find("\n}\n").unwrap()];
+        assert!(body.contains("crate::shell_menu::remove();"), "{body}");
+        assert!(body.contains("crate::menu_package::remove();"), "{body}");
     }
 
     #[test]
