@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The package that names the "Open in 626 Terminal" command for the Windows 11
+  right-click menu. It holds this manifest and two logos, nothing else: the
+  files it names (shellext.dll, terminal.exe) are the ones the installer put
+  on disk, in the folder the Agent gives at registration.
+
+  Publisher must equal the subject of the signing certificate, character for
+  character, or Windows refuses the package. scripts/pack-menu.ps1 sets the
+  version. The name is frozen once a release ships: a new name is a second
+  package beside the first.
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+  xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
+  xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
+  IgnorableNamespaces="uap rescap desktop4 desktop5 desktop6 uap10 com">
+  <Identity
+    Name="626Labs.Agent"
+    Publisher="CN=626Labs LLC, O=626Labs LLC, L=FORT WORTH, S=Texas, C=US"
+    Version="0.0.0.0"
+    ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>626 Labs Terminal</DisplayName>
+    <PublisherDisplayName>626Labs LLC</PublisherDisplayName>
+    <Logo>Assets\logo150.png</Logo>
+    <uap10:AllowExternalContent>true</uap10:AllowExternalContent>
+    <!-- Files and registry writes go where the programs put them. -->
+    <desktop6:RegistryWriteVirtualization>disabled</desktop6:RegistryWriteVirtualization>
+    <desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>
+  </Properties>
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+    <rescap:Capability Name="unvirtualizedResources" />
+  </Capabilities>
+  <Applications>
+    <Application Id="Terminal"
+      Executable="terminal.exe"
+      uap10:TrustLevel="mediumIL"
+      uap10:RuntimeBehavior="win32App">
+      <uap:VisualElements
+        AppListEntry="none"
+        DisplayName="626 Labs Terminal"
+        Description="Open a folder in the 626 Labs Terminal"
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\logo150.png"
+        Square44x44Logo="Assets\logo44.png">
+      </uap:VisualElements>
+      <Extensions>
+        <!-- A folder, and the background of an open folder. The package
+             format has no entry type for a drive. -->
+        <desktop4:Extension Category="windows.fileExplorerContextMenus">
+          <desktop4:FileExplorerContextMenus>
+            <desktop5:ItemType Type="Directory">
+              <desktop5:Verb Id="Open626Terminal" Clsid="49dc7eb6-1457-487b-a5e3-14715d455b89" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type="Directory\Background">
+              <desktop5:Verb Id="Open626Terminal" Clsid="49dc7eb6-1457-487b-a5e3-14715d455b89" />
+            </desktop5:ItemType>
+          </desktop4:FileExplorerContextMenus>
+        </desktop4:Extension>
+        <!-- A surrogate server: Windows loads the DLL in a host process of
+             its own, never in Explorer. -->
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:SurrogateServer DisplayName="626 Labs Terminal">
+              <com:Class Id="49dc7eb6-1457-487b-a5e3-14715d455b89" Path="shellext.dll" ThreadingModel="STA" />
+            </com:SurrogateServer>
+          </com:ComServer>
+        </com:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+</Package>

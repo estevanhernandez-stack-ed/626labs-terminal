@@ -9,6 +9,11 @@
 # the Azure CLI login of the calling shell. The file holds only the
 # endpoint, account and profile names: no key or token.
 #
+# The package also carries shellext.dll (the Explorer command for the
+# Windows 11 menu) and menu.msix (the package that names it). vpk does not
+# sign a package file, so scripts/sign-files.ps1 signs both before vpk runs.
+# Windows registers menu.msix only when it is signed.
+#
 # The packId is frozen once a release ships: Velopack installs to
 # %LOCALAPPDATA%\<packId>\, and a new id is a different app.
 
@@ -28,7 +33,7 @@ if ($cargoVersion -ne $Version) { throw "Version $Version does not match apps/ag
 # custom-protocol makes Tauri serve the embedded ui/ files (what the Tauri
 # CLI turns on for a production build).
 # Its own target folder, so a running dev copy never locks the output.
-cargo build --release --locked -p agent -p terminal --features tauri/custom-protocol --target-dir target/package
+cargo build --release --locked -p agent -p terminal -p shellext --features tauri/custom-protocol --target-dir target/package
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed (exit $LASTEXITCODE)" }
 
 $stage = 'dist/stage'
@@ -36,8 +41,13 @@ if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force $stage, $OutDir | Out-Null
 Copy-Item target/package/release/agent.exe $stage/
 Copy-Item target/package/release/terminal.exe $stage/
-foreach ($exe in 'agent.exe', 'terminal.exe') {
-    if (-not (Test-Path (Join-Path $stage $exe))) { throw "$exe is missing from the package folder ($stage)." }
+Copy-Item target/package/release/shellext.dll $stage/
+& (Join-Path $PSScriptRoot 'pack-menu.ps1') -Version $Version -OutFile (Join-Path $stage 'menu.msix')
+foreach ($file in 'agent.exe', 'terminal.exe', 'shellext.dll', 'menu.msix') {
+    if (-not (Test-Path (Join-Path $stage $file))) { throw "$file is missing from the package folder ($stage)." }
+}
+if ($SignFile) {
+    & (Join-Path $PSScriptRoot 'sign-files.ps1') -SignFile $SignFile -Files (Join-Path $stage 'shellext.dll'), (Join-Path $stage 'menu.msix')
 }
 
 $pack = @(
