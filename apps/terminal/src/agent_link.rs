@@ -225,9 +225,10 @@ fn open_tab(app: &AppHandle, id: &str, folder: &std::path::Path) -> Result<u32, 
     Ok(spawned.id)
 }
 
-/// The one place a command is written to a shell: the command and a carriage
-/// return, in one write. Callers pass only what `on_run_approved` or
-/// `on_timed_run` produced.
+/// Where an approved command is written to a shell: the command and a
+/// carriage return, in one write. Callers pass only what `on_run_approved`
+/// or `on_timed_run` produced. The one other writer of a command is
+/// `tab_resume` in main.rs, which writes fixed text and a checked id.
 fn run_in_tab(app: &AppHandle, tab: u32, command: &str) {
     let mut line = String::with_capacity(command.len() + 1);
     line.push_str(command);
@@ -335,11 +336,15 @@ fn handle(app: &AppHandle, link: &LinkState, msg: Message) {
             match next {
                 Next::Proposal(Some((tab, cmd))) => {
                     run_in_tab(app, tab, &cmd);
+                    crate::note_started(app, tab, &folder, &cmd);
                     emit_state(app, &id);
                 }
                 Next::Proposal(None) => emit_state(app, &id),
                 Next::Timed(f) => match open_tab(app, &id, &f) {
-                    Ok(tab) => run_in_tab(app, tab, &command),
+                    Ok(tab) => {
+                        run_in_tab(app, tab, &command);
+                        crate::note_started(app, tab, &f.to_string_lossy(), &command);
+                    }
                     Err(_) => notice(
                         app,
                         "A timed command did not run: PowerShell could not start.",

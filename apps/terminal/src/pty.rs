@@ -315,6 +315,15 @@ impl Sessions {
             .map_err(|e| e.to_string())
     }
 
+    /// Whether the tab still has its shell. A tab that the person closed
+    /// has none.
+    pub fn is_open(&self, id: u32) -> bool {
+        self.tabs
+            .lock()
+            .map(|t| t.contains_key(&id))
+            .unwrap_or(false)
+    }
+
     pub fn kill(&self, id: u32) {
         if let Ok(mut tabs) = self.tabs.lock() {
             if let Some(mut tab) = tabs.remove(&id) {

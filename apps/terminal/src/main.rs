@@ -5,6 +5,7 @@ mod approval;
 mod attention;
 mod folder;
 mod pty;
+mod resume;
 mod shell_report;
 mod title;
 mod vendor;
@@ -146,8 +147,104 @@ fn pty_shells() -> Vec<ShellInfo> {
 /// The name a tab shows for the title that the program in it set. The
 /// window passes the raw title; the rule is in `title.rs`.
 #[tauri::command]
-fn tab_title(raw: String, folder: String) -> title::TabTitle {
-    title::tab_title(&raw, &folder)
+fn tab_title(
+    resumes: State<'_, resume::Resumes>,
+    raw: String,
+    folder: String,
+    tab: Option<u32>,
+) -> title::TabTitle {
+    let t = title::tab_title(&raw, &folder);
+    // A Claude session that the Terminal started keeps its name, so the
+    // list of closed tabs can show it.
+    if let (true, Some(tab)) = (t.named, tab) {
+        resumes.with(|s| {
+            let changed = s.on_named(tab, &t.text);
+            ((), changed)
+        });
+    }
+    t
+}
+
+/// An approved command was written to `tab`. If it starts a Claude Code
+/// session with a session id, the Terminal keeps it for Resume.
+pub(crate) fn note_started(app: &tauri::AppHandle, tab: u32, folder: &str, command: &str) {
+    app.state::<resume::Resumes>().with(|s| {
+        let kept = s.on_started(tab, folder, command, approval::now_ms());
+        ((), kept)
+    });
+}
+
+/// The Claude sessions with no open tab, newest first.
+#[tauri::command]
+fn resumable(
+    sessions: State<'_, Sessions>,
+    resumes: State<'_, resume::Resumes>,
+) -> Vec<resume::View> {
+    resumes
+        .with(|s| (s.closed(&|t| sessions.is_open(t)), false))
+        .unwrap_or_default()
+}
+
+/// Resume: a new tab in the record's folder, and `claude --resume <id>`
+/// written into it. The window sends only the id; every other part comes
+/// from the record and is checked again here. See `resume.rs`.
+#[tauri::command]
+fn tab_resume(
+    app: tauri::AppHandle,
+    sessions: State<'_, Sessions>,
+    resumes: State<'_, resume::Resumes>,
+    id: String,
+) -> Result<pty::Spawned, String> {
+    const GONE: &str = "That session cannot be resumed.";
+    let record = resumes
+        .with(|s| (s.claim(&id, &|t| sessions.is_open(t)), false))
+        .flatten()
+        .ok_or(GONE)?;
+    let started = (|| {
+        let command =
+            resume::resume_command(&record.id, record.mode.as_deref()).ok_or(GONE.to_owned())?;
+        let folder = folder::check_folder(&record.folder).map_err(|r| r.message().to_owned())?;
+        // PowerShell, as for an approved command.
+        let shell = pty::approval_shell_here().ok_or("PowerShell was not found.")?;
+        let spawned = sessions.spawn(
+            app.clone(),
+            Some(folder.to_string_lossy().into_owned()),
+            Some(shell.to_owned()),
+            &[],
+            80,
+            24,
+        )?;
+        let mut line = command;
+        line.push('\r');
+        if sessions.write(spawned.id, line.as_bytes()).is_err() {
+            sessions.kill(spawned.id);
+            return Err("The resume command could not be sent to its tab.".to_owned());
+        }
+        Ok(spawned)
+    })();
+    resumes.with(|s| {
+        match &started {
+            Ok(spawned) => s.on_resumed(&record.id, spawned.id),
+            Err(_) => s.release(&record.id),
+        }
+        ((), false)
+    });
+    started
+}
+
+/// Drops a closed session from the list.
+#[tauri::command]
+fn tab_forget(
+    sessions: State<'_, Sessions>,
+    resumes: State<'_, resume::Resumes>,
+    id: String,
+) -> bool {
+    resumes
+        .with(|s| {
+            let gone = s.forget(&id, &|t| sessions.is_open(t));
+            (gone, gone)
+        })
+        .unwrap_or(false)
 }
 
 /// A tab's mark after one signal: it asks for the person, it is done, or
@@ -326,6 +423,7 @@ fn main() {
         .manage(agent_link::LinkState::default())
         .manage(approval::Approvals::default())
         .manage(UiGate::default())
+        .manage(resume::Resumes::open())
         .setup(|app| {
             // The link waits for `ui_ready`; this starts it anyway after 15 s.
             let handle = app.handle().clone();
@@ -349,6 +447,9 @@ fn main() {
             approval_decide,
             run_finished,
             tab_title,
+            resumable,
+            tab_resume,
+            tab_forget,
             tab_attention,
             close_window
         ])

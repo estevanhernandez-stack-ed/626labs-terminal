@@ -42,6 +42,22 @@ body { display: flex; flex-direction: column; }
 .new-tab { width: 24px; padding: 0; }
 .new-tab:hover, .shell-pick:hover { border-color: var(--cyan); }
 .shell-pick { max-width: 150px; }
+.tabs { position: relative; }
+.closed-tabs { width: auto; padding: 0 0.5rem; }
+.closed-panel { position: absolute; top: 100%; left: 8px; z-index: 20; min-width: 300px; max-width: min(460px, 90vw); max-height: 60vh; overflow: auto; margin-top: 4px; padding: 0.5rem; background: var(--bg-1); border: 1px solid var(--border-1); border-radius: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); font-family: var(--font-display); }
+.closed-panel[hidden] { display: none; }
+.closed-head { margin: 0 0 0.4rem; font-size: 0.7rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--fg-3); }
+.closed-list { list-style: none; margin: 0; padding: 0; }
+.closed-row { display: flex; align-items: center; gap: 0.5rem; padding: 0.35rem 0; border-top: 1px solid var(--border-1); }
+.closed-row:first-child { border-top: 0; }
+.closed-text { flex: 1 1 auto; min-width: 0; }
+.closed-name { display: block; font-size: 0.82rem; color: var(--fg-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.closed-meta { display: block; font-size: 0.7rem; color: var(--fg-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.closed-row button { flex: 0 0 auto; height: 22px; padding: 0 0.5rem; border: 1px solid var(--border-1); background: var(--bg-0); color: var(--fg-1); border-radius: 4px; font-family: var(--font-display); font-size: 0.72rem; cursor: pointer; }
+.closed-row button:hover:not(:disabled) { border-color: var(--cyan); }
+.closed-row button.closed-forget { color: var(--fg-3); }
+.closed-row button.closed-forget:hover:not(:disabled) { border-color: var(--magenta); color: var(--fg-1); }
+.closed-row button:disabled { opacity: 0.5; cursor: default; }
 .notice { flex: 0 0 auto; padding: 0.35rem 0.75rem; font-family: var(--font-display); font-size: 0.8rem; color: var(--fg-1); background: rgba(242, 47, 137, 0.18); border-bottom: 1px solid var(--magenta); cursor: pointer; }
 .notice[hidden] { display: none; }
 #term { position: relative; }

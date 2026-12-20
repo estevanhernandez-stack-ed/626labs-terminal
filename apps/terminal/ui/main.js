@@ -133,7 +133,8 @@
     tab.closed = true;
     var idx = tabs.indexOf(tab);
     tabs.splice(idx, 1);
-    if (tab.id !== null) invoke("pty_kill", { id: tab.id });
+    // A closed Claude tab can come back: the list counts it after the kill.
+    if (tab.id !== null) invoke("pty_kill", { id: tab.id }).then(refreshClosed, refreshClosed);
     tab.term.dispose();
     tab.pane.remove();
     tab.tabEl.remove();
@@ -380,7 +381,7 @@
     // is in title.rs; a late answer for an older title is dropped.
     term.onTitleChange(function (raw) {
       var seq = ++tab.titleSeq;
-      invoke("tab_title", { raw: String(raw), folder: tab.folder }).then(function (t) {
+      invoke("tab_title", { raw: String(raw), folder: tab.folder, tab: tab.id }).then(function (t) {
         if (tab.closed || seq !== tab.titleSeq) return;
         showTitle(tab, t);
       });
@@ -716,6 +717,111 @@
   document.getElementById("new-tab").addEventListener("click", function () {
     newTab(null);
   });
+
+  // ---- Closed Claude tabs. Rust keeps the records (resume.rs) and builds
+  // the command. The window sends only a record's id.
+  var closedBtn = document.getElementById("closed-tabs");
+  var closedPanel = document.getElementById("closed-panel");
+  var closedList = document.getElementById("closed-list");
+  var closedSeq = 0;
+
+  function setClosedOpen(open) {
+    closedPanel.hidden = !open;
+    closedBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    if (!open) return;
+    // Under its button, but never past the window's right edge.
+    var room = closedPanel.parentNode.clientWidth - closedPanel.offsetWidth - 8;
+    closedPanel.style.left = Math.max(8, Math.min(closedBtn.offsetLeft, room)) + "px";
+  }
+
+  function startedText(ms) {
+    return new Date(ms).toLocaleString([], {
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    });
+  }
+
+  function closedRow(v) {
+    var li = document.createElement("li");
+    li.className = "closed-row";
+    var text = document.createElement("span");
+    text.className = "closed-text";
+    var name = document.createElement("span");
+    name.className = "closed-name";
+    name.textContent = v.name ? v.name : "Claude session";
+    var meta = document.createElement("span");
+    meta.className = "closed-meta";
+    meta.textContent =
+      v.folderName + " \u00b7 " + startedText(v.startedAtMs) + (v.mode ? " \u00b7 " + v.mode : "");
+    text.appendChild(name);
+    text.appendChild(meta);
+    var resume = document.createElement("button");
+    resume.type = "button";
+    resume.textContent = "Resume";
+    resume.setAttribute("aria-label", "Resume " + name.textContent);
+    var forget = document.createElement("button");
+    forget.type = "button";
+    forget.className = "closed-forget";
+    forget.textContent = "Forget";
+    forget.setAttribute("aria-label", "Forget " + name.textContent);
+    resume.addEventListener("click", function () {
+      resume.disabled = true;
+      forget.disabled = true;
+      invoke("tab_resume", { id: v.id }).then(
+        function (res) {
+          setClosedOpen(false);
+          newTab(res.folder, { adopt: res.id });
+          refreshClosed();
+        },
+        function (err) {
+          showNotice(String(err));
+          refreshClosed();
+        }
+      );
+    });
+    forget.addEventListener("click", function () {
+      resume.disabled = true;
+      forget.disabled = true;
+      invoke("tab_forget", { id: v.id }).then(refreshClosed, refreshClosed);
+    });
+    li.appendChild(text);
+    li.appendChild(resume);
+    li.appendChild(forget);
+    return li;
+  }
+
+  function refreshClosed() {
+    var seq = ++closedSeq;
+    invoke("resumable").then(function (list) {
+      if (seq !== closedSeq) return;
+      list = Array.isArray(list) ? list : [];
+      closedBtn.hidden = list.length === 0;
+      closedBtn.textContent = "Closed (" + list.length + ")";
+      if (list.length === 0) setClosedOpen(false);
+      closedList.textContent = "";
+      list.forEach(function (v) {
+        closedList.appendChild(closedRow(v));
+      });
+    });
+  }
+
+  closedBtn.addEventListener("click", function () {
+    setClosedOpen(closedPanel.hidden);
+  });
+  document.addEventListener("mousedown", function (e) {
+    if (closedPanel.hidden) return;
+    if (closedPanel.contains(e.target) || closedBtn.contains(e.target)) return;
+    setClosedOpen(false);
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && !closedPanel.hidden) {
+      setClosedOpen(false);
+      closedBtn.focus();
+    }
+  });
+  refreshClosed();
 
   var timer = null;
   window.addEventListener("resize", function () {

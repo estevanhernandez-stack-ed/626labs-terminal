@@ -110,7 +110,7 @@ An AI agent hands out tasks, each to its own Terminal tab, and you approve each 
 **Set up once for each repo:**
 
 1. Make a recipe named `task-<repo>`, for example `task-my-app`.
-2. Set its folder to the repo, and its command to `claude {task} --worktree --permission-mode auto`.
+2. Set its folder to the repo, and its command to `claude {task} --worktree --permission-mode auto --session-id {session-id}`.
 3. Add one parameter named `task`, and set its kind to Text.
 4. Add the line `.claude/worktrees/` to the repo's `.gitignore`.
 
@@ -119,6 +119,7 @@ What the command does:
 - `{task}` comes first. If `--worktree` stands before it, Claude Code reads the task as a name and stops.
 - `--worktree` gives each tab its own copy of the repo, a git worktree, on its own branch. Tabs for the same repo do not change each other's files. The worktree starts from the remote's main branch (`origin/main`), not from the branch that the folder is on.
 - `--permission-mode auto` lets the session work without asking at each step. Use `plan` for a session that must show you its plan first. You can make a second recipe for that.
+- `--session-id {session-id}` gives the session an id that the Agent makes new for each run. The approval text shows it. With it, the Terminal can bring a closed tab back.
 
 **Then the AI agent can start work:**
 
@@ -137,6 +138,16 @@ What the command does:
 - A mark comes off when you choose the tab, click in it or press a key in it, or when the session goes on by itself.
 
 The magenta and teal marks need one Claude Code setting, which you set once. In your Claude Code user settings file, add `"preferredNotifChannel": "terminal_bell"`. Claude Code then rings the terminal bell when it needs you, and the Terminal shows the mark. The setting applies in every terminal: another terminal rings or flashes as you set it to.
+
+**Bring a closed tab back:**
+
+- When you close a task tab, or the Terminal, the session's talk is not lost. A **Closed (N)** button shows beside the shell picker.
+- Press it to see the closed sessions: the name, the folder's name, the start time and the permission mode.
+- Press **Resume**. A new tab opens in the repo, and the Terminal types `claude --resume` with the session's id and the same permission mode. Claude Code goes back to the session's worktree by itself.
+- Press **Forget** to take a session off the list. It deletes nothing: the worktree, the branch and Claude Code's own record stay.
+- The list holds the last 20 sessions that an approved command started with `--session-id`. A session started in `bypassPermissions` mode is not on it.
+- Resume needs no approval. The Terminal types only fixed words, the id and the mode, never the task text. Only a click in the Terminal window starts it; the Lab and the phone cannot.
+- A session is on the list only when its tab is closed. If the session ended but its tab is open, close the tab first.
 
 **What your approval covers, and what it does not:**
 
