@@ -130,6 +130,16 @@ fn param_name_ok(s: &str) -> bool {
     })
 }
 
+/// A session id as `claude` takes it: 8-4-4-4-12 lowercase hex.
+pub fn session_id_ok(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 36
+        && b.iter().enumerate().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => *c == b'-',
+            _ => c.is_ascii_digit() || (b'a'..=b'f').contains(c),
+        })
+}
+
 fn choice_ok(s: &str) -> bool {
     word_ok(s, 100, |c| {
         c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | ':' | '-')
@@ -210,10 +220,18 @@ enum Piece<'a> {
         name: &'a str,
         before: &'a str,
     },
+    /// The built-in `{session-id}` placeholder. It has no parameter: the
+    /// Agent fills it, and no sender can.
+    SessionId,
 }
 
+/// The built-in placeholder that the Agent fills with a new session id (a
+/// random UUID) on each run. Its name has a hyphen, and a parameter name
+/// cannot have one, so no parameter can take its place.
+pub const SESSION_ID_SLOT: &str = "session-id";
+
 /// Splits a template at `{name}` placeholders (`name` is 1 to 40 of
-/// `[a-z0-9_]`). Any other brace is plain text.
+/// `[a-z0-9_]`) and at `{session-id}`. Any other brace is plain text.
 fn pieces(cmd: &str) -> Vec<Piece<'_>> {
     let bytes = cmd.as_bytes();
     let mut out = Vec::new();
@@ -223,6 +241,15 @@ fn pieces(cmd: &str) -> Vec<Piece<'_>> {
         if bytes[i] == b'{' {
             if let Some(rel) = cmd[i + 1..].find('}') {
                 let name = &cmd[i + 1..i + 1 + rel];
+                if name == SESSION_ID_SLOT {
+                    if lit_start < i {
+                        out.push(Piece::Lit(&cmd[lit_start..i]));
+                    }
+                    out.push(Piece::SessionId);
+                    i += rel + 2;
+                    lit_start = i;
+                    continue;
+                }
                 if param_name_ok(name) {
                     if lit_start < i {
                         out.push(Piece::Lit(&cmd[lit_start..i]));
@@ -434,6 +461,7 @@ pub enum RenderRefusal {
     BadRecipe,
     HiddenCharacter,
     ResultTooLong,
+    NoSessionId,
 }
 
 impl RenderRefusal {
@@ -455,6 +483,7 @@ impl RenderRefusal {
                 "the recipe's command has an invisible or text-direction character"
             }
             Self::ResultTooLong => "the command is over 2000 characters",
+            Self::NoSessionId => "this machine could not make a session id",
         }
     }
 }
@@ -475,10 +504,39 @@ fn quote_text(v: &str) -> String {
     out
 }
 
+/// A new session id: a random UUID (version 4) in lowercase, the form that
+/// `claude --session-id` takes. `None` when the system gives no random bytes.
+pub fn new_session_id() -> Option<String> {
+    let mut b = [0u8; 16];
+    getrandom::getrandom(&mut b).ok()?;
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    Some(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    ))
+}
+
 /// Fills the parameters into the command, in one pass over the template: a
 /// value is never scanned for placeholders. The recipe is not trusted to
 /// have been through [`save`]: the template rules are checked again.
+/// `{session-id}` becomes a new session id, the same one at each place.
 pub fn render(recipe: &Recipe, params: &BTreeMap<String, String>) -> Result<String, RenderRefusal> {
+    render_with(recipe, params, &mut new_session_id)
+}
+
+/// [`render`] with the maker of the session id given, so a test can fix it.
+/// The maker runs at most once, and only if the command has `{session-id}`.
+fn render_with(
+    recipe: &Recipe,
+    params: &BTreeMap<String, String>,
+    make_id: &mut dyn FnMut() -> Option<String>,
+) -> Result<String, RenderRefusal> {
     if check_shape(recipe).is_err() {
         return Err(RenderRefusal::BadRecipe);
     }
@@ -494,9 +552,21 @@ pub fn render(recipe: &Recipe, params: &BTreeMap<String, String>) -> Result<Stri
         return Err(RenderRefusal::ExtraParam);
     }
     let mut out = String::new();
+    let mut session_id: Option<String> = None;
     for piece in pieces(&recipe.command) {
         match piece {
             Piece::Lit(s) => out.push_str(s),
+            Piece::SessionId => {
+                if session_id.is_none() {
+                    let id = make_id().ok_or(RenderRefusal::NoSessionId)?;
+                    // The maker is ours, but the text goes into a command.
+                    if !session_id_ok(&id) {
+                        return Err(RenderRefusal::NoSessionId);
+                    }
+                    session_id = Some(id);
+                }
+                out.push_str(session_id.as_deref().unwrap_or_default());
+            }
             Piece::Slot { name, before } => {
                 let p = recipe
                     .params
@@ -1102,9 +1172,143 @@ mod tests {
             RenderRefusal::BadRecipe,
             RenderRefusal::HiddenCharacter,
             RenderRefusal::ResultTooLong,
+            RenderRefusal::NoSessionId,
         ] {
             assert!(!r.words().is_empty());
         }
+    }
+
+    // The session id placeholder.
+
+    const ID: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+
+    fn with_id(command: &str, params: Vec<Param>, values: &[(&str, &str)]) -> (String, u32) {
+        let r = recipe(r"C:\x", command, params);
+        let mut calls = 0;
+        let out = render_with(&r, &map(values), &mut || {
+            calls += 1;
+            Some(ID.to_owned())
+        })
+        .unwrap();
+        (out, calls)
+    }
+
+    #[test]
+    fn the_session_id_placeholder_needs_no_parameter() {
+        let r = recipe(r"C:\x", "claude --session-id {session-id}", vec![]);
+        assert_eq!(shape(&r), Ok(()));
+        let (out, calls) = with_id("claude --session-id {session-id}", vec![], &[]);
+        assert_eq!(out, format!("claude --session-id {ID}"));
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn a_task_recipe_gets_its_session_id_after_the_text() {
+        let (out, _) = with_id(
+            "claude {task} --worktree --permission-mode auto --session-id {session-id}",
+            vec![text_param("task")],
+            &[("task", "fix the build")],
+        );
+        assert_eq!(
+            out,
+            format!("claude 'fix the build' --worktree --permission-mode auto --session-id {ID}")
+        );
+    }
+
+    #[test]
+    fn one_run_has_one_session_id() {
+        let (out, calls) = with_id("a {session-id} b {session-id}", vec![], &[]);
+        assert_eq!(out, format!("a {ID} b {ID}"));
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn a_command_with_no_placeholder_makes_no_session_id() {
+        let (out, calls) = with_id("claude --resume", vec![], &[]);
+        assert_eq!(out, "claude --resume");
+        assert_eq!(calls, 0);
+    }
+
+    #[test]
+    fn a_sender_cannot_fill_or_fake_the_session_id() {
+        // No parameter can have the placeholder's name.
+        assert!(!param_name_ok(SESSION_ID_SLOT));
+        let r = recipe(r"C:\x", "claude {session-id}", vec![]);
+        assert_eq!(
+            render(&r, &map(&[("session-id", ID)])),
+            Err(RenderRefusal::ExtraParam)
+        );
+        // A text value with the placeholder in it stays text: one pass.
+        let (out, calls) = with_id(
+            "claude {task} --session-id {session-id}",
+            vec![text_param("task")],
+            &[("task", "say {session-id}")],
+        );
+        assert_eq!(
+            out,
+            format!("claude 'say {{session-id}}' --session-id {ID}")
+        );
+        assert_eq!(calls, 1);
+        // A parameter with a near name is an ordinary parameter.
+        let (out, calls) = with_id(
+            "run {session_id}",
+            vec![choice_param("session_id", &["a"])],
+            &[("session_id", "a")],
+        );
+        assert_eq!(out, "run a");
+        assert_eq!(calls, 0);
+    }
+
+    #[test]
+    fn no_session_id_means_no_command() {
+        let r = recipe(r"C:\x", "claude --session-id {session-id}", vec![]);
+        assert_eq!(
+            render_with(&r, &map(&[]), &mut || None),
+            Err(RenderRefusal::NoSessionId)
+        );
+        for bad in [
+            "",
+            "not-an-id",
+            "0F8FAD5B-D9CB-469F-A165-70867728950E",
+            "0f8fad5b-d9cb-469f-a165-70867728950e ",
+            "0f8fad5b-d9cb-469f-a165-70867728950e; calc",
+            "0f8fad5bd9cb469fa16570867728950e",
+            "0f8fad5b-d9cb-469f-a165-70867728950g",
+            "0f8fad5bad9cb-469f-a165-70867728950e",
+            "0f8fad5b-d9cb-469f-a165a70867728950e",
+        ] {
+            assert!(!session_id_ok(bad), "{bad:?}");
+            assert_eq!(
+                render_with(&r, &map(&[]), &mut || Some(bad.to_owned())),
+                Err(RenderRefusal::NoSessionId),
+                "{bad:?}"
+            );
+        }
+        assert!(session_id_ok(ID));
+    }
+
+    #[test]
+    fn a_new_session_id_is_a_random_version_4_uuid() {
+        let a = new_session_id().unwrap();
+        let b = new_session_id().unwrap();
+        assert_ne!(a, b);
+        for id in [&a, &b] {
+            assert!(session_id_ok(id), "{id}");
+            assert_eq!(id.as_bytes()[14], b'4', "{id}");
+            assert!(
+                matches!(id.as_bytes()[19], b'8' | b'9' | b'a' | b'b'),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_real_render_fills_a_real_session_id() {
+        let r = recipe(r"C:\x", "claude --session-id {session-id}", vec![]);
+        let out = render(&r, &map(&[])).unwrap();
+        let id = out.strip_prefix("claude --session-id ").unwrap();
+        assert!(session_id_ok(id), "{out}");
+        assert_ne!(render(&r, &map(&[])).unwrap(), out);
     }
 
     // Hash.
