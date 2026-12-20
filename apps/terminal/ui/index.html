@@ -13,6 +13,11 @@
       <div class="tab-list" id="tab-list" role="tablist"></div>
       <button type="button" class="new-tab" id="new-tab" title="New tab (Ctrl+Shift+T)" aria-label="New tab">+</button>
       <select id="shell-pick" class="shell-pick" title="Shell for new tabs" aria-label="Shell for new tabs"></select>
+      <button type="button" class="new-tab closed-tabs" id="closed-tabs" title="Closed Claude tabs" aria-expanded="false" aria-controls="closed-panel" hidden></button>
+      <div class="closed-panel" id="closed-panel" hidden>
+        <p class="closed-head">Closed Claude tabs</p>
+        <ul class="closed-list" id="closed-list"></ul>
+      </div>
     </nav>
     <div class="notice" id="notice" role="status" hidden></div>
     <main id="term"></main>
