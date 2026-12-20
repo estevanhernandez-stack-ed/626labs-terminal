@@ -7,7 +7,8 @@
 #![cfg(windows)]
 
 use std::ffi::c_void;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use windows::core::{s, Interface, GUID, HRESULT, HSTRING};
 use windows::Win32::Foundation::{FreeLibrary, E_NOTIMPL, S_OK};
@@ -23,16 +24,50 @@ type GetClassObject =
     unsafe extern "system" fn(*const GUID, *const GUID, *mut *mut c_void) -> HRESULT;
 type CanUnloadNow = unsafe extern "system" fn() -> HRESULT;
 
-/// Cargo builds the DLL for a test run into this test program's own folder
-/// (`deps`). A plain `cargo build` puts a copy one folder up.
-fn built_dll() -> PathBuf {
-    let test_program = std::env::current_exe().unwrap();
-    let deps = test_program.parent().unwrap();
-    let beside = deps.join("shellext.dll");
-    if beside.is_file() {
-        return beside;
+/// Every `shellext.dll` under `folder`, with the time it was written.
+fn dlls_under(folder: &Path, found: &mut Vec<(SystemTime, PathBuf)>) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            // Large, and never holds the DLL.
+            if entry.file_name() != "incremental" && entry.file_name() != ".fingerprint" {
+                dlls_under(&path, found);
+            }
+        } else if entry.file_name() == "shellext.dll" {
+            if let Ok(written) = entry.metadata().and_then(|m| m.modified()) {
+                found.push((written, path));
+            }
+        }
     }
-    deps.parent().unwrap().join("shellext.dll")
+}
+
+/// The DLL that this test run built. Cargo builds it with the library, just
+/// before the tests, but where it puts the file differs between cargo
+/// versions. So: the newest `shellext.dll` under this profile's folder of
+/// the target folder.
+fn built_dll() -> PathBuf {
+    // Cargo gives integration tests `<target>/tmp`.
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).parent().unwrap();
+    let test_program = std::env::current_exe().unwrap();
+    let profile = test_program
+        .strip_prefix(target)
+        .ok()
+        .and_then(|rest| rest.components().next())
+        .map(|first| target.join(first))
+        .unwrap_or_else(|| target.to_path_buf());
+    let mut found = Vec::new();
+    dlls_under(&profile, &mut found);
+    found.sort();
+    let newest = found.pop();
+    newest
+        .map(|(_, path)| path)
+        .unwrap_or_else(|| panic!("no shellext.dll under {profile:?}"))
 }
 
 #[test]
