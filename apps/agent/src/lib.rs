@@ -38,6 +38,7 @@ pub mod run_result;
 pub mod session_inbox;
 pub mod sessions;
 pub mod settings;
+pub mod shell_menu;
 pub mod startup;
 pub mod timed;
 pub mod tray;
@@ -809,6 +810,12 @@ pub fn run() {
             // Rewritten each start, so a moved install keeps starting at login.
             // A failure is not fatal: the Agent still runs this session.
             let _ = startup::enable();
+            // "Open in 626 Terminal" in Explorer's menu, also rewritten each
+            // start. Not from a debug build: it would point the menu at the
+            // build folder.
+            if !cfg!(debug_assertions) {
+                shell_menu::sync();
+            }
             #[cfg(windows)]
             {
                 let _ = startup::register_toast_app_id();

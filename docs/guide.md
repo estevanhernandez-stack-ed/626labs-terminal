@@ -7,6 +7,7 @@ This guide takes you from a new install to an AI agent that opens Terminal tabs 
 - **The Lab** is the 626 Labs server, with its dashboard. It carries requests to your machine. It cannot approve one.
 - **The Agent** sits in the Windows tray. It connects out to the Lab. No other computer can connect to it.
 - **The Terminal** is a window with tabs. It installs with the Agent and opens by itself when a request arrives. An approved command runs in a new tab.
+- **Open in 626 Terminal** is in Explorer's right-click menu, on a folder, on the background of an open folder and on a drive. It opens a tab at that folder and types nothing. On Windows 11, press **Show more options** first, or hold Shift when you right-click. A network folder is refused. The entry shows after the Agent starts once, and an uninstall removes it.
 - **The 626 Labs Approvals app** (Android) shows the same request on your phone. You approve once or deny with your fingerprint.
 
 No command from the Lab runs without your approval: at the bar, on the phone, or by a timed approval that you gave before. Notifications, questions and reports need no approval. A file or a terminal inside an allowed folder opens with no approval.
