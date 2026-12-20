@@ -18,6 +18,7 @@ pub mod enroll_flow;
 pub mod enrollment;
 pub mod identity;
 pub mod machine_call;
+pub mod menu_package;
 pub mod missed;
 pub mod pairing;
 pub mod paths;
@@ -676,6 +677,18 @@ fn watch_inbox(app: AppHandle) {
 
 /// Every 5 s: notice sessions that ended on their own (logged, saved) and
 /// keep the tray's count true.
+/// Sets "Open in 626 Terminal" in Explorer's menu, off the main thread:
+/// Windows can take seconds to register the package. The package carries the
+/// entry on the Windows 11 menu, for a folder and a folder's background. The
+/// classic entries carry the rest, and all of it when the package cannot
+/// register.
+fn sync_explorer_menu() {
+    std::thread::spawn(|| {
+        let packaged = menu_package::sync();
+        shell_menu::sync(packaged);
+    });
+}
+
 fn watch_sessions(app: AppHandle) {
     std::thread::spawn(move || loop {
         std::thread::sleep(std::time::Duration::from_secs(5));
@@ -810,11 +823,11 @@ pub fn run() {
             // Rewritten each start, so a moved install keeps starting at login.
             // A failure is not fatal: the Agent still runs this session.
             let _ = startup::enable();
-            // "Open in 626 Terminal" in Explorer's menu, also rewritten each
+            // "Open in 626 Terminal" in Explorer's menu, also set at each
             // start. Not from a debug build: it would point the menu at the
             // build folder.
             if !cfg!(debug_assertions) {
-                shell_menu::sync();
+                sync_explorer_menu();
             }
             #[cfg(windows)]
             {
@@ -904,5 +917,43 @@ mod tests {
             !body.contains(&["run_on", "_main_thread"].concat()),
             "{body}"
         );
+    }
+
+    /// Windows can take seconds to register the menu package, so that work
+    /// never runs on the thread that builds the app. The classic entries
+    /// are set after it, from its result.
+    #[test]
+    fn the_explorer_menu_is_set_off_the_main_thread_package_first() {
+        let src = include_str!("lib.rs").replace("\r\n", "\n");
+        let start = src.find("fn sync_explorer_menu").unwrap();
+        let body = &src[start..start + src[start..].find("\n}\n").unwrap()];
+        let spawn = body.find("std::thread::spawn(|| {").expect("a thread");
+        let package = body
+            .find("let packaged = menu_package::sync();")
+            .expect("the package step");
+        let classic = body
+            .find("shell_menu::sync(packaged);")
+            .expect("the classic step, with the package's result");
+        assert!(spawn < package && package < classic, "{body}");
+        // Nothing sets the menu outside that function.
+        let code = &src[..src.find("\nmod tests {").unwrap()];
+        assert_eq!(code.matches("menu_package::sync(").count(), 1);
+        assert_eq!(code.matches("shell_menu::sync(").count(), 1);
+    }
+
+    /// A debug build would point Explorer's menu at the build folder.
+    #[test]
+    fn a_debug_build_never_sets_the_explorer_menu() {
+        let src = include_str!("lib.rs").replace("\r\n", "\n");
+        let guarded = [
+            "if !cfg!(debug_assertions) {\n",
+            "                sync_explorer_menu();\n",
+            "            }",
+        ]
+        .concat();
+        let code = &src[..src.find("\nmod tests {").unwrap()];
+        assert_eq!(code.matches(&guarded).count(), 1);
+        // The one call, and the definition.
+        assert_eq!(code.matches("sync_explorer_menu()").count(), 2);
     }
 }
