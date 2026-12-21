@@ -6,6 +6,7 @@ apps/agent/ui/vendor/*.js -text
 apps/terminal/ui/vendor/xterm.js -text
 apps/terminal/ui/vendor/xterm.css -text
 apps/terminal/ui/vendor/addon-fit.js -text
+apps/terminal/ui/vendor/addon-webgl.js -text
 apps/terminal/ui/vendor/mermaid.min.js -text
 apps/terminal/ui/vendor/codemirror.js -text
 apps/terminal/ui/vendor/codemirror.css -text

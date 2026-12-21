@@ -6,7 +6,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    const PINS: [(&str, &str); 6] = [
+    const PINS: [(&str, &str); 7] = [
         (
             "xterm.js",
             "1f991ac3b4b283ebf96e60ae23a00a52765dd3a2e46fa6fdda9f1aab032f7495",
@@ -18,6 +18,11 @@ mod tests {
         (
             "addon-fit.js",
             "bdaefa370b1bfc42ee88d46fe6072400902a4d4b2d45cd93438dda9b23c97089",
+        ),
+        // The GPU renderer of a tab (gpu.js): @xterm/addon-webgl 0.18.0.
+        (
+            "addon-webgl.js",
+            "9ffa9ac3ff6d47d4e6216ed1972ca8e0b5336cef744f50ebdc3f67b0ed727cdb",
         ),
         // The code editor of the Markdown panel (code.js): CodeMirror 5.65.21.
         (
@@ -46,6 +51,30 @@ mod tests {
                 .map(|b| format!("{b:02x}"))
                 .collect();
             assert_eq!(hex, want, "ui/vendor/{name} changed");
+        }
+    }
+
+    /// Git changes no line ending in a pinned file, so the hash holds on
+    /// every checkout, and each file has its row in the README's table.
+    #[test]
+    fn every_pinned_file_is_kept_byte_for_byte_and_listed() {
+        let attributes = include_str!("../../../.gitattributes");
+        let readme = include_str!("../ui/vendor/README.md");
+        let names = PINS.iter().map(|(name, _)| *name).chain(["mermaid.min.js"]);
+        for name in names {
+            let rule = format!("apps/terminal/ui/vendor/{name} -text");
+            assert_eq!(
+                attributes.lines().filter(|l| l.trim() == rule).count(),
+                1,
+                "{rule}"
+            );
+            let cell = format!("`{name}`");
+            assert!(
+                readme
+                    .lines()
+                    .any(|l| l.starts_with("| ") && l.contains(&cell)),
+                "README: no table row for {name}"
+            );
         }
     }
 

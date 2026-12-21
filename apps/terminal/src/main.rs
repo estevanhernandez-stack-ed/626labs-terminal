@@ -7,6 +7,7 @@ mod browse;
 mod doc;
 mod edit;
 mod folder;
+mod gpu;
 mod mdv;
 mod paste;
 mod paths;
