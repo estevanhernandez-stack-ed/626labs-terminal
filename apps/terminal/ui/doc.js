@@ -11,6 +11,9 @@
 // the confirm, and "Open" there asks Rust to start the browser. The
 // Mermaid blocks are drawn by diagram.js. The file list (`doc_list`) holds
 // names only, set as text; a pick goes to `doc_open` like any other path.
+// A copy (Ctrl+C on a selection, the Copy bar, a diagram's two buttons)
+// puts clean text on the clipboard through clip.js; the Markdown source
+// comes from Rust (`doc_source`), which checks the path again.
 (function () {
   "use strict";
 
@@ -24,6 +27,8 @@
   var WEB_GUARD_MS = 500;
   // The rows of the file list drawn at once. The filter narrows the rest.
   var LIST_ROWS = 200;
+  // How long "Copied." stays.
+  var NOTE_MS = 2000;
   var panels = 0;
 
   var hooks = null; // { invoke, refit, active, focusShell }
@@ -78,12 +83,24 @@
   function setStatus(doc, text) {
     doc.status.textContent = text || "";
     doc.status.hidden = !text;
+    doc.status.classList.remove("ok");
+  }
+
+  // A short good word in the status line. It goes away by itself.
+  function note(doc, text) {
+    setStatus(doc, text);
+    doc.status.classList.add("ok");
+    var seq = ++doc.noteSeq;
+    setTimeout(function () {
+      if (doc.noteSeq === seq && doc.status.classList.contains("ok")) setStatus(doc, "");
+    }, NOTE_MS);
   }
 
   function drawHead(doc) {
     var view = doc.view;
     doc.name.textContent = view ? view.name : "Markdown";
     doc.name.title = view ? view.path : "";
+    doc.copyBtn.disabled = !view;
     doc.back.disabled = doc.index <= 0;
     doc.forward.disabled = doc.index >= doc.history.length - 1;
   }
@@ -111,6 +128,7 @@
     // a change on disk keeps it: it shows the address itself.
     if (!quiet) closeWeb(doc);
     if (!quiet) hideList(doc);
+    if (!quiet) hideCopy(doc);
     doc.view = view;
     doc.gone = false;
     setStatus(doc, "");
@@ -150,6 +168,7 @@
     doc.divider.hidden = !on;
     if (!on) closeWeb(doc);
     if (!on) hideList(doc);
+    if (!on) hideCopy(doc);
     if (on) setWidth(tab, width);
     hooks.refit(tab);
   }
@@ -404,6 +423,75 @@
     open(tab, path, base);
   }
 
+  // The Copy bar: all of the file, as formatted text or as its source. A
+  // diagram file has no formatted text, only its source.
+  function showCopy(tab) {
+    var doc = tab.doc;
+    if (!doc.view) return;
+    hideList(doc);
+    setStatus(doc, "");
+    var diagram = doc.view.kind === "diagram";
+    doc.copyFormatted.hidden = diagram;
+    doc.copySource.textContent = diagram ? "Source" : "Markdown source";
+    doc.copyShown = true;
+    doc.copyBar.hidden = false;
+    doc.copyBtn.setAttribute("aria-expanded", "true");
+    (diagram ? doc.copySource : doc.copyFormatted).focus();
+  }
+
+  function hideCopy(doc, refocus) {
+    if (!doc.copyShown) return;
+    doc.copyShown = false;
+    doc.copyBar.hidden = true;
+    doc.copyBtn.setAttribute("aria-expanded", "false");
+    if (refocus) doc.copyBtn.focus();
+  }
+
+  // Says how a copy went.
+  function told(doc, wrote) {
+    wrote.then(function (ok) {
+      if (ok === true) note(doc, "Copied.");
+      else if (ok === "plain") note(doc, "Copied as plain text.");
+      else setStatus(doc, "The copy did not work.");
+    });
+  }
+
+  function copyFormatted(tab) {
+    var doc = tab.doc;
+    hideCopy(doc);
+    doc.body.focus();
+    told(doc, window.DocClip.write(window.DocClip.all(doc.body)));
+  }
+
+  // The file's own text. Rust reads it again, with every check, for the
+  // path of the file that shows; an answer for another file is dropped.
+  function copySource(tab) {
+    var doc = tab.doc;
+    if (!doc.view) return;
+    var path = doc.view.path;
+    hideCopy(doc);
+    doc.body.focus();
+    hooks.invoke("doc_source", { path: path }).then(
+      function (text) {
+        if (tab.closed || !doc.view || doc.view.path !== path) return;
+        told(doc, window.DocClip.write({ text: String(text) }));
+      },
+      function (err) {
+        if (!tab.closed) setStatus(doc, String(err));
+      }
+    );
+  }
+
+  // One of a drawn diagram's two buttons: its SVG, or its source.
+  function copyDiagram(tab, b) {
+    var figure = b.closest(".diagram");
+    if (!figure) return;
+    var clip = window.DocClip;
+    var text = b.getAttribute("data-copy") === "svg" ? clip.svg(figure) : clip.source(figure);
+    if (text === null) return;
+    told(tab.doc, clip.write({ text: text }));
+  }
+
   // The Windows file dialog. Rust shows it and opens what the person
   // picks; nothing comes back on Cancel. The keys go back to the shell.
   function pick(tab) {
@@ -503,8 +591,23 @@
     head.appendChild(forward);
     var listBtn = button("doc-files", "Files under this tab's folder", "\u2630");
     listBtn.setAttribute("aria-expanded", "false");
+    var copyBtn = button("doc-copy", "Copy this file's text", "Copy");
+    copyBtn.setAttribute("aria-expanded", "false");
+    copyBtn.disabled = true;
     head.appendChild(name);
+    head.appendChild(copyBtn);
     head.appendChild(listBtn);
+    var copyBar = el("div", "doc-copybar");
+    copyBar.hidden = true;
+    copyBar.setAttribute("role", "group");
+    copyBar.setAttribute("aria-label", "Copy all");
+    copyBar.appendChild(el("span", "doc-copybar-ask", "Copy all as"));
+    var copyFormattedBtn = el("button", "doc-copybar-btn", "Formatted text");
+    copyFormattedBtn.type = "button";
+    var copySourceBtn = el("button", "doc-copybar-btn", "Markdown source");
+    copySourceBtn.type = "button";
+    copyBar.appendChild(copyFormattedBtn);
+    copyBar.appendChild(copySourceBtn);
     head.appendChild(close);
     // The file list: a filter box, one line that counts, and the rows.
     var n = ++panels;
@@ -572,6 +675,7 @@
     confirm.appendChild(webAddress);
     confirm.appendChild(webRow);
     panel.appendChild(head);
+    panel.appendChild(copyBar);
     panel.appendChild(list);
     panel.appendChild(status);
     panel.appendChild(confirm);
@@ -609,6 +713,12 @@
       filter: filter,
       count: count,
       rows: rows,
+      copyBtn: copyBtn,
+      copyBar: copyBar,
+      copyFormatted: copyFormattedBtn,
+      copySource: copySourceBtn,
+      copyShown: false,
+      noteSeq: 0,
       listing: null,
       listShown: false,
       listSeq: 0,
@@ -639,8 +749,25 @@
       );
     });
     listBtn.addEventListener("click", function () {
+      hideCopy(doc);
       if (doc.listShown) hideList(doc, true);
       else showList(tab);
+    });
+    copyBtn.addEventListener("click", function () {
+      if (doc.copyShown) hideCopy(doc, true);
+      else showCopy(tab);
+    });
+    copyFormattedBtn.addEventListener("click", function () {
+      copyFormatted(tab);
+    });
+    copySourceBtn.addEventListener("click", function () {
+      copySource(tab);
+    });
+    // Ctrl+C on a selection in the text: the clean forms, not the web
+    // view's own. With no selection in the text, nothing changes.
+    body.addEventListener("copy", function (e) {
+      var data = window.DocClip.selection(body);
+      if (data) window.DocClip.put(e, data);
     });
     filter.addEventListener("input", function () {
       drawList(doc);
@@ -673,6 +800,11 @@
       closeWeb(doc, true);
     });
     body.addEventListener("click", function (e) {
+      var b = e.target && e.target.closest ? e.target.closest("button.diagram-copy") : null;
+      if (b) {
+        copyDiagram(tab, b);
+        return;
+      }
       var a = linkAt(e.target);
       if (!a) return;
       e.preventDefault();
@@ -687,6 +819,11 @@
       if (e.key === "Escape" && doc.web) {
         e.preventDefault();
         closeWeb(doc, true);
+        return;
+      }
+      if (e.key === "Escape" && doc.copyShown) {
+        e.preventDefault();
+        hideCopy(doc, true);
         return;
       }
       var a = linkAt(e.target);

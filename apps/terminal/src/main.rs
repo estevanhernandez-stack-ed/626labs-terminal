@@ -203,6 +203,17 @@ fn doc_paths(line: String) -> Vec<paths::Found> {
     paths::find(&line)
 }
 
+/// The text of a Markdown file, as it is on disk, for "Copy all" as source.
+/// The path is the one the panel shows; it gets every check again, like a
+/// path that is opened. Read only: the text goes to the window and nowhere
+/// else.
+#[tauri::command(async)]
+fn doc_source(path: String) -> Result<String, String> {
+    doc::open(None, &path, None)
+        .map(|loaded| loaded.text)
+        .map_err(|r| r.message().to_owned())
+}
+
 /// The Markdown files under a tab's folder, for the panel's file list.
 /// Names only: see `browse.rs`. A file in the list comes back as `doc_open`.
 #[tauri::command(async)]
@@ -590,6 +601,7 @@ fn main() {
             doc_web,
             doc_web_open,
             doc_list,
+            doc_source,
             ui_ready,
             agent_link_status,
             approval_decide,
@@ -703,6 +715,50 @@ mod tests {
     // No test calls `doc_web_open`: it would start a program on the
     // machine of whoever runs the tests. Its rule is tested in `web.rs`
     // with a stand-in for the start.
+    #[test]
+    fn the_source_command_gives_the_text_on_disk_after_every_check() {
+        let dir = std::env::temp_dir().join(format!("terminal-source-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::fs::canonicalize(&dir).unwrap();
+        let dir = dir.to_str().unwrap().trim_start_matches(r"\\?\").to_owned();
+        // The text comes back byte for byte: its line ends and its marks.
+        let text = "# Caf\u{e9}\r\n\r\n- [x] one\r\n<b>raw</b> *and* `code`\r\n";
+        let file = format!("{dir}\\notes.md");
+        std::fs::write(&file, text).unwrap();
+        assert_eq!(doc_source(file.clone()), Ok(text.to_owned()));
+        std::fs::write(format!("{dir}\\flow.mmd"), "graph TD\n  A --> B\n").unwrap();
+        assert_eq!(
+            doc_source(format!("{dir}\\flow.mmd")),
+            Ok("graph TD\n  A --> B\n".to_owned())
+        );
+        // What `doc_open` refuses, this refuses, in the same words.
+        std::fs::write(format!("{dir}\\secret.txt"), "no").unwrap();
+        for (path, why) in [
+            (
+                format!("{dir}\\secret.txt"),
+                "Only .md, .markdown and .mmd files open here.",
+            ),
+            (format!("{dir}\\gone.md"), "That file does not exist."),
+            (
+                "notes.md".to_owned(),
+                "That file was not found from this tab's folder.",
+            ),
+            (
+                "\\\\server\\share\\notes.md".to_owned(),
+                "Files on the network do not open here.",
+            ),
+            (
+                "C:\\..\\notes.md".to_owned(),
+                "The file path goes above its drive.",
+            ),
+            (String::new(), "The file path is empty."),
+        ] {
+            assert_eq!(doc_source(path.clone()), Err(why.to_owned()), "{path}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_web_check_takes_a_plain_web_address_only() {
         let web = doc_web("https://example.com/a?b=c".to_owned()).unwrap();
