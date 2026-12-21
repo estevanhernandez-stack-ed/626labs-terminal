@@ -101,6 +101,15 @@ body { display: flex; flex-direction: column; }
 .doc-btn:disabled { opacity: 0.4; cursor: default; }
 .doc-status { flex: 0 0 auto; padding: 0.3rem 0.75rem; font-size: 0.78rem; color: var(--fg-1); background: rgba(242, 47, 137, 0.18); border-bottom: 1px solid var(--magenta); }
 .doc-status[hidden] { display: none; }
+.doc-confirm { flex: 0 0 auto; padding: 0.55rem 0.75rem 0.6rem; background: var(--bg-1); border-bottom: 1px solid var(--cyan); font-size: 0.8rem; color: var(--fg-2); }
+.doc-confirm[hidden] { display: none; }
+.doc-confirm-ask { color: var(--fg-1); }
+.doc-confirm-host { margin-top: 0.35rem; color: var(--fg-1); font-weight: 600; font-size: 0.92rem; overflow-wrap: anywhere; user-select: text; }
+.doc-confirm-address { margin-top: 0.15rem; max-height: 6.5em; overflow: auto; font-family: var(--font-mono); font-size: 0.74rem; line-height: 1.4; color: var(--fg-2); overflow-wrap: anywhere; word-break: break-all; user-select: text; color-scheme: dark; }
+.doc-confirm-row { display: flex; gap: 0.4rem; margin-top: 0.5rem; }
+.doc-confirm-btn { height: 26px; min-width: 64px; padding: 0 0.7rem; border: 1px solid var(--border-2); background: var(--bg-0); color: var(--fg-1); border-radius: 4px; font-family: var(--font-display); font-size: 0.8rem; cursor: pointer; }
+.doc-confirm-btn:hover, .doc-confirm-btn:focus-visible { border-color: var(--cyan); outline: none; }
+.doc-confirm-open { border-color: var(--teal); }
 .doc-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0.25rem 1rem 1.5rem; outline: none; user-select: text; color-scheme: dark; overflow-anchor: none; }
 .doc-empty { color: var(--fg-3); font-size: 0.85rem; }
 .doc-open-file { height: 26px; padding: 0 0.7rem; border: 1px solid var(--border-2); background: var(--bg-0); color: var(--fg-1); border-radius: 4px; font-family: var(--font-display); font-size: 0.8rem; cursor: pointer; }
@@ -114,8 +123,11 @@ body { display: flex; flex-direction: column; }
 .md p, .md ul, .md ol { margin: 0.6rem 0; }
 .md ul, .md ol { padding-left: 1.4rem; }
 .md li > input { margin: 0 0.4rem 0 -1.2rem; }
-.md a.file { color: var(--cyan); text-decoration: underline; cursor: pointer; border-radius: 2px; }
-.md a.file:focus-visible { outline: 1px solid var(--cyan); outline-offset: 2px; }
+.md a.file, .md a.web { color: var(--cyan); text-decoration: underline; cursor: pointer; border-radius: 2px; }
+.md a.file:focus-visible, .md a.web:focus-visible { outline: 1px solid var(--cyan); outline-offset: 2px; }
+/* A web link leaves the Terminal: an arrow after its words says so. The
+   arrow has no spoken form, so the link's name stays its words. */
+.md a.web::after { content: "\2197" / ""; display: inline-block; margin-left: 0.15em; font-size: 0.8em; text-decoration: none; }
 .md code { font-family: var(--font-mono); font-size: 0.85em; background: var(--bg-1); padding: 0.05rem 0.3rem; border-radius: 4px; }
 .md pre { background: var(--bg-1); border: 1px solid var(--border-1); border-radius: 8px; padding: 0.75rem 1rem; overflow-x: auto; overflow-wrap: normal; }
 .md pre code { background: none; padding: 0; }

@@ -25,7 +25,26 @@ fn a_report_is_what_the_agent_made_before_the_move() {
     }
 }
 
-/// `data-line` and the file link, cut away.
+/// The address after the words of a web link, cut away: a document shows
+/// the words as a link and no address.
+fn no_web_address(html: &str) -> String {
+    let open = " <span class=\"address\">(";
+    let mut out = String::new();
+    let mut rest = html;
+    while let Some(at) = rest.find(open) {
+        let after = &rest[at + open.len()..];
+        let end = after.find(")</span>").unwrap();
+        out.push_str(&rest[..at]);
+        if !after[..end].to_ascii_lowercase().starts_with("http") {
+            out.push_str(&rest[at..at + open.len() + end + ")</span>".len()]);
+        }
+        rest = &after[end + ")</span>".len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `data-line` and the link elements, cut away.
 fn bare(html: &str) -> String {
     let mut out = String::new();
     let mut rest = html;
@@ -47,11 +66,11 @@ fn bare(html: &str) -> String {
 
 /// A document differs from a report only by what this crate adds.
 #[test]
-fn a_document_is_the_report_plus_lines_and_file_links() {
+fn a_document_is_the_report_plus_lines_and_links() {
     for (markdown, html) in golden() {
         assert_eq!(
             bare(&document(&markdown)),
-            html.replace('\n', ""),
+            no_web_address(&html).replace('\n', ""),
             "{markdown:?}"
         );
     }
@@ -185,12 +204,15 @@ fn a_file_link_is_an_element_with_the_path_and_no_address() {
             || html.contains("data-file=\"a&amp;b&#39;s.md\""),
         "{html}"
     );
-    // A web address stays words plus the address, as in a report.
-    assert!(html.contains("the site <span class=\"address\">(https://example.com/x.md)</span>"));
+    // A web address that ends like a file name is a web link.
+    assert!(
+        html.contains("<a class=\"web\" data-web=\"https://example.com/x.md\">the site</a>"),
+        "{html}"
+    );
     assert!(!html.contains("href"));
     // An autolink is never a file link, a mail address that ends like a
     // file name included.
-    assert!(!document("<https://example.com/a.md>").contains("<a"));
+    assert!(!document("<https://example.com/a.md>").contains("data-file"));
     assert!(!document("<notes@plan.md>").contains("<a"));
     // A path that holds the text of an entity keeps it: the window reads
     // the attribute back as the same path.
@@ -198,6 +220,194 @@ fn a_file_link_is_an_element_with_the_path_and_no_address() {
     assert!(html.contains("data-file=\"a&amp;amp;b.md\""), "{html}");
     // A report has no link element at all.
     assert!(!report("[the plan](docs/plan.md)").contains("<a"));
+}
+
+#[test]
+fn a_web_address_is_http_or_https_with_a_host_and_no_login() {
+    let web = |d: &str| web_target(d).map(|w| (w.address, w.host));
+    let ok = |d: &str, address: &str, host: &str| {
+        assert_eq!(web(d), Some((address.to_owned(), host.to_owned())), "{d}");
+    };
+    ok("https://example.com", "https://example.com/", "example.com");
+    ok(
+        "  http://example.com/a?b=c&d=e#f  ",
+        "http://example.com/a?b=c&d=e#f",
+        "example.com",
+    );
+    ok(
+        "HTTPS://EXAMPLE.COM/Path",
+        "https://example.com/Path",
+        "example.com",
+    );
+    ok(
+        "https://example.com:443/x",
+        "https://example.com/x",
+        "example.com",
+    );
+    ok(
+        "http://localhost:3000/",
+        "http://localhost:3000/",
+        "localhost",
+    );
+    ok(
+        "http://127.0.0.1:8080/a",
+        "http://127.0.0.1:8080/a",
+        "127.0.0.1",
+    );
+    ok("https://[::1]/", "https://[::1]/", "[::1]");
+    // A name in other letters shows in its plain form, so a look-alike
+    // letter cannot pass for another site.
+    ok(
+        "https://ex\u{e4}mple.com/",
+        "https://xn--exmple-cua.com/",
+        "xn--exmple-cua.com",
+    );
+    ok(
+        "https://example.com/a b".replace(' ', "%20").as_str(),
+        "https://example.com/a%20b",
+        "example.com",
+    );
+    ok(
+        "https://example.com/caf\u{e9}",
+        "https://example.com/caf%C3%A9",
+        "example.com",
+    );
+    for no in [
+        "",
+        "   ",
+        "example.com",
+        "www.example.com/a",
+        "//example.com/a",
+        "http:example.com",
+        "http:/example.com",
+        "https://",
+        "https:///",
+        "ftp://example.com/a",
+        "file:///c:/x",
+        "javascript:alert(1)",
+        "data:text/html,x",
+        "mailto:a@example.com",
+        "ms-settings:display",
+        "vscode://file/c:/x",
+        "search-ms:query=x",
+        // A login in front of the host: reads as one site, goes to another.
+        "https://example.com@evil.example/",
+        "https://user:pass@example.com/",
+        "https://user@example.com/",
+        "https://:pass@example.com/",
+        "https://example.com/a b",
+        "https://example.com/a\tb",
+        "https://example.com/a\nb",
+        "https://exam\u{0}ple.com/",
+        "https://example.com\\@evil.example/",
+        "https:\\\\example.com",
+        "https://exa mple.com/",
+        "https://%00/",
+        "docs/plan.md",
+        "C:\\docs\\plan.md",
+    ] {
+        assert_eq!(web(no), None, "{no:?}");
+    }
+    // The length is counted on what goes in and on what comes out.
+    let fits = format!("https://example.com/{}", "a".repeat(WEB_TARGET_MAX - 20));
+    assert_eq!(fits.len(), WEB_TARGET_MAX);
+    assert!(web(&fits).is_some());
+    assert_eq!(web(&format!("{fits}a")), None);
+    // Too long as written, also when the parser would write it shorter.
+    let shrinks = format!("https://example.com/{}", "./".repeat(1100));
+    assert!(shrinks.len() > WEB_TARGET_MAX);
+    assert_eq!(web(&shrinks), None);
+    assert_eq!(
+        web(&shrinks[..WEB_TARGET_MAX]).map(|w| w.0),
+        Some("https://example.com/".to_owned())
+    );
+    let grows = format!("https://example.com/{}", "\u{e9}".repeat(600));
+    assert!(grows.len() <= WEB_TARGET_MAX);
+    assert_eq!(web(&grows), None, "600 letters become 3,600 bytes");
+}
+
+#[test]
+fn the_answer_given_back_is_the_same_answer() {
+    for d in [
+        "https://example.com",
+        "HTTPS://EXAMPLE.COM:443/A?b=C#D",
+        "http://localhost:3000",
+        "https://ex\u{e4}mple.com/caf\u{e9}?q=\u{e9}#\u{e9}",
+        "https://example.com/a%20b/%7Ec?x=%26&y=a+b",
+        "https://example.com/a/../b/./c",
+        "https://///example.com//a",
+        "https://@example.com/",
+        "https://example.com/'\"<>|^`{}",
+        "http://[::ffff:1.2.3.4]:81/",
+        "http://0x7f.1/",
+    ] {
+        let first = web_target(d).unwrap_or_else(|| panic!("{d}"));
+        assert_eq!(web_target(&first.address), Some(first.clone()), "{d}");
+        // What the window gets back out of the attribute is the address.
+        // (Markdown itself does not take an angle bracket in a target.)
+        if d.contains(['<', '>']) {
+            continue;
+        }
+        let html = document(&format!("[x](<{d}>)"));
+        assert!(
+            html.contains(&format!("data-web=\"{}\"", escaped(&first.address)))
+                || html.contains(&format!(
+                    "data-web=\"{}\"",
+                    escaped(&first.address).replace("&#39;", "'")
+                )),
+            "{d}\n{html}"
+        );
+    }
+}
+
+#[test]
+fn a_web_link_is_an_element_with_the_address_and_no_href() {
+    let html = document(
+        "See [the site](https://example.com/a?b=c&d=e \"a title\"), <https://a.example/x>, [mail](mailto:a@example.com), <me@example.com>, [js](javascript:alert(1)), [login](https://example.com@evil.example/) and [ftp](ftp://example.com/a).",
+    );
+    assert!(
+        html.contains(
+            "<a class=\"web\" data-web=\"https://example.com/a?b=c&amp;d=e\">the site</a>"
+        ),
+        "{html}"
+    );
+    // An autolink is a web link too: its words are its address.
+    assert!(
+        html.contains("<a class=\"web\" data-web=\"https://a.example/x\">https://a.example/x</a>"),
+        "{html}"
+    );
+    assert_eq!(html.matches("<a ").count(), 2, "{html}");
+    // Mail stays words plus the address; a mail autolink stays words.
+    assert!(html.contains("mail <span class=\"address\">(mailto:a@example.com)</span>"));
+    assert!(html.contains(", me@example.com,"));
+    // An address with a login is not a link: its words, then the address
+    // as text, as a report shows it.
+    assert!(
+        html.contains("login <span class=\"address\">(https://example.com@evil.example/)</span>"),
+        "{html}"
+    );
+    assert!(html.contains(" js, ") && html.contains(" ftp."), "{html}");
+    assert!(!html.contains("href") && !html.contains("title") && !html.contains("javascript"));
+    // Words with their own marks stay inside the element.
+    let html = document("[nested *em* `code`](https://example.com/n)");
+    assert!(
+        html.contains(
+            "<a class=\"web\" data-web=\"https://example.com/n\">nested <em>em</em> <code>code</code></a>"
+        ),
+        "{html}"
+    );
+    // A reference link, and a picture inside a link.
+    let html = document(
+        "[ref][r]\n\n[![pic](a.png)](https://example.com)\n\n[r]: https://example.com/ref\n",
+    );
+    assert!(html.contains("<a class=\"web\" data-web=\"https://example.com/ref\">ref</a>"));
+    assert!(html.contains("<a class=\"web\" data-web=\"https://example.com/\">[image: pic]</a>"));
+    // A report has no link element: words, then the address as written.
+    let report = report("[the site](https://example.com) <https://a.example/x>");
+    assert_eq!(
+        report,
+        "<p>the site <span class=\"address\">(https://example.com)</span> https://a.example/x</p>\n"
+    );
 }
 
 #[test]
@@ -260,6 +470,15 @@ fn the_cleaner_drops_what_the_parser_never_writes() {
         html.contains("<a class=\"file\" data-file=\"b.md\">b</a>")
             || html.contains("<a data-file=\"b.md\" class=\"file\">b</a>"),
         "{html}"
+    );
+    let web = clean(
+        "<a href=\"https://x\" class=\"web evil\" data-web=\"https://y/\" title=\"t\" target=\"_blank\">w</a>",
+        Kind::Document,
+    );
+    assert!(
+        web == "<a class=\"web\" data-web=\"https://y/\">w</a>"
+            || web == "<a data-web=\"https://y/\" class=\"web\">w</a>",
+        "{web}"
     );
     assert!(!html.contains("href") && !html.contains("evil"));
     assert!(!html.contains("iframe") && !html.contains("<img"));
