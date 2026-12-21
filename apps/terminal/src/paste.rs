@@ -159,18 +159,20 @@ mod tests {
 
     /// Copy lives in the window alone; its pin sits here beside paste's.
     /// Ctrl+Shift+C copies the selection and sends the shell nothing, and
-    /// an empty selection leaves the clipboard as it is.
+    /// an empty selection leaves the clipboard as it is. Ctrl+C copies only
+    /// while text is selected, and the copy clears the selection, so the
+    /// next Ctrl+C reaches the shell.
     #[test]
-    fn the_window_copies_the_selection_on_ctrl_shift_c() {
+    fn the_window_copies_the_selection_and_keeps_the_interrupt() {
         let js: String = include_str!("../ui/main.js").split_whitespace().collect();
         assert!(js.contains(
-            "functionisCopyKey(e){return(e.type===\"keydown\"&&e.ctrlKey&&e.shiftKey&&!e.altKey&&!e.metaKey&&e.key.toLowerCase()===\"c\");}"
+            "functionisCKey(e,shift){return(e.type===\"keydown\"&&e.ctrlKey&&e.shiftKey===shift&&!e.altKey&&!e.metaKey&&e.key.toLowerCase()===\"c\");}"
         ));
         assert!(js.contains(
-            "functioncopySelection(term){if(!term.hasSelection())return;if(document.execCommand(\"copy\"))return;if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(term.getSelection()).catch(function(){});}}"
+            "functioncopySelection(term){if(!term.hasSelection())return;vartext=term.getSelection();if(!document.execCommand(\"copy\")&&navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).catch(function(){});}term.clearSelection();}"
         ));
         assert!(js.contains(
-            "if(isCopyKey(e)){e.preventDefault();copySelection(term);returnfalse;}returnisTabKey(e)===null;"
+            "if(isCKey(e,true)||(isCKey(e,false)&&term.hasSelection())){e.preventDefault();copySelection(term);returnfalse;}returnisTabKey(e)===null;"
         ));
     }
 
