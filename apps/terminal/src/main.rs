@@ -4,6 +4,7 @@ mod agent_link;
 mod approval;
 mod attention;
 mod folder;
+mod paste;
 mod pty;
 mod resume;
 mod shell_report;
@@ -311,6 +312,23 @@ fn pty_write(
     sessions.write(id, data.as_bytes())
 }
 
+/// Ctrl+V in a tab. The window sends the key here and Rust picks what goes
+/// to the shell: the image key for a screenshot on the clipboard, Ctrl+V
+/// for all else (see `paste.rs`).
+#[tauri::command]
+fn pty_paste_key(
+    sessions: State<'_, Sessions>,
+    approvals: State<'_, approval::Approvals>,
+    id: u32,
+) -> Result<(), String> {
+    pty_write(
+        sessions,
+        approvals,
+        id,
+        paste::key_for(paste::held()).to_owned(),
+    )
+}
+
 #[tauri::command]
 fn pty_resize(sessions: State<'_, Sessions>, id: u32, cols: u16, rows: u16) -> Result<(), String> {
     sessions.resize(id, cols, rows)
@@ -438,6 +456,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             pty_spawn,
             pty_write,
+            pty_paste_key,
             pty_resize,
             pty_kill,
             pty_shells,
