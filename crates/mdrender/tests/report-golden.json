@@ -1,0 +1,146 @@
+[
+  {
+    "html": "",
+    "markdown": ""
+  },
+  {
+    "html": "",
+    "markdown": "   \n\t\n"
+  },
+  {
+    "html": "<p>plain words</p>\n",
+    "markdown": "plain words"
+  },
+  {
+    "html": "<h1>One</h1>\n<h2>Two</h2>\n<h3>Three</h3>\n<h4>Four</h4>\n<h5>Five</h5>\n<h6>Six</h6>\n",
+    "markdown": "# One\n\n## Two\n\n### Three\n\n#### Four\n\n##### Five\n\n###### Six\n"
+  },
+  {
+    "html": "<h1>Setext one</h1>\n<h2>Setext two</h2>\n",
+    "markdown": "Setext one\n==========\n\nSetext two\n----------\n"
+  },
+  {
+    "html": "<p>A paragraph with <em>em</em>, <strong>strong</strong>, <em><strong>both</strong></em>, <del>gone</del> and <code>code</code>.\nA soft break.<br>\nA hard break.</p>\n",
+    "markdown": "A paragraph with *em*, **strong**, ***both***, ~~gone~~ and `code`.\nA soft break.  \nA hard break.\n"
+  },
+  {
+    "html": "<ul>\n<li>one</li>\n<li>two\n<ul>\n<li>nested\n<ul>\n<li>deeper</li>\n</ul>\n</li>\n</ul>\n</li>\n<li>three</li>\n</ul>\n<ol>\n<li>\n<p>first</p>\n</li>\n<li>\n<p>second</p>\n</li>\n<li>\n<p>seventh</p>\n</li>\n</ol>\n",
+    "markdown": "- one\n- two\n  - nested\n    - deeper\n- three\n\n1. first\n2. second\n\n7. seventh\n"
+  },
+  {
+    "html": "<ul>\n<li><input disabled=\"\" type=\"checkbox\">\nopen</li>\n<li><input disabled=\"\" type=\"checkbox\" checked=\"\">\ndone</li>\n<li>plain</li>\n</ul>\n",
+    "markdown": "- [ ] open\n- [x] done\n- plain\n"
+  },
+  {
+    "html": "<ul>\n<li>\n<p>loose one</p>\n</li>\n<li>\n<p>loose two</p>\n<p>with a second paragraph</p>\n</li>\n</ul>\n",
+    "markdown": "- loose one\n\n- loose two\n\n  with a second paragraph\n"
+  },
+  {
+    "html": "<table><thead><tr><th>A</th><th>B</th><th>C</th></tr></thead><tbody>\n<tr><td>1</td><td>2</td><td>3</td></tr>\n<tr><td><em>x</em></td><td><code>y</code></td><td>z <span class=\"address\">(https://example.com)</span></td></tr>\n</tbody></table>\n",
+    "markdown": "| A | B | C |\n|:--|:-:|--:|\n| 1 | 2 | 3 |\n| *x* | `y` | [z](https://example.com) |\n"
+  },
+  {
+    "html": "<pre><code>fn main() { println!(\"&lt;b&gt;\"); }\n</code></pre>\n<pre><code>no language\n</code></pre>\n<pre><code>indented code\n</code></pre>\n",
+    "markdown": "```rust\nfn main() { println!(\"<b>\"); }\n```\n\n```\nno language\n```\n\n    indented code\n"
+  },
+  {
+    "html": "<pre class=\"mermaid\">flowchart LR\n  A[\"&lt;b&gt;x&lt;/b&gt;\"] --&gt; B &amp; C\n</pre>",
+    "markdown": "```mermaid\nflowchart LR\n  A[\"<b>x</b>\"] --> B & C\n```\n"
+  },
+  {
+    "html": "<pre class=\"mermaid\">sequenceDiagram\n  A-&gt;&gt;B: hi\n</pre><pre class=\"mermaid\">graph TD; a--&gt;b;\n</pre>",
+    "markdown": "```Mermaid \nsequenceDiagram\n  A->>B: hi\n```\n\n~~~mermaid\ngraph TD; a-->b;\n~~~\n"
+  },
+  {
+    "html": "<blockquote>\n<p>quoted</p>\n<blockquote>\n<p>deeper</p>\n</blockquote>\n<ul>\n<li>item in quote</li>\n</ul>\n</blockquote>\n",
+    "markdown": "> quoted\n> > deeper\n>\n> - item in quote\n"
+  },
+  {
+    "html": "<p>above</p>\n<hr>\n<p>below</p>\n<hr>\n",
+    "markdown": "above\n\n---\n\nbelow\n\n***\n"
+  },
+  {
+    "html": "<p>See the plan <span class=\"address\">(https://example.com/plan)</span> and https://a.example/x and me@example.com.</p>\n",
+    "markdown": "See [the plan](https://example.com/plan) and <https://a.example/x> and <me@example.com>."
+  },
+  {
+    "html": "<p>mail <span class=\"address\">(mailto:a@example.com)</span> http <span class=\"address\">(http://example.com/a?b=c&amp;d=e)</span> upper <span class=\"address\">(HTTPS://EXAMPLE.COM)</span></p>\n",
+    "markdown": "[mail](mailto:a@example.com) [http](http://example.com/a?b=c&d=e) [upper](HTTPS://EXAMPLE.COM)"
+  },
+  {
+    "html": "<p>js data file rel anchor vb empty</p>\n",
+    "markdown": "[js](javascript:alert(1)) [data](data:text/html,x) [file](file:///c:/x) [rel](docs/plan.md) [anchor](#top) [vb](vbscript:x) [empty]()"
+  },
+  {
+    "html": "<p>ref <span class=\"address\">(https://example.com/ref)</span> and r <span class=\"address\">(https://example.com/ref)</span> and [missing][nope]</p>\n",
+    "markdown": "[ref][r] and [r] and [missing][nope]\n\n[r]: https://example.com/ref \"A title\"\n"
+  },
+  {
+    "html": "<p>with title <span class=\"address\">(https://example.com)</span> and nested <em>em</em> <code>code</code> <span class=\"address\">(https://example.com/n)</span></p>\n",
+    "markdown": "[with title](https://example.com \"the <title>\") and [nested *em* `code`](https://example.com/n)"
+  },
+  {
+    "html": "<h1>A heading with a link <span class=\"address\">(https://example.com/h)</span> and <code>code</code></h1>\n",
+    "markdown": "# A heading with a [link](https://example.com/h) and `code`\n"
+  },
+  {
+    "html": "<p>[image: a chart] [image: ] [image: alt <em>em</em>] [image: img in link] <span class=\"address\">(https://example.com)</span></p>\n",
+    "markdown": "![a chart](https://example.com/c.png) ![](x.png) ![alt *em*](y.png \"t\") [![img in link](a.png)](https://example.com)"
+  },
+  {
+    "html": "<p>Hi &lt;script&gt;alert(1)&lt;/script&gt;</p>\n&lt;img src=x onerror=alert(1)&gt;\n&lt;div onclick=\"x()\"&gt;block html&lt;/div&gt;\n<p>inline &lt;b&gt;bold&lt;/b&gt; &lt;a href=\"https://x\"&gt;a&lt;/a&gt; &lt;!-- comment --&gt;</p>\n",
+    "markdown": "Hi <script>alert(1)</script>\n\n<img src=x onerror=alert(1)>\n\n<div onclick=\"x()\">block html</div>\n\ninline <b>bold</b> <a href=\"https://x\">a</a> <!-- comment -->\n"
+  },
+  {
+    "html": "&lt;iframe src=\"https://example.com\"&gt;&lt;/iframe&gt;\n&lt;style&gt;p{color:red}&lt;/style&gt;\n<p>&lt;svg onload=alert(1)&gt;&lt;/svg&gt;</p>\n",
+    "markdown": "<iframe src=\"https://example.com\"></iframe>\n\n<style>p{color:red}</style>\n\n<svg onload=alert(1)></svg>\n"
+  },
+  {
+    "html": "<p>Entities: &amp; &lt; &gt; \" ' © &nbsp; &amp; &lt; &gt; \" '</p>\n",
+    "markdown": "Entities: &amp; &lt; &gt; &quot; &#39; &copy; &nbsp; & < > \" '"
+  },
+  {
+    "html": "<p>Unicode: café 日本語 😀 ‮ rtl ​ zero width</p>\n",
+    "markdown": "Unicode: café 日本語 😀 ‮ rtl ​ zero width"
+  },
+  {
+    "html": "<p>CRLF line one\nline two</p>\n<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n<pre><code>code\n</code></pre>\n",
+    "markdown": "CRLF line one\r\nline two\r\n\r\n- a\r\n- b\r\n\r\n```\r\ncode\r\n```\r\n"
+  },
+  {
+    "html": "<p>An unclosed [link(https://example.com and *unclosed em and `unclosed code</p>\n",
+    "markdown": "An unclosed [link(https://example.com and *unclosed em and `unclosed code"
+  },
+  {
+    "html": "<p>*escaped* [not a link](x) # not a heading &lt;b&gt;</p>\n",
+    "markdown": "\\*escaped\\* \\[not a link\\](x) \\# not a heading \\<b\\>"
+  },
+  {
+    "html": "<p>Line with trailing backslash<br>\nnext</p>\n<p>footnote[^1]</p>\n<p>[^1]: the note</p>\n",
+    "markdown": "Line with trailing backslash\\\nnext\n\nfootnote[^1]\n\n[^1]: the note\n"
+  },
+  {
+    "html": "<ol>\n<li>one\n<pre><code>echo hi\n</code></pre>\n</li>\n<li>two\n<blockquote>\n<p>quote in list</p>\n</blockquote>\n</li>\n<li>three<table><thead><tr><th>t</th><th>u</th></tr></thead><tbody>\n<tr><td>1</td><td>2</td></tr>\n</tbody></table>\n</li>\n</ol>\n",
+    "markdown": "1. one\n   ```sh\n   echo hi\n   ```\n2. two\n   > quote in list\n3. three\n   | t | u |\n   |---|---|\n   | 1 | 2 |\n"
+  },
+  {
+    "html": "&lt;pre class=\"mermaid\"&gt;raw html mermaid&lt;/pre&gt;\n&lt;input type=\"checkbox\" checked onclick=\"x()\"&gt;\n<p>&lt;span class=\"address\"&gt;(fake)&lt;/span&gt;</p>\n",
+    "markdown": "<pre class=\"mermaid\">raw html mermaid</pre>\n\n<input type=\"checkbox\" checked onclick=\"x()\">\n\n<span class=\"address\">(fake)</span>\n"
+  },
+  {
+    "html": "<p>A very long line word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word</p>\n",
+    "markdown": "A very long line word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word "
+  },
+  {
+    "html": "<p>tabs\tin\ttext</p>\n<pre><code>indented by tab\n</code></pre>\n",
+    "markdown": "tabs\tin\ttext\n\n\tindented by tab\n"
+  },
+  {
+    "html": "<p>http://bare.example.com and www.example.com and https://example.com/bare</p>\n",
+    "markdown": "http://bare.example.com and www.example.com and https://example.com/bare"
+  },
+  {
+    "html": "<p>Term\n: not a definition list</p>\n<p>H~2~O and x^2^ and ==mark== and :emoji:</p>\n",
+    "markdown": "Term\n: not a definition list\n\nH~2~O and x^2^ and ==mark== and :emoji:"
+  }
+]

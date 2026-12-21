@@ -1,0 +1,332 @@
+//! Markdown to cleaned HTML, for text that is read and never acts.
+//!
+//! The text is untrusted: an agent's report, a README from the net, a plan
+//! that a session wrote. It is turned into HTML here, in Rust, and cleaned
+//! through an allowlist before a window gets it:
+//!
+//! 1. `pulldown-cmark` parses it. Raw HTML in the Markdown is written out as
+//!    escaped text. A link becomes its words, plus the address in brackets
+//!    for http, https and mailto; any other target is dropped. An image
+//!    becomes `[image: <alt words>]`.
+//! 2. A fenced `mermaid` block becomes `<pre class="mermaid">` holding the
+//!    escaped source, for the window's Mermaid to draw.
+//! 3. `ammonia` keeps only the tags in [`ALLOWED_TAGS`] and no attributes
+//!    but the `mermaid` class and the task-list checkbox. No `img`.
+//!
+//! [`report`] is that, and no more: the Agent's `showReport`.
+//!
+//! [`document`] is for a file in the Terminal's panel. It adds two things,
+//! both written by this code and never taken from the file's own HTML:
+//!
+//! - `data-line` on a paragraph, heading, list item, code block and block
+//!   quote: the 1-based line of the source where the block starts, so the
+//!   window can say which lines a selection came from. Tables carry none.
+//! - A link to another Markdown file by a relative path becomes
+//!   `<a class="file" data-file="<path>">`. There is no `href`, so the web
+//!   view has nowhere to go by itself; the window asks Rust to open the
+//!   path, and Rust decides (see [`file_target`]).
+//!
+//! [`diagram`] wraps the text of a `.mmd` file as one Mermaid block.
+
+use std::collections::{HashMap, HashSet};
+
+use pulldown_cmark::{CodeBlockKind, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
+
+/// The tags a report may hold after cleaning. A document may also hold `a`.
+pub const ALLOWED_TAGS: &[&str] = &[
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "p",
+    "ul",
+    "ol",
+    "li",
+    "table",
+    "thead",
+    "tbody",
+    "tr",
+    "th",
+    "td",
+    "code",
+    "pre",
+    "blockquote",
+    "em",
+    "strong",
+    "del",
+    "hr",
+    "br",
+    "span",
+    "input",
+];
+
+/// The tags that carry `data-line` in a document.
+pub const LINE_TAGS: &[&str] = &[
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "p",
+    "li",
+    "pre",
+    "blockquote",
+];
+
+/// The file types a document link may name.
+pub const FILE_TYPES: &[&str] = &[".md", ".markdown", ".mmd"];
+
+/// The longest path a document link may hold, in bytes.
+pub const FILE_TARGET_MAX: usize = 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Report,
+    Document,
+}
+
+/// A report: Markdown to cleaned HTML, with no links and no line numbers.
+pub fn report(markdown: &str) -> String {
+    render(markdown, Kind::Report)
+}
+
+/// A file for the panel: as [`report`], plus `data-line` on blocks and
+/// links to other Markdown files.
+pub fn document(markdown: &str) -> String {
+    render(markdown, Kind::Document)
+}
+
+/// The text of a `.mmd` file as one Mermaid block.
+pub fn diagram(source: &str) -> String {
+    let html = format!("<pre class=\"mermaid\">{}</pre>", escaped(source));
+    clean(&html, Kind::Document)
+}
+
+/// A link target shown after the link words, or dropped.
+fn shown_address(dest: &str) -> Option<&str> {
+    let lower = dest.trim().to_ascii_lowercase();
+    ["http://", "https://", "mailto:"]
+        .iter()
+        .any(|s| lower.starts_with(s))
+        .then_some(dest.trim())
+}
+
+/// The relative path of another Markdown file that a link names, or `None`.
+///
+/// Text rules only; nothing here touches the disk. The fragment and the
+/// query are cut, then `%xx` is decoded. The path must end in one of
+/// [`FILE_TYPES`] and hold no colon (so no scheme and no drive), no
+/// backslash (so no network path), no leading slash and no control or
+/// wildcard character. `..` may stay: where the path ends up is for the
+/// caller to resolve and to refuse.
+pub fn file_target(dest: &str) -> Option<String> {
+    let cut = dest.trim().split(['#', '?']).next().unwrap_or("");
+    let path = percent_decoded(cut)?;
+    if path.is_empty() || path.len() > FILE_TARGET_MAX || path.starts_with('/') {
+        return None;
+    }
+    if path
+        .chars()
+        .any(|c| c.is_control() || matches!(c, ':' | '\\' | '<' | '>' | '"' | '|' | '*' | '?'))
+    {
+        return None;
+    }
+    let lower = path.to_lowercase();
+    let name = lower.rsplit('/').next().unwrap_or("");
+    FILE_TYPES
+        .iter()
+        .any(|t| name.ends_with(t) && name.len() > t.len())
+        .then_some(path)
+}
+
+/// `%xx` decoded, or `None` for a broken escape or bytes that are not UTF-8.
+fn percent_decoded(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = text.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Text for the inside of an element or of a quoted attribute.
+fn escaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The 1-based line of a byte offset.
+struct Lines(Vec<usize>);
+
+impl Lines {
+    fn of(text: &str) -> Self {
+        Self(
+            text.bytes()
+                .enumerate()
+                .filter_map(|(i, b)| (b == b'\n').then_some(i))
+                .collect(),
+        )
+    }
+    fn at(&self, offset: usize) -> usize {
+        1 + self.0.partition_point(|&newline| newline < offset)
+    }
+}
+
+/// What an open link turned into.
+enum Open {
+    /// Words, and the address to show after them.
+    Words(Option<String>),
+    /// An `a` element that names a file.
+    File,
+}
+
+fn is_mermaid(kind: &CodeBlockKind) -> bool {
+    matches!(kind, CodeBlockKind::Fenced(lang) if lang.trim().eq_ignore_ascii_case("mermaid"))
+}
+
+fn html(text: String) -> Event<'static> {
+    Event::Html(CowStr::from(text))
+}
+
+fn render(markdown: &str, kind: Kind) -> String {
+    let options =
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let lines = Lines::of(markdown);
+    let document = kind == Kind::Document;
+    let mut events: Vec<Event> = Vec::new();
+    let mut links: Vec<Open> = Vec::new();
+    let mut in_mermaid = false;
+    for (event, range) in Parser::new_ext(markdown, options).into_offset_iter() {
+        let line = lines.at(range.start);
+        match event {
+            // Raw HTML from the text is text, never markup.
+            Event::Html(raw) | Event::InlineHtml(raw) => events.push(Event::Text(raw)),
+            Event::Start(Tag::Link {
+                link_type,
+                dest_url,
+                ..
+            }) => {
+                let plain = !matches!(link_type, LinkType::Autolink | LinkType::Email);
+                let file = (document && plain)
+                    .then(|| file_target(&dest_url))
+                    .flatten();
+                if let Some(path) = file {
+                    events.push(html(format!(
+                        "<a class=\"file\" data-file=\"{}\">",
+                        escaped(&path)
+                    )));
+                    links.push(Open::File);
+                } else {
+                    // An autolink's words are its address already.
+                    let shown = plain
+                        .then(|| shown_address(&dest_url).map(str::to_owned))
+                        .flatten();
+                    links.push(Open::Words(shown));
+                }
+            }
+            Event::End(TagEnd::Link) => match links.pop() {
+                Some(Open::File) => events.push(Event::Html(CowStr::Borrowed("</a>"))),
+                Some(Open::Words(Some(address))) => {
+                    events.push(Event::Html(CowStr::Borrowed(" <span class=\"address\">(")));
+                    events.push(Event::Text(CowStr::from(address)));
+                    events.push(Event::Html(CowStr::Borrowed(")</span>")));
+                }
+                _ => {}
+            },
+            Event::Start(Tag::Image { .. }) => {
+                events.push(Event::Text(CowStr::Borrowed("[image: ")))
+            }
+            Event::End(TagEnd::Image) => events.push(Event::Text(CowStr::Borrowed("]"))),
+            Event::Start(Tag::CodeBlock(block)) if is_mermaid(&block) => {
+                in_mermaid = true;
+                events.push(if document {
+                    html(format!("<pre class=\"mermaid\" data-line=\"{line}\">"))
+                } else {
+                    Event::Html(CowStr::Borrowed("<pre class=\"mermaid\">"))
+                });
+            }
+            Event::End(TagEnd::CodeBlock) if in_mermaid => {
+                in_mermaid = false;
+                events.push(Event::Html(CowStr::Borrowed("</pre>")));
+            }
+            // Inside a Mermaid block the source is text (escaped on output).
+            Event::Text(t) if in_mermaid => events.push(Event::Text(t)),
+            // A block's start, with its line. The writer closes each of
+            // these tags from the end event and keeps no state for them.
+            Event::Start(Tag::Paragraph) if document => {
+                events.push(html(format!("<p data-line=\"{line}\">")))
+            }
+            Event::Start(Tag::Heading { level, .. }) if document => {
+                events.push(html(format!("<{level} data-line=\"{line}\">")))
+            }
+            Event::Start(Tag::Item) if document => {
+                events.push(html(format!("<li data-line=\"{line}\">")))
+            }
+            Event::Start(Tag::BlockQuote(_)) if document => {
+                events.push(html(format!("<blockquote data-line=\"{line}\">")))
+            }
+            Event::Start(Tag::CodeBlock(_)) if document => {
+                events.push(html(format!("<pre data-line=\"{line}\"><code>")))
+            }
+            other => events.push(other),
+        }
+    }
+    let mut out = String::new();
+    pulldown_cmark::html::push_html(&mut out, events.into_iter());
+    clean(&out, kind)
+}
+
+/// The allowlist. Run on our own output, so a parser gap still cannot pass
+/// a tag or an attribute the window should never see.
+fn clean(html: &str, kind: Kind) -> String {
+    let mut tags: HashSet<&str> = ALLOWED_TAGS.iter().copied().collect();
+    let mut attributes: HashMap<&str, HashSet<&str>> = HashMap::new();
+    attributes.insert(
+        "input",
+        ["type", "checked", "disabled"].into_iter().collect(),
+    );
+    let mut classes: HashMap<&str, HashSet<&str>> = HashMap::new();
+    classes.insert("pre", ["mermaid"].into_iter().collect());
+    classes.insert("span", ["address"].into_iter().collect());
+    if kind == Kind::Document {
+        tags.insert("a");
+        attributes.insert("a", ["data-file"].into_iter().collect());
+        classes.insert("a", ["file"].into_iter().collect());
+        for tag in LINE_TAGS {
+            attributes.insert(tag, ["data-line"].into_iter().collect());
+        }
+    }
+    ammonia::Builder::new()
+        .tags(tags)
+        .generic_attributes(HashSet::new())
+        .tag_attributes(attributes)
+        .allowed_classes(classes)
+        .url_schemes(HashSet::new())
+        .link_rel(None)
+        .clean(html)
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests;

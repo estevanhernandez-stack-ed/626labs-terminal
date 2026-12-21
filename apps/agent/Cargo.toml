@@ -29,8 +29,8 @@ hkdf = "0.12"
 aes-gcm = "0.10"
 p256 = { version = "0.13", features = ["pkcs8"] }
 qrcodegen = "1.8"
-pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
-ammonia = "4"
+# The Markdown render and its allowlist, shared with the Terminal.
+mdrender = { path = "../../crates/mdrender" }
 pipe = { path = "../../crates/pipe" }
 
 [dev-dependencies]
