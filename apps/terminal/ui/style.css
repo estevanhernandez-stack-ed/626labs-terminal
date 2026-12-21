@@ -46,6 +46,7 @@ body { display: flex; flex-direction: column; }
 .shell-pick { max-width: 150px; }
 .tabs { position: relative; }
 .closed-tabs { width: auto; padding: 0 0.5rem; }
+.open-doc { width: auto; padding: 0 0.45rem; font-size: 0.68rem; font-weight: 600; letter-spacing: 0.06em; }
 .closed-panel { position: absolute; top: 100%; left: 8px; z-index: 20; min-width: 300px; max-width: min(460px, 90vw); max-height: 60vh; overflow: auto; margin-top: 4px; padding: 0.5rem; background: var(--bg-1); border: 1px solid var(--border-1); border-radius: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); font-family: var(--font-display); }
 .closed-panel[hidden] { display: none; }
 .closed-head { margin: 0 0 0.4rem; font-size: 0.7rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--fg-3); }
@@ -102,6 +103,8 @@ body { display: flex; flex-direction: column; }
 .doc-status[hidden] { display: none; }
 .doc-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0.25rem 1rem 1.5rem; outline: none; user-select: text; color-scheme: dark; overflow-anchor: none; }
 .doc-empty { color: var(--fg-3); font-size: 0.85rem; }
+.doc-open-file { height: 26px; padding: 0 0.7rem; border: 1px solid var(--border-2); background: var(--bg-0); color: var(--fg-1); border-radius: 4px; font-family: var(--font-display); font-size: 0.8rem; cursor: pointer; }
+.doc-open-file:hover, .doc-open-file:focus-visible { border-color: var(--cyan); outline: none; }
 .md { line-height: 1.55; font-size: 0.9rem; color: var(--fg-2); overflow-wrap: anywhere; }
 .md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { color: var(--fg-1); margin: 1.2rem 0 0.5rem; line-height: 1.25; }
 .md h1 { font-size: 1.4rem; }

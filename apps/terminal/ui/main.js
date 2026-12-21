@@ -380,6 +380,14 @@
     };
     tabs.push(tab);
     window.DocPanel.attach(tab);
+    // A path that a program prints: a Ctrl+click opens it in the panel. A
+    // path with no drive is read from the folder the tab started in.
+    window.DocPaths.attach(tab, {
+      invoke: invoke,
+      open: function (t, path) {
+        window.DocPanel.open(t, path, t.folder || null);
+      },
+    });
     tabEl.addEventListener("click", function () {
       activate(tab);
     });
@@ -756,6 +764,9 @@
 
   document.getElementById("new-tab").addEventListener("click", function () {
     newTab(null);
+  });
+  document.getElementById("open-doc").addEventListener("click", function () {
+    if (active) window.DocPanel.pick(active);
   });
 
   // ---- Closed Claude tabs. Rust keeps the records (resume.rs) and builds

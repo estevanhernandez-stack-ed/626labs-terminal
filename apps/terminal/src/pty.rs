@@ -113,7 +113,7 @@ pub fn list_shells(
     out
 }
 
-fn shells_here() -> Vec<Shell> {
+pub(crate) fn shells_here() -> Vec<Shell> {
     list_shells(
         std::env::var("PATH").ok().as_deref(),
         std::env::var("ProgramFiles").ok().as_deref(),
@@ -203,11 +203,20 @@ fn decode_chunk(buf: &mut Vec<u8>) -> String {
 }
 
 /// The shell process for a tab. `args` is empty for every tab but one that
-/// reports its result (`shell_report::shell_args`).
-fn shell_command(shell: &Path, dir: &Path, args: &[OsString]) -> CommandBuilder {
+/// reports its result (`shell_report::shell_args`). `env` is added to the
+/// Terminal's own environment: the `mdv` command's variables (`mdv.rs`).
+fn shell_command(
+    shell: &Path,
+    dir: &Path,
+    args: &[OsString],
+    env: &[(OsString, OsString)],
+) -> CommandBuilder {
     let mut cmd = CommandBuilder::new(shell);
     cmd.args(args);
     cmd.cwd(dir);
+    for (name, value) in env {
+        cmd.env(name, value);
+    }
     cmd
 }
 
@@ -232,17 +241,18 @@ impl Sessions {
                 pixel_height: 0,
             })
             .map_err(|e| e.to_string())?;
-        let cmd = shell_command(&shell, &dir, args);
-        let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
-        drop(pair.slave);
-        let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
-        let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
-
+        // The number comes first: the shell is told which tab it is in.
         let id = {
             let mut next = self.next.lock().map_err(|e| e.to_string())?;
             *next += 1;
             *next
         };
+        let cmd = shell_command(&shell, &dir, args, &crate::mdv::env_here(id));
+        let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
+        let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+
         self.tabs.lock().map_err(|e| e.to_string())?.insert(
             id,
             Tab {
@@ -441,6 +451,30 @@ mod tests {
     }
 
     #[test]
+    fn the_shell_gets_what_the_tab_adds_to_the_environment() {
+        let env = [
+            (OsString::from("LABS_TERMINAL_TAB"), OsString::from("7")),
+            (OsString::from("PATH"), OsString::from(r"C:\one;C:\two")),
+        ];
+        let cmd = shell_command(Path::new("cmd.exe"), &std::env::temp_dir(), &[], &env);
+        assert_eq!(
+            cmd.get_env("LABS_TERMINAL_TAB"),
+            Some(std::ffi::OsStr::new("7"))
+        );
+        assert_eq!(
+            cmd.get_env("PATH"),
+            Some(std::ffi::OsStr::new(r"C:\one;C:\two"))
+        );
+        // With nothing added, the variable is not there (unless the test's
+        // own environment has it).
+        let plain = shell_command(Path::new("cmd.exe"), &std::env::temp_dir(), &[], &[]);
+        assert_eq!(
+            plain.get_env("LABS_TERMINAL_TAB").map(|v| v.to_owned()),
+            std::env::var_os("LABS_TERMINAL_TAB")
+        );
+    }
+
+    #[test]
     fn a_shell_is_picked_by_listed_id_only() {
         let shells = vec![Shell {
             id: "cmd",
@@ -558,7 +592,7 @@ mod tests {
                 pixel_height: 0,
             })
             .expect("ConPTY opens");
-        let cmd = shell_command(&shell.path, &std::env::temp_dir(), &args);
+        let cmd = shell_command(&shell.path, &std::env::temp_dir(), &args, &[]);
         let mut child = pair.slave.spawn_command(cmd).expect("the shell starts");
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().unwrap();
