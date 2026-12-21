@@ -545,6 +545,9 @@ mod tests {
     }
 
     /// Offers `request` for `ms` and returns what was accepted.
+    /// Long enough that no test waits for it to pass.
+    const LONG_MS: u64 = 10_000;
+
     fn offer(a: &Arc<PhoneAnswers>, request: Request, ms: u64) -> (bool, Vec<bool>) {
         offer_while(a, request, ms, || true)
     }
@@ -558,6 +561,19 @@ mod tests {
         });
         assert!(got.0);
         assert!(!got.1.is_empty() || lab.bodies("phone_answers").len() >= 3);
+        got.1
+    }
+
+    /// Offers the request until the Lab has `count` calls of `tool`. A short
+    /// fixed time is a race: on a busy machine the thread can start after it,
+    /// and then nothing was sent at all.
+    fn offer_until(a: &Arc<PhoneAnswers>, lab: &Lab, tool: &str, count: usize) -> Vec<bool> {
+        let got = offer_while(a, request(), LONG_MS, || lab.bodies(tool).len() < count);
+        assert!(got.0);
+        assert!(
+            lab.bodies(tool).len() >= count,
+            "the Lab did not get {count} {tool}"
+        );
         got.1
     }
 
@@ -639,7 +655,7 @@ mod tests {
     #[test]
     fn each_phone_gets_its_own_copy_with_the_whole_request() {
         let (_d, _p, lab, a) = rig(|_| vec![]);
-        offer(&a, request(), 60);
+        offer_until(&a, &lab, "phone_request_put", 2);
         lab.wait_for_end();
         let puts = lab.bodies("phone_request_put");
         assert_eq!(puts.len(), 2, "{puts:?}");
@@ -652,12 +668,13 @@ mod tests {
             // The Lab sees none of it.
             let outside = put.to_string();
             assert!(!outside.contains("git status") && !outside.contains("Projects"));
-            assert!(put["expiresInMs"].as_u64().unwrap() <= 60);
+            assert!(put["expiresInMs"].as_u64().unwrap() <= LONG_MS);
         }
         assert_ne!(puts[0]["sealed"], puts[1]["sealed"]);
         // A second request never reuses a proposal id.
-        offer(&a, request(), 60);
-        let puts = lab.wait_for("phone_request_put", 4);
+        offer_until(&a, &lab, "phone_request_put", 4);
+        let puts = lab.bodies("phone_request_put");
+        assert_eq!(puts.len(), 4, "{puts:?}");
         assert_ne!(
             open_copy(&puts[0])["proposalId"],
             open_copy(&puts[2])["proposalId"]
@@ -832,7 +849,8 @@ mod tests {
         assert!(puts.iter().all(|x| x["sealed"] == puts[0]["sealed"]));
         // After three tries it gives up, and the bar goes on alone.
         *lab.fail_puts.lock().unwrap() = 99;
-        assert!(offer(&a, request(), 80).1.is_empty());
+        // It ends by itself: the wait is for its end call, not for a time.
+        assert!(offer_until(&a, &lab, "phone_request_end", 2).is_empty());
         assert_eq!(lab.bodies("phone_request_put").len(), 6);
     }
 
@@ -844,7 +862,7 @@ mod tests {
         lab.suspended = true;
         let lab = Arc::new(lab);
         let a = answers(p.clone(), &lab);
-        offer(&a, request(), 60);
+        offer_until(&a, &lab, "phone_request_put", 2);
         lab.wait_for_end();
         assert!(p.view().phones.iter().all(|x| x.suspended));
         assert!(lab.bodies("phone_answers").is_empty());
