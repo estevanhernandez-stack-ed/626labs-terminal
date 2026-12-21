@@ -1,6 +1,6 @@
 [package]
 name = "shellext"
-version = "0.13.0"
+version = "0.13.1"
 description = "The Explorer command behind \"Open in 626 Terminal\" on the Windows 11 menu: a small COM server that starts the 626 Labs Terminal at a folder."
 edition.workspace = true
 license.workspace = true
