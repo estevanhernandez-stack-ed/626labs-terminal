@@ -99,6 +99,18 @@ body { display: flex; flex-direction: column; }
 .doc-btn { flex: 0 0 auto; width: 22px; height: 22px; padding: 0; border: 1px solid var(--border-1); background: var(--bg-0); color: var(--fg-1); border-radius: 4px; font-size: 0.9rem; line-height: 1; cursor: pointer; }
 .doc-btn:hover:not(:disabled) { border-color: var(--cyan); }
 .doc-btn:disabled { opacity: 0.4; cursor: default; }
+.doc-list { flex: 0 1 auto; display: flex; flex-direction: column; min-height: 0; max-height: 60%; background: var(--bg-1); border-bottom: 1px solid var(--border-2); }
+.doc-list[hidden] { display: none; }
+.doc-list-filter { flex: 0 0 auto; height: 26px; margin: 0.45rem 0.6rem 0.3rem; padding: 0 0.5rem; border: 1px solid var(--border-2); border-radius: 4px; background: var(--bg-0); color: var(--fg-1); font-family: var(--font-display); font-size: 0.82rem; outline: none; }
+.doc-list-filter:focus { border-color: var(--cyan); }
+.doc-list-count { flex: 0 0 auto; padding: 0 0.75rem 0.3rem; font-size: 0.72rem; color: var(--fg-3); }
+.doc-list-rows { flex: 1 1 auto; min-height: 0; overflow: auto; padding-bottom: 0.3rem; color-scheme: dark; }
+.doc-list-row { padding: 0.18rem 0.75rem; font-size: 0.8rem; color: var(--fg-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.doc-list-row:hover { background: rgba(255, 255, 255, 0.06); }
+.doc-list-row.active { background: rgba(23, 212, 250, 0.16); }
+.doc-list-dir { margin-left: 0.6rem; color: var(--fg-3); }
+.doc-list-row.current .doc-list-name { color: var(--cyan); }
+.doc-open-file + .doc-open-file { margin-left: 0.4rem; }
 .doc-status { flex: 0 0 auto; padding: 0.3rem 0.75rem; font-size: 0.78rem; color: var(--fg-1); background: rgba(242, 47, 137, 0.18); border-bottom: 1px solid var(--magenta); }
 .doc-status[hidden] { display: none; }
 .doc-confirm { flex: 0 0 auto; padding: 0.55rem 0.75rem 0.6rem; background: var(--bg-1); border-bottom: 1px solid var(--cyan); font-size: 0.8rem; color: var(--fg-2); }

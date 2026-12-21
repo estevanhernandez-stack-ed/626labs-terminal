@@ -9,7 +9,8 @@
 // `data-file`; a click sends that text back to Rust, which decides. A link
 // to a web address is an element with `data-web`; a click only brings up
 // the confirm, and "Open" there asks Rust to start the browser. The
-// Mermaid blocks are drawn by diagram.js.
+// Mermaid blocks are drawn by diagram.js. The file list (`doc_list`) holds
+// names only, set as text; a pick goes to `doc_open` like any other path.
 (function () {
   "use strict";
 
@@ -21,7 +22,9 @@
   // "Open" does nothing for this long after the confirm comes up: the
   // second click of a double click can land where the button appears.
   var WEB_GUARD_MS = 500;
-  var confirms = 0;
+  // The rows of the file list drawn at once. The filter narrows the rest.
+  var LIST_ROWS = 200;
+  var panels = 0;
 
   var hooks = null; // { invoke, refit, active, focusShell }
   var width = WIDTH_DEFAULT;
@@ -107,6 +110,7 @@
     // The confirm belongs to the text it came from. The same file after
     // a change on disk keeps it: it shows the address itself.
     if (!quiet) closeWeb(doc);
+    if (!quiet) hideList(doc);
     doc.view = view;
     doc.gone = false;
     setStatus(doc, "");
@@ -145,6 +149,7 @@
     doc.el.hidden = !on;
     doc.divider.hidden = !on;
     if (!on) closeWeb(doc);
+    if (!on) hideList(doc);
     if (on) setWidth(tab, width);
     hooks.refit(tab);
   }
@@ -266,6 +271,139 @@
     else follow(tab, a.getAttribute("data-file"));
   }
 
+  // The files of the list that hold every word of the filter, in any
+  // order, without case. A `\` in the filter is read as `/`.
+  function matching(files, filter) {
+    var words = filter.toLowerCase().replace(/\\/g, "/").split(/\s+/).filter(Boolean);
+    if (!words.length) return files;
+    return files.filter(function (file) {
+      var low = file.toLowerCase();
+      return words.every(function (word) {
+        return low.indexOf(word) >= 0;
+      });
+    });
+  }
+
+  function counted(n) {
+    return n + (n === 1 ? " file" : " files");
+  }
+
+  function setActive(doc, i) {
+    var rows = doc.rows.children;
+    if (doc.listActive >= 0 && rows[doc.listActive]) {
+      rows[doc.listActive].classList.remove("active");
+      rows[doc.listActive].setAttribute("aria-selected", "false");
+    }
+    doc.listActive = i;
+    if (i < 0 || !rows[i]) {
+      doc.filter.removeAttribute("aria-activedescendant");
+      return;
+    }
+    rows[i].classList.add("active");
+    rows[i].setAttribute("aria-selected", "true");
+    doc.filter.setAttribute("aria-activedescendant", rows[i].id);
+    rows[i].scrollIntoView({ block: "nearest" });
+  }
+
+  // Draws the rows for the filter as it stands. Every name is set as text.
+  function drawList(doc, note) {
+    doc.rows.textContent = "";
+    doc.listDrawn = [];
+    doc.listActive = -1;
+    doc.filter.removeAttribute("aria-activedescendant");
+    var listing = doc.listing;
+    if (!listing) {
+      doc.count.textContent = note || "";
+      return;
+    }
+    var all = listing.files;
+    var found = matching(all, doc.filter.value);
+    var shown = found.slice(0, LIST_ROWS);
+    var text = "No Markdown files under this folder.";
+    if (all.length) {
+      text = found.length === all.length ? counted(all.length) : found.length + " of " + counted(all.length);
+      if (found.length > shown.length) text += ". The first " + shown.length + " are shown: type to narrow";
+      text += ".";
+    }
+    if (listing.more) text += " The folder holds more: the list stops at its limits.";
+    doc.count.textContent = text;
+    var open = doc.view ? doc.view.path.toLowerCase() : "";
+    var root = listing.folder.toLowerCase().replace(/\\$/, "") + "\\";
+    for (var i = 0; i < shown.length; i++) {
+      var path = shown[i];
+      var cut = path.lastIndexOf("/") + 1;
+      var row = el("div", "doc-list-row");
+      row.id = "doc-file-" + doc.n + "-" + i;
+      row.setAttribute("role", "option");
+      row.setAttribute("aria-selected", "false");
+      // The whole path, for a narrow panel and for a screen reader.
+      row.title = path;
+      row.setAttribute("aria-label", path);
+      row.appendChild(el("span", "doc-list-name", path.slice(cut)));
+      if (cut) row.appendChild(el("span", "doc-list-dir", path.slice(0, cut)));
+      if (root + path.toLowerCase().replace(/\//g, "\\") === open) row.classList.add("current");
+      doc.rows.appendChild(row);
+    }
+    doc.listDrawn = shown;
+    setActive(doc, shown.length ? 0 : -1);
+  }
+
+  // The file list: Rust reads the names under the tab's folder each time
+  // the list opens, so a new file is there.
+  function showList(tab) {
+    var doc = tab.doc;
+    setShown(tab, true);
+    if (!tab.folder) {
+      setStatus(doc, "This tab has no folder yet.");
+      return;
+    }
+    setStatus(doc, "");
+    doc.listShown = true;
+    doc.list.hidden = false;
+    doc.listBtn.setAttribute("aria-expanded", "true");
+    doc.filter.value = "";
+    doc.listing = null;
+    drawList(doc, "Reading the folder.");
+    doc.filter.focus();
+    var seq = ++doc.listSeq;
+    hooks.invoke("doc_list", { folder: tab.folder }).then(
+      function (listing) {
+        if (tab.closed || seq !== doc.listSeq) return;
+        doc.listing = listing;
+        drawList(doc);
+      },
+      function (err) {
+        if (tab.closed || seq !== doc.listSeq) return;
+        hideList(doc, true);
+        setStatus(doc, String(err));
+      }
+    );
+  }
+
+  // Takes the list away, and an answer on its way with it.
+  function hideList(doc, refocus) {
+    doc.listSeq += 1;
+    if (!doc.listShown) return;
+    doc.listShown = false;
+    doc.list.hidden = true;
+    doc.listBtn.setAttribute("aria-expanded", "false");
+    doc.listing = null;
+    drawList(doc, "");
+    if (refocus) doc.listBtn.focus();
+  }
+
+  // A row of the list: its path goes to `doc_open` with the list's folder,
+  // and gets every check there.
+  function choose(tab, i) {
+    var doc = tab.doc;
+    var path = doc.listDrawn[i];
+    if (!doc.listing || typeof path !== "string") return;
+    var base = doc.listing.folder;
+    hideList(doc);
+    doc.body.focus();
+    open(tab, path, base);
+  }
+
   // The Windows file dialog. Rust shows it and opens what the person
   // picks; nothing comes back on Cancel. The keys go back to the shell.
   function pick(tab) {
@@ -363,8 +501,34 @@
     var close = button("doc-close", "Hide the panel (Ctrl+Shift+M)", "\u00d7");
     head.appendChild(back);
     head.appendChild(forward);
+    var listBtn = button("doc-files", "Files under this tab's folder", "\u2630");
+    listBtn.setAttribute("aria-expanded", "false");
     head.appendChild(name);
+    head.appendChild(listBtn);
     head.appendChild(close);
+    // The file list: a filter box, one line that counts, and the rows.
+    var n = ++panels;
+    var list = el("div", "doc-list");
+    list.hidden = true;
+    var filter = el("input", "doc-list-filter");
+    filter.type = "text";
+    filter.placeholder = "Filter files";
+    filter.spellcheck = false;
+    filter.autocomplete = "off";
+    filter.setAttribute("aria-label", "Filter files");
+    filter.setAttribute("role", "combobox");
+    filter.setAttribute("aria-autocomplete", "list");
+    filter.setAttribute("aria-expanded", "true");
+    var count = el("div", "doc-list-count");
+    count.setAttribute("role", "status");
+    var rows = el("div", "doc-list-rows");
+    rows.id = "doc-files-" + n;
+    rows.setAttribute("role", "listbox");
+    rows.setAttribute("aria-label", "Markdown files");
+    filter.setAttribute("aria-controls", rows.id);
+    list.appendChild(filter);
+    list.appendChild(count);
+    list.appendChild(rows);
     var status = el("div", "doc-status");
     status.setAttribute("role", "status");
     status.hidden = true;
@@ -377,9 +541,14 @@
     first.addEventListener("click", function () {
       pick(tab);
     });
+    var second = el("button", "doc-open-file", "Files in this folder");
+    second.type = "button";
+    body.appendChild(second);
+    second.addEventListener("click", function () {
+      showList(tab);
+    });
     // The confirm for a web address. Its words are fixed; the host and the
     // address are set as text when a link is clicked.
-    var n = ++confirms;
     var confirm = el("div", "doc-confirm");
     confirm.hidden = true;
     confirm.setAttribute("role", "alertdialog");
@@ -403,6 +572,7 @@
     confirm.appendChild(webAddress);
     confirm.appendChild(webRow);
     panel.appendChild(head);
+    panel.appendChild(list);
     panel.appendChild(status);
     panel.appendChild(confirm);
     panel.appendChild(body);
@@ -433,6 +603,17 @@
       webCancel: webCancel,
       web: null,
       webSeq: 0,
+      n: n,
+      list: list,
+      listBtn: listBtn,
+      filter: filter,
+      count: count,
+      rows: rows,
+      listing: null,
+      listShown: false,
+      listSeq: 0,
+      listDrawn: [],
+      listActive: -1,
     };
     tab.doc = doc;
     drawHead(doc);
@@ -456,6 +637,34 @@
         },
         { passive: true }
       );
+    });
+    listBtn.addEventListener("click", function () {
+      if (doc.listShown) hideList(doc, true);
+      else showList(tab);
+    });
+    filter.addEventListener("input", function () {
+      drawList(doc);
+    });
+    filter.addEventListener("keydown", function (e) {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        var last = doc.listDrawn.length - 1;
+        if (last < 0) return;
+        var to = doc.listActive + (e.key === "ArrowDown" ? 1 : -1);
+        setActive(doc, Math.max(0, Math.min(last, to)));
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        if (doc.listActive >= 0) choose(tab, doc.listActive);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        hideList(doc, true);
+      }
+    });
+    rows.addEventListener("click", function (e) {
+      var row = e.target && e.target.closest ? e.target.closest(".doc-list-row") : null;
+      if (!row) return;
+      choose(tab, Array.prototype.indexOf.call(rows.children, row));
     });
     webOpen.addEventListener("click", function () {
       openWeb(tab);
