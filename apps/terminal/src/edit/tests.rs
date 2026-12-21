@@ -629,13 +629,22 @@ fn the_window_holds_the_text_and_rust_does_the_rest() {
     assert!(raw.contains("parts.invoke(\"doc_edit_start\", { path: view.path })"));
     assert!(raw.contains("parts.invoke(\"doc_edit_save\", { path: path, text: text, base: base })"));
     assert!(
-        raw.contains("parts.invoke(\"doc_edit_both\", { mine: box.value, theirs: answer.text })")
+        raw.contains("parts.invoke(\"doc_edit_both\", { mine: code.get(), theirs: answer.text })")
     );
     let js = packed(raw);
-    // The text is the value of a text box. It goes nowhere else: no shell,
+    // The text is in the box of code.js. It goes nowhere else: no shell,
     // no clipboard, no storage, no log.
-    assert!(js.contains("varbox=el(\"textarea\",\"doc-edit-text\");"));
-    assert_eq!(js.matches("box.value=").count(), 4);
+    assert!(js.contains("varcode=window.DocCode.make({changed:typed,"));
+    assert_eq!(js.matches("code.set(").count(), 4);
+    assert_eq!(js.matches("code.get()").count(), 3);
+    // The only text box is the one of code.js.
+    assert!(!js.contains("createElement(\"textarea\")"));
+    // At the end of an edit the box is emptied and its undo steps go too,
+    // so the text of one file cannot come back in the next.
+    assert!(js.contains("wrap.hidden=true;code.set(\"\",true);"));
+    // No key goes into the box while an ask shows.
+    assert!(js.contains("ask.hidden=false;code.lock(true);"));
+    assert_eq!(js.matches("window.").count(), 2);
     for word in [
         "pty_write",
         "doc_quote",
@@ -654,7 +663,7 @@ fn the_window_holds_the_text_and_rust_does_the_rest() {
     }
     // The path of a save is the one that Rust gave at the start.
     assert!(js.contains(
-        "on=true;path=draft.path;base=draft.base;saved=String(draft.text);box.value=saved;"
+        "on=true;path=draft.path;base=draft.base;saved=String(draft.text);wrap.hidden=false;parts.mode(true);code.set(saved,true);"
     ));
     // A save that wrote; any other answer is a file that changed on disk.
     assert!(js.contains(
@@ -668,26 +677,26 @@ fn the_window_holds_the_text_and_rust_does_the_rest() {
     ));
     assert!(js.contains("functionkeepMine(){base=theirs.base;theirs=null;closeAsk();save(null);}"));
     assert!(js.contains(
-        "functiontakeTheirs(){box.value=theirs.text;saved=theirs.text;base=theirs.base;theirs=null;closeAsk();update();"
+        "functiontakeTheirs(){code.set(theirs.text,false);saved=theirs.text;base=theirs.base;theirs=null;closeAsk();update();"
     ));
     assert!(js.contains(
-        "box.value=String(text);saved=answer.text;base=answer.base;theirs=null;closeAsk();update();"
+        "code.set(String(text),false);saved=answer.text;base=answer.base;theirs=null;closeAsk();update();"
     ));
     assert_eq!(js.matches("save(null)").count(), 3);
     // Unsaved text: the box is not the text on disk.
-    assert!(js.contains("functionunsaved(){returnon&&box.value!==saved;}"));
+    assert!(js.contains("functionunsaved(){returnon&&code.get()!==saved;}"));
     assert!(js.contains("if(ask.hidden&&unsaved())save(null);"));
     // To leave asks first. Only Save (after it wrote) and Discard go on.
     assert!(js.contains(
         "functionleave(then,stay){if(!on){then();return;}if(!unsaved()){stop();then();return;}goOn();theirs=null;leaving={then:then,stay:stay||null};"
     ));
     assert!(js.contains(
-        "label:\"Save\",cls:\"doc-edit-save\",run:function(){varl=leaving;closeAsk();//Nokeygoesintotheboxbetweenthesaveandtheleave.box.readOnly=true;save(function(){leaving=null;stop();if(l)l.then();});},"
+        "label:\"Save\",cls:\"doc-edit-save\",run:function(){varl=leaving;closeAsk();//Nokeygoesintotheboxbetweenthesaveandtheleave.code.lock(true);save(function(){leaving=null;stop();if(l)l.then();});},"
     ));
     assert!(js.contains(
         "label:\"Discard\",run:function(){varl=leaving;leaving=null;stop();if(l)l.then();},"
     ));
-    assert!(js.contains("label:\"Cancel\",run:function(){closeAsk();goOn();box.focus();},"));
+    assert!(js.contains("label:\"Cancel\",run:function(){closeAsk();goOn();code.focus();},"));
     assert_eq!(js.matches("l.then()").count(), 2);
     assert_eq!(js.matches("then();").count(), 5);
     // A save that failed, or found a changed file, keeps the edit.
@@ -733,6 +742,94 @@ fn the_window_holds_the_text_and_rust_does_the_rest() {
         .find(".doc-btn.doc-edit-on {")
         .expect("the Edit button's rule");
     assert!(wide < narrow);
+}
+
+/// The code editor is the bundled one, it gets text and gives text, and it
+/// does nothing else.
+#[test]
+fn the_code_editor_is_the_bundled_one_and_gets_text_only() {
+    let raw = include_str!("../../ui/code.js");
+    // Two scripts, both bundled, loaded when a file is first edited.
+    assert!(raw
+        .contains("var SOURCES = [\"vendor/codemirror.js\", \"vendor/codemirror-markdown.js\"];"));
+    let js = packed(raw);
+    assert_eq!(js.matches("createElement(\"script\")").count(), 1);
+    assert!(js.contains("vars=document.createElement(\"script\");s.src=SOURCES[i];"));
+    assert_eq!(js.matches(".src=").count(), 1);
+    let page = packed(include_str!("../../ui/index.html"));
+    assert!(page.contains("<linkrel=\"stylesheet\"href=\"vendor/codemirror.css\"/>"));
+    assert!(!page.contains("codemirror.js"));
+    assert!(!page.contains("codemirror-markdown"));
+    // The text goes in and comes out as text, in one place each.
+    assert_eq!(js.matches("cm.setValue(value);").count(), 1);
+    assert_eq!(js.matches("cm.getValue()").count(), 1);
+    assert_eq!(js.matches("cm.setValue(").count(), 2);
+    assert_eq!(js.matches("box.value").count(), 2);
+    // A text that the code put in is not a key of the person.
+    assert!(js.contains("quiet=true;cm.setValue(value);quiet=false;held=null;"));
+    assert!(js.contains("cm.on(\"changes\",function(){held=null;if(!quiet)parts.changed();});"));
+    // Another file's text: no undo step leads back to the file before.
+    assert!(js.contains("if(fresh){cm.clearHistory();cm.setCursor(0,0);cm.scrollTo(0,0);}"));
+    // It opens no file that is dropped on it, and it loads no mode for a
+    // language inside a code block.
+    assert!(js.contains("dragDrop:false,"));
+    assert!(js.contains("fencedCodeBlockHighlighting:false,xml:false,"));
+    assert!(js.contains("inputStyle:\"contenteditable\","));
+    // The panel's keys stay the panel's. Tab indents, and Esc is the way out.
+    assert!(js.contains("\"Ctrl-S\":false,\"Alt-Left\":false,\"Alt-Right\":false,"));
+    assert!(js.contains("Esc:function(){parts.out();},"));
+    assert!(js.contains("screenReaderLabel:LABEL+\".\"+KEYS,"));
+    // The colours follow the name's ending and nothing else of the file.
+    assert!(js.contains("if(/\\.(md|markdown)$/i.test(String(name))){"));
+    assert_eq!(js.matches("setOption(\"mode\",modeFor(name))").count(), 1);
+    // A screen reader gets a text field of several lines.
+    assert!(js.contains(
+        "field.setAttribute(\"role\",\"textbox\");field.setAttribute(\"aria-multiline\",\"true\");"
+    ));
+    // A text that a tool set in the field itself: only text and line
+    // breaks count, and nothing is taken in while an ask shows.
+    assert!(js.contains(
+        "for(;n;n=n.nextSibling){if(n.nodeType===3)text+=n.nodeValue;elseif(n.nodeName===\"BR\")text+=\"\\n\";elsereturn;}if(cm.getOption(\"readOnly\"))cm.refresh();elsecm.setValue(text);},FOREIGN_MS);"
+    ));
+    assert!(js.contains("}).observe(field,{childList:true});"));
+    // Not while an input method composes.
+    assert!(js.contains("if(!n||composing)return;"));
+    assert!(js.contains(
+        "field.addEventListener(\"compositionstart\",function(){composing=true;});field.addEventListener(\"compositionend\",function(){composing=false;});"
+    ));
+    // When it does not load, the plain box does the work.
+    assert!(js.contains("s.onerror=function(){done(false);};"));
+    assert!(js.contains("if(ok&&!cm)build();"));
+    assert!(js.contains("then(cm!==null);"));
+    for word in [
+        "invoke(",
+        "__TAURI__",
+        "pty_write",
+        "clipboard",
+        "localStorage",
+        "sessionStorage",
+        "console.",
+        "document.cookie",
+        "document.execCommand",
+        "FileReader",
+        "fetch(",
+        "XMLHttpRequest",
+        "http",
+        "innerHTML",
+    ] {
+        assert!(!js.contains(word), "{word}");
+    }
+    // The editor fills its place and scrolls inside it.
+    let css = include_str!("../../ui/style.css");
+    assert!(
+        css.contains(".doc-edit-code .CodeMirror { position: absolute; inset: 0; height: auto; }")
+    );
+    assert!(css.contains(".doc-edit-code.locked .CodeMirror { opacity: 0.6; }"));
+    // Git keeps the bundled files byte for byte, so the pins hold on Windows.
+    let attrs = include_str!("../../../../.gitattributes");
+    for name in ["codemirror.js", "codemirror.css", "codemirror-markdown.js"] {
+        assert!(attrs.contains(&format!("apps/terminal/ui/vendor/{name} -text")));
+    }
 }
 
 #[test]

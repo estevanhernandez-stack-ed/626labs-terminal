@@ -156,6 +156,29 @@ body { display: flex; flex-direction: column; }
 .doc-edit-ask-row { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.4rem; }
 .doc-edit-text { flex: 1 1 auto; min-height: 0; width: 100%; box-sizing: border-box; margin: 0; padding: 0.6rem 0.8rem; border: 0; outline: none; resize: none; background: var(--bg-0); color: var(--fg-1); font-family: var(--font-mono); font-size: 0.82rem; line-height: 1.5; tab-size: 4; white-space: pre-wrap; overflow-wrap: anywhere; color-scheme: dark; user-select: text; }
 .doc-edit-text:read-only { opacity: 0.6; }
+/* The code editor (code.js): CodeMirror in the place of the text box. The
+   colours are the 626 Labs tokens. */
+.doc-edit-code { flex: 1 1 auto; min-height: 0; min-width: 0; position: relative; display: flex; }
+.doc-edit-code .CodeMirror { position: absolute; inset: 0; height: auto; }
+.doc-edit-code.locked .CodeMirror { opacity: 0.6; }
+.cm-s-626.CodeMirror { background: var(--bg-0); color: var(--fg-1); font-family: var(--font-mono); font-size: 0.82rem; line-height: 1.5; color-scheme: dark; }
+.cm-s-626 .CodeMirror-gutters { background: var(--bg-0); border-right: 1px solid var(--border-1); }
+.cm-s-626 .CodeMirror-linenumber { color: var(--fg-3); }
+.cm-s-626 .CodeMirror-cursor { border-left: 2px solid var(--cyan); }
+.cm-s-626 .CodeMirror-selected { background: rgba(23, 212, 250, 0.28); }
+.cm-s-626 .CodeMirror-line::selection, .cm-s-626 .CodeMirror-line > span::selection, .cm-s-626 .CodeMirror-line > span > span::selection { background: rgba(23, 212, 250, 0.28); }
+.cm-s-626 .cm-header { color: var(--cyan); font-weight: 600; }
+.cm-s-626 .cm-strong { font-weight: 700; }
+.cm-s-626 .cm-em { font-style: italic; }
+.cm-s-626 .cm-strikethrough { color: var(--fg-3); text-decoration: line-through; }
+.cm-s-626 .cm-quote { color: var(--fg-2); font-style: italic; }
+.cm-s-626 .cm-comment { color: var(--teal); }
+.cm-s-626 .cm-link { color: var(--cyan); }
+.cm-s-626 .cm-url, .cm-s-626 .cm-string { color: var(--fg-2); text-decoration: underline; }
+.cm-s-626 .cm-variable-2, .cm-s-626 .cm-variable-3, .cm-s-626 .cm-keyword { color: var(--fg-1); }
+.cm-s-626 .cm-meta, .cm-s-626 .cm-property { color: var(--teal); }
+.cm-s-626 .cm-hr { color: var(--fg-3); }
+.cm-s-626 .cm-invalidchar, .cm-s-626 .cm-specialchar, .cm-s-626 .CodeMirror-specialchar { color: var(--magenta); }
 /* A narrow panel: the three word buttons of the head become signs, so the
    file's name keeps its room. Each keeps its name for a screen reader. */
 .doc { container: doc / inline-size; }

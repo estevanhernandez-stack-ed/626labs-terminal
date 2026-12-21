@@ -6,7 +6,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    const PINS: [(&str, &str); 3] = [
+    const PINS: [(&str, &str); 6] = [
         (
             "xterm.js",
             "1f991ac3b4b283ebf96e60ae23a00a52765dd3a2e46fa6fdda9f1aab032f7495",
@@ -19,10 +19,23 @@ mod tests {
             "addon-fit.js",
             "bdaefa370b1bfc42ee88d46fe6072400902a4d4b2d45cd93438dda9b23c97089",
         ),
+        // The code editor of the Markdown panel (code.js): CodeMirror 5.65.21.
+        (
+            "codemirror.js",
+            "e98aac5ffa07bae58acd4ff07c4293059f8921c0ae0eba506929d8c6f41c9288",
+        ),
+        (
+            "codemirror.css",
+            "eb494ea972d2661ef86f7f6ac656dd6786d721e49c9c1b46e1eb967e4b6f9bf3",
+        ),
+        (
+            "codemirror-markdown.js",
+            "8fe7b11848f79cc9119b2a239f38a00944f6f2bb764a00bc837ecf8d34cf7690",
+        ),
     ];
 
     #[test]
-    fn the_vendored_xterm_files_are_the_pinned_ones() {
+    fn the_vendored_files_are_the_pinned_ones() {
         for (name, want) in PINS {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("ui/vendor")
