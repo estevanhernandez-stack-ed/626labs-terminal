@@ -679,7 +679,8 @@ fn watch_inbox(app: AppHandle) {
 /// keep the tray's count true.
 /// Sets "Open in 626 Terminal" in Explorer's menu, off the main thread:
 /// Windows can take seconds to register the package. The package carries the
-/// entry on the Windows 11 menu, for a folder and a folder's background. The
+/// entry on the Windows 11 menu, for a folder, a folder's background and a
+/// Markdown file. The
 /// classic entries carry the rest, and all of it when the package cannot
 /// register.
 fn sync_explorer_menu() {
