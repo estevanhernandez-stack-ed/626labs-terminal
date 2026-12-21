@@ -1,10 +1,11 @@
-// The editor of the Markdown panel: a plain text box for the file on show.
+// The editor of the Markdown panel: the text of the file on show, to change.
 //
 // Rust reads the file and writes it (edit.rs). This file holds the text
 // while the person works on it, and nothing else: the path, the checks, the
-// line ends and the bytes are Rust's.
+// line ends and the bytes are Rust's. The box itself is code.js: a code
+// editor with colours, or a plain text box when that did not load.
 //
-// - The text goes into the box as its value, and comes out the same way.
+// - The text goes into the box as text, and comes out the same way.
 //   It is never made into HTML.
 // - A save sends the text with the mark that Rust gave when the edit
 //   started. Rust writes only when the file on disk is still that one.
@@ -56,14 +57,16 @@
     var askRow = el("div", "doc-edit-ask-row");
     ask.appendChild(askText);
     ask.appendChild(askRow);
-    var box = el("textarea", "doc-edit-text");
-    box.spellcheck = false;
-    box.autocomplete = "off";
-    box.wrap = "soft";
-    box.setAttribute("aria-label", "The file's text");
+    var code = window.DocCode.make({
+      changed: typed,
+      // Esc in the text: the focus goes to the buttons.
+      out: function () {
+        doneBtn.focus();
+      },
+    });
     wrap.appendChild(bar);
     wrap.appendChild(ask);
-    wrap.appendChild(box);
+    wrap.appendChild(code.el);
 
     var on = false;
     var path = "";
@@ -78,7 +81,7 @@
     var warning = ""; // what a save does to this file; it stays through typing
 
     function unsaved() {
-      return on && box.value !== saved;
+      return on && code.get() !== saved;
     }
 
     function say(text, brief) {
@@ -105,9 +108,9 @@
       var had = ask.contains(document.activeElement);
       ask.hidden = true;
       askRow.textContent = "";
-      box.readOnly = false;
+      code.lock(false);
       update();
-      if (had && on) box.focus();
+      if (had && on) code.focus();
     }
 
     function openAsk(text, choices) {
@@ -121,7 +124,7 @@
         if (!first) first = b;
       });
       ask.hidden = false;
-      box.readOnly = true;
+      code.lock(true);
       update();
       if (first) first.focus();
     }
@@ -137,7 +140,7 @@
       leaving = null;
       closeAsk();
       wrap.hidden = true;
-      box.value = "";
+      code.set("", true);
       saved = "";
       path = "";
       base = "";
@@ -152,7 +155,7 @@
     function goOn() {
       var l = leaving;
       leaving = null;
-      box.readOnly = false;
+      code.lock(false);
       if (l && l.stay) l.stay();
     }
 
@@ -177,30 +180,30 @@
     }
 
     function takeTheirs() {
-      box.value = theirs.text;
+      code.set(theirs.text, false);
       saved = theirs.text;
       base = theirs.base;
       theirs = null;
       closeAsk();
       update();
       say("The text from disk is in the box.");
-      box.focus();
+      code.focus();
     }
 
     function showBoth() {
       var answer = theirs;
       var mine = ++seq;
-      parts.invoke("doc_edit_both", { mine: box.value, theirs: answer.text }).then(
+      parts.invoke("doc_edit_both", { mine: code.get(), theirs: answer.text }).then(
         function (text) {
           if (tab.closed || mine !== seq || theirs !== answer) return;
-          box.value = String(text);
+          code.set(String(text), false);
           saved = answer.text;
           base = answer.base;
           theirs = null;
           closeAsk();
           update();
           say("Both texts are in the box, between marker lines. Edit, then save.");
-          box.focus();
+          code.focus();
         },
         function (err) {
           if (tab.closed || mine !== seq) return;
@@ -214,7 +217,7 @@
       if (!on || busy || theirs !== null) return;
       busy = true;
       update();
-      var text = box.value;
+      var text = code.get();
       var mine = ++seq;
       parts.invoke("doc_edit_save", { path: path, text: text, base: base }).then(
         function (answer) {
@@ -266,7 +269,7 @@
             var l = leaving;
             closeAsk();
             // No key goes into the box between the save and the leave.
-            box.readOnly = true;
+            code.lock(true);
             save(function () {
               leaving = null;
               stop();
@@ -288,7 +291,7 @@
           run: function () {
             closeAsk();
             goOn();
-            box.focus();
+            code.focus();
           },
         },
       ]);
@@ -302,21 +305,28 @@
       parts.invoke("doc_edit_start", { path: view.path }).then(
         function (draft) {
           if (tab.closed || mine !== seq || on) return;
-          on = true;
-          path = draft.path;
-          base = draft.base;
-          saved = String(draft.text);
-          box.value = saved;
-          wrap.hidden = false;
-          parts.mode(true);
-          update();
-          warning = draft.mixed
-            ? "This file mixes kinds of line end. A save writes them all as " + ENDS[draft.ends] + "."
-            : "";
-          say(warning);
-          box.focus();
-          box.setSelectionRange(0, 0);
-          box.scrollTop = 0;
+          // The colours come with the file's type, from its name.
+          code.ready(String(draft.name), function (coloured) {
+            if (tab.closed || mine !== seq || on) return;
+            on = true;
+            path = draft.path;
+            base = draft.base;
+            saved = String(draft.text);
+            wrap.hidden = false;
+            parts.mode(true);
+            code.set(saved, true);
+            update();
+            var notes = [];
+            if (!coloured) notes.push("The code editor did not load. This is a plain text box.");
+            if (draft.mixed) {
+              notes.push(
+                "This file mixes kinds of line end. A save writes them all as " + ENDS[draft.ends] + "."
+              );
+            }
+            warning = notes.join(" ");
+            say(warning);
+            code.focus();
+          });
         },
         function (err) {
           if (tab.closed || mine !== seq) return;
@@ -326,10 +336,10 @@
     }
 
     // A key in the box: what the status line said of the last step is old.
-    box.addEventListener("input", function () {
+    function typed() {
       update();
       if (ask.hidden && !busy) say(warning);
-    });
+    }
     saveBtn.addEventListener("click", function () {
       save(null);
     });
@@ -349,7 +359,7 @@
         e.stopPropagation();
         closeAsk();
         goOn();
-        box.focus();
+        code.focus();
       }
     });
 

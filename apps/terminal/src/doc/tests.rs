@@ -581,7 +581,10 @@ fn html_enters_the_page_in_two_places_only() {
     // edit.js holds a file's text in a text box, as its value.
     let edit = packed(include_str!("../../ui/edit.js"));
     assert_eq!(edit.matches("innerHTML").count(), 0);
-    for js in [&doc, &diagram, &main, &paths, &clip, &quote, &edit] {
+    // code.js hands that text to the code editor as text.
+    let code = packed(include_str!("../../ui/code.js"));
+    assert_eq!(code.matches("innerHTML").count(), 0);
+    for js in [&doc, &diagram, &main, &paths, &clip, &quote, &edit, &code] {
         for word in [
             "insertAdjacentHTML",
             "outerHTML",
@@ -652,7 +655,7 @@ fn diagrams_are_drawn_in_strict_mode_from_the_bundled_file_only() {
     let page = packed(include_str!("../../ui/index.html"));
     assert!(!page.contains("mermaid"));
     assert!(page.contains(
-        "<scriptsrc=\"diagram.js\"></script><scriptsrc=\"clip.js\"></script><scriptsrc=\"quote.js\"></script><scriptsrc=\"edit.js\"></script><scriptsrc=\"doc.js\"></script><scriptsrc=\"paths.js\"></script><scriptsrc=\"main.js\"></script>"
+        "<scriptsrc=\"diagram.js\"></script><scriptsrc=\"clip.js\"></script><scriptsrc=\"quote.js\"></script><scriptsrc=\"code.js\"></script><scriptsrc=\"edit.js\"></script><scriptsrc=\"doc.js\"></script><scriptsrc=\"paths.js\"></script><scriptsrc=\"main.js\"></script>"
     ));
     let conf = include_str!("../../tauri.conf.json");
     assert!(conf.contains(
