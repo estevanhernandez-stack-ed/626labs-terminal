@@ -535,9 +535,11 @@ fn packed(text: &str) -> String {
 }
 
 /// The names of the Rust commands that the panel's script names. It calls
-/// Rust in three places only, and each takes the name as a quoted word.
+/// Rust in five places only, and each takes the name as a quoted word.
 fn commands(js: &str) -> Vec<&str> {
-    assert_eq!(js.matches("invoke(").count(), 3);
+    assert_eq!(js.matches("invoke(").count(), 5);
+    assert!(js.contains("hooks.invoke(\"doc_web\","));
+    assert!(js.contains("hooks.invoke(\"doc_web_open\","));
     assert!(js.contains("hooks.invoke(command, args)"));
     assert!(js.contains("hooks.invoke(\"doc_stamp\","));
     assert!(js.contains("hooks.invoke(\"doc_pick\","));
@@ -655,22 +657,31 @@ fn the_panel_asks_rust_for_every_file() {
     let doc = include_str!("../../ui/doc.js");
     assert_eq!(
         commands(doc),
-        ["doc_link", "doc_open", "doc_pick", "doc_stamp"]
+        [
+            "doc_link",
+            "doc_open",
+            "doc_pick",
+            "doc_stamp",
+            "doc_web",
+            "doc_web_open"
+        ]
     );
     let doc = packed(doc);
     // A link sends its own text and the file it stands in. Rust decides.
-    // By a click and by Enter: both read the same attribute, and no other.
-    assert_eq!(
-        doc.matches("follow(tab,a.getAttribute(\"data-file\"));")
-            .count(),
-        2
-    );
+    // By a click and by Enter: both go through `act`, which reads one
+    // attribute for a file and one for a web address, and no other.
+    assert!(doc.contains(
+        "functionact(tab,a){if(a.classList.contains(\"web\"))askWeb(tab,a);elsefollow(tab,a.getAttribute(\"data-file\"));}"
+    ));
+    assert_eq!(doc.matches("act(tab,a);").count(), 2);
     assert_eq!(doc.matches("getAttribute(").count(), 2);
-    assert_eq!(doc.matches("follow(tab,").count(), 3);
+    assert_eq!(doc.matches("follow(tab,").count(), 2);
     assert!(doc.contains("{from:doc.view.path,target:String(target),folder:tab.folder||null}"));
     // The three commands exist under those names.
     let main = packed(include_str!("../main.rs"));
-    assert!(main.contains("startup_info,doc_open,doc_link,doc_stamp,doc_paths,doc_pick,"));
+    assert!(main.contains(
+        "startup_info,doc_open,doc_link,doc_stamp,doc_paths,doc_pick,doc_web,doc_web_open,"
+    ));
     assert!(main.contains("fndoc_open(path:String,base:Option<String>)->Result<doc::View,String>"));
     assert!(main.contains(
         "fndoc_link(from:String,target:String,folder:Option<String>)->Result<doc::View,String>"
@@ -781,6 +792,65 @@ fn the_file_dialog_is_asked_for_by_the_person_only() {
     assert!(pick.contains(
         "ofn.Flags=OFN_EXPLORER|OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR|OFN_HIDEREADONLY|OFN_DONTADDTORECENT;"
     ));
+}
+
+#[test]
+fn a_web_address_opens_only_from_the_confirm() {
+    let doc = packed(include_str!("../../ui/doc.js"));
+    // A click or Enter on a web link asks Rust to check the address. That
+    // call has no effect: it brings up the confirm.
+    assert_eq!(
+        doc.matches("askWeb(tab,").count(),
+        2,
+        "its own line and `act`"
+    );
+    assert!(doc.contains(
+        "hooks.invoke(\"doc_web\",{address:String(a.getAttribute(\"data-web\"))}).then(function(web){if(tab.closed||seq!==doc.webSeq)return;doc.web={address:web.address,from:a,at:Date.now()};doc.webHost.textContent=web.host;doc.webAddress.textContent=web.address;doc.confirm.hidden=false;"
+    ));
+    // The focus goes to Cancel, so a second Enter does not open the page.
+    assert!(doc.contains("doc.confirm.hidden=false;//Cancelhasthefocus:asecondEnterdoesnotopenthepage.doc.webCancel.focus();"));
+    // The browser is asked for in one place: `openWeb`, with the address
+    // the confirm holds, and not in the first half second.
+    assert_eq!(doc.matches("doc_web_open").count(), 1);
+    assert!(doc.contains(
+        "functionopenWeb(tab){vardoc=tab.doc;varweb=doc.web;if(!web||Date.now()-web.at<WEB_GUARD_MS)return;closeWeb(doc,true);hooks.invoke(\"doc_web_open\",{address:web.address})"
+    ));
+    assert!(doc.contains("varWEB_GUARD_MS=500;"));
+    // `openWeb` runs from the Open button only.
+    assert_eq!(
+        doc.matches("openWeb(tab").count(),
+        2,
+        "its own line and the button"
+    );
+    assert!(doc.contains("webOpen.addEventListener(\"click\",function(){openWeb(tab);});"));
+    assert!(doc.contains("webCancel.addEventListener(\"click\",function(){closeWeb(doc,true);});"));
+    assert!(doc.contains(
+        "if(e.key===\"Escape\"&&doc.web){e.preventDefault();closeWeb(doc,true);return;}"
+    ));
+    // Another file, Back, Forward and a hidden panel take the confirm away.
+    assert!(doc.contains("if(!quiet)closeWeb(doc);"));
+    assert!(doc.contains("if(!on)closeWeb(doc);"));
+    // The confirm's words are fixed; the host and the address are text.
+    assert!(doc
+        .contains("varwebAsk=el(\"div\",\"doc-confirm-ask\",\"Openthisaddressinyourbrowser?\");"));
+    assert!(doc.contains("varwebOpen=el(\"button\",\"doc-confirm-btndoc-confirm-open\",\"Open\");"));
+    // The two commands: the check gives the address and the host, and the
+    // open takes the address alone. Both go through `web.rs`.
+    let main = packed(include_str!("../main.rs"));
+    assert!(main.contains(
+        "fndoc_web(address:String)->Result<web::Web,String>{web::check(&address).ok_or_else(||web::REFUSED.to_owned())}"
+    ));
+    assert!(main.contains(
+        "fndoc_web_open(address:String)->Result<(),String>{web::open(&address).map_err(str::to_owned)}"
+    ));
+    // The link itself goes nowhere: no `href` reaches the page, and a
+    // click on any link in the panel is stopped.
+    assert!(doc.contains(
+        "if(e.target&&e.target.closest&&e.target.closest(\".doca\"))e.preventDefault();"
+    ));
+    let css = packed(include_str!("../../ui/style.css"));
+    assert!(css.contains(".doc-confirm[hidden]{display:none;}"));
+    assert!(css.contains(".doc-confirm-address{") && css.contains("word-break:break-all;"));
 }
 
 #[test]

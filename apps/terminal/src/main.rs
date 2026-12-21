@@ -14,6 +14,7 @@ mod resume;
 mod shell_report;
 mod title;
 mod vendor;
+mod web;
 
 use pty::{Sessions, ShellInfo, Spawned};
 use serde::Serialize;
@@ -199,6 +200,19 @@ fn doc_link(from: String, target: String, folder: Option<String>) -> Result<doc:
 #[tauri::command]
 fn doc_paths(line: String) -> Vec<paths::Found> {
     paths::find(&line)
+}
+
+/// A web address from a link in the panel, checked, with its host, for the
+/// panel's confirm. It has no effect: see `web.rs`.
+#[tauri::command]
+fn doc_web(address: String) -> Result<web::Web, String> {
+    web::check(&address).ok_or_else(|| web::REFUSED.to_owned())
+}
+
+/// "Open" in the confirm: the address goes to the default browser.
+#[tauri::command]
+fn doc_web_open(address: String) -> Result<(), String> {
+    web::open(&address).map_err(str::to_owned)
 }
 
 /// What the file dialog gave, opened like any other path: nothing when the
@@ -565,6 +579,8 @@ fn main() {
             doc_stamp,
             doc_paths,
             doc_pick,
+            doc_web,
+            doc_web_open,
             ui_ready,
             agent_link_status,
             approval_decide,
@@ -673,6 +689,32 @@ mod tests {
         assert!(picked(Some(dir.join("gone.md"))).is_err());
         assert!(picked(Some(std::path::PathBuf::from(r"\\host\share\a.md"))).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // No test calls `doc_web_open`: it would start a program on the
+    // machine of whoever runs the tests. Its rule is tested in `web.rs`
+    // with a stand-in for the start.
+    #[test]
+    fn the_web_check_takes_a_plain_web_address_only() {
+        let web = doc_web("https://example.com/a?b=c".to_owned()).unwrap();
+        assert_eq!(web.address, "https://example.com/a?b=c");
+        assert_eq!(web.host, "example.com");
+        let json = serde_json::to_value(&web).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "address": "https://example.com/a?b=c", "host": "example.com" })
+        );
+        for no in [
+            "https://example.com",
+            "calc.exe",
+            "C:\\Windows\\System32\\calc.exe",
+            "file:///C:/Windows/System32/calc.exe",
+            "https://example.com@evil.example/",
+            "ms-settings:display",
+            "",
+        ] {
+            assert_eq!(doc_web(no.to_owned()), Err(web::REFUSED.to_owned()), "{no}");
+        }
     }
 
     #[test]

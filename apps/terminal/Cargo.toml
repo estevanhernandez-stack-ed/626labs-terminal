@@ -22,8 +22,9 @@ pipe = { path = "../../crates/pipe" }
 mdrender = { path = "../../crates/mdrender" }
 
 [target.'cfg(windows)'.dependencies]
-# The file dialog of the Markdown panel (pick.rs). The same version as the Agent.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Controls_Dialogs"] }
+# The file dialog of the Markdown panel (pick.rs) and the start of the
+# browser for a web link (web.rs). The same version as the Agent.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Controls_Dialogs", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 sha2 = "0.10"

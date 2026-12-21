@@ -15,8 +15,8 @@
 //!
 //! [`report`] is that, and no more: the Agent's `showReport`.
 //!
-//! [`document`] is for a file in the Terminal's panel. It adds two things,
-//! both written by this code and never taken from the file's own HTML:
+//! [`document`] is for a file in the Terminal's panel. It adds three things,
+//! all written by this code and never taken from the file's own HTML:
 //!
 //! - `data-line` on a paragraph, heading, list item, code block and block
 //!   quote: the 1-based line of the source where the block starts, so the
@@ -25,6 +25,10 @@
 //!   `<a class="file" data-file="<path>">`. There is no `href`, so the web
 //!   view has nowhere to go by itself; the window asks Rust to open the
 //!   path, and Rust decides (see [`file_target`]).
+//! - A link to an `http` or `https` address becomes
+//!   `<a class="web" data-web="<address>">`, again with no `href`. The
+//!   address is the one [`web_target`] wrote out, so what the window shows
+//!   in its confirm is, letter for letter, what Rust is asked to open.
 //!
 //! [`diagram`] wraps the text of a `.mmd` file as one Mermaid block.
 
@@ -87,6 +91,19 @@ pub const MERMAID_SHA256: &str = "9b5293fd4b93ee841010d1089147c585d2a29a7f960507
 /// The longest path a document link may hold, in bytes.
 pub const FILE_TARGET_MAX: usize = 1024;
 
+/// The longest web address a document link may hold, in bytes.
+pub const WEB_TARGET_MAX: usize = 2048;
+
+/// A web address that a document link may name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Web {
+    /// The whole address, written out again by the parser.
+    pub address: String,
+    /// The host of it: a name (an international name in its `xn--` form)
+    /// or a number.
+    pub host: String,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Report,
@@ -117,6 +134,42 @@ fn shown_address(dest: &str) -> Option<&str> {
         .iter()
         .any(|s| lower.starts_with(s))
         .then_some(dest.trim())
+}
+
+/// The web address that a link names, or `None`.
+///
+/// Text rules only. The address must start with `http://` or `https://`,
+/// hold no space, control character or backslash, parse as an address with
+/// a host, and carry no user name or password (`https://bank.com@evil.com`
+/// reads as one site and goes to another). The answer is the address as
+/// the parser writes it out again: the host in lower case, an
+/// international name as `xn--`, other marks as `%xx`. To give the answer
+/// back to this function gives the same answer.
+pub fn web_target(dest: &str) -> Option<Web> {
+    let text = dest.trim();
+    if text.is_empty() || text.len() > WEB_TARGET_MAX {
+        return None;
+    }
+    if text
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+    {
+        return None;
+    }
+    let lower = text.to_ascii_lowercase();
+    if !lower.starts_with("http://") && !lower.starts_with("https://") {
+        return None;
+    }
+    let url = ammonia::Url::parse(text).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    let host = url.host_str().filter(|h| !h.is_empty())?.to_owned();
+    let address = url.as_str().to_owned();
+    (address.len() <= WEB_TARGET_MAX).then_some(Web { address, host })
 }
 
 /// The relative path of another Markdown file that a link names, or `None`.
@@ -202,8 +255,8 @@ impl Lines {
 enum Open {
     /// Words, and the address to show after them.
     Words(Option<String>),
-    /// An `a` element that names a file.
-    File,
+    /// An `a` element that names a file or a web address.
+    Element,
 }
 
 fn is_mermaid(kind: &CodeBlockKind) -> bool {
@@ -241,7 +294,16 @@ fn render(markdown: &str, kind: Kind) -> String {
                         "<a class=\"file\" data-file=\"{}\">",
                         escaped(&path)
                     )));
-                    links.push(Open::File);
+                    links.push(Open::Element);
+                } else if let Some(web) = (document && link_type != LinkType::Email)
+                    .then(|| web_target(&dest_url))
+                    .flatten()
+                {
+                    events.push(html(format!(
+                        "<a class=\"web\" data-web=\"{}\">",
+                        escaped(&web.address)
+                    )));
+                    links.push(Open::Element);
                 } else {
                     // An autolink's words are its address already.
                     let shown = plain
@@ -251,7 +313,7 @@ fn render(markdown: &str, kind: Kind) -> String {
                 }
             }
             Event::End(TagEnd::Link) => match links.pop() {
-                Some(Open::File) => events.push(Event::Html(CowStr::Borrowed("</a>"))),
+                Some(Open::Element) => events.push(Event::Html(CowStr::Borrowed("</a>"))),
                 Some(Open::Words(Some(address))) => {
                     events.push(Event::Html(CowStr::Borrowed(" <span class=\"address\">(")));
                     events.push(Event::Text(CowStr::from(address)));
@@ -316,8 +378,8 @@ fn clean(html: &str, kind: Kind) -> String {
     classes.insert("span", ["address"].into_iter().collect());
     if kind == Kind::Document {
         tags.insert("a");
-        attributes.insert("a", ["data-file"].into_iter().collect());
-        classes.insert("a", ["file"].into_iter().collect());
+        attributes.insert("a", ["data-file", "data-web"].into_iter().collect());
+        classes.insert("a", ["file", "web"].into_iter().collect());
         for tag in LINE_TAGS {
             attributes.insert(tag, ["data-line"].into_iter().collect());
         }

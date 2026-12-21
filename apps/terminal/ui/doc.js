@@ -6,7 +6,9 @@
 // cleaned by the allowlist in the `mdrender` crate: no script, no `href`,
 // no image. It is put into the page in one place, `draw`. Every other text
 // here is set with textContent. A link to another file is an element with
-// `data-file`; a click sends that text back to Rust, which decides. The
+// `data-file`; a click sends that text back to Rust, which decides. A link
+// to a web address is an element with `data-web`; a click only brings up
+// the confirm, and "Open" there asks Rust to start the browser. The
 // Mermaid blocks are drawn by diagram.js.
 (function () {
   "use strict";
@@ -16,6 +18,10 @@
   var WIDTH_MIN = 220; // the same number as in style.css
   var STEP = 24;
   var CHECK_MS = 1000;
+  // "Open" does nothing for this long after the confirm comes up: the
+  // second click of a double click can land where the button appears.
+  var WEB_GUARD_MS = 500;
+  var confirms = 0;
 
   var hooks = null; // { invoke, refit, active, focusShell }
   var width = WIDTH_DEFAULT;
@@ -93,11 +99,14 @@
     }
     var holder = document.createElement("div");
     holder.innerHTML = view.html;
-    var links = holder.querySelectorAll("a.file");
+    var links = holder.querySelectorAll("a.file, a.web");
     for (var i = 0; i < links.length; i++) {
       links[i].tabIndex = 0;
       links[i].setAttribute("role", "link");
     }
+    // The confirm belongs to the text it came from. The same file after
+    // a change on disk keeps it: it shows the address itself.
+    if (!quiet) closeWeb(doc);
     doc.view = view;
     doc.gone = false;
     setStatus(doc, "");
@@ -135,6 +144,7 @@
     doc.shown = on;
     doc.el.hidden = !on;
     doc.divider.hidden = !on;
+    if (!on) closeWeb(doc);
     if (on) setWidth(tab, width);
     hooks.refit(tab);
   }
@@ -194,6 +204,66 @@
         arrive(tab, view);
       }
     );
+  }
+
+  // A web address never opens on the click. Rust checks it and gives its
+  // host; the confirm shows the host and the whole address as plain text.
+  function askWeb(tab, a) {
+    var doc = tab.doc;
+    var seq = ++doc.webSeq;
+    // A refusal for an earlier link is old news.
+    setStatus(doc, "");
+    hooks.invoke("doc_web", { address: String(a.getAttribute("data-web")) }).then(
+      function (web) {
+        if (tab.closed || seq !== doc.webSeq) return;
+        doc.web = { address: web.address, from: a, at: Date.now() };
+        doc.webHost.textContent = web.host;
+        doc.webAddress.textContent = web.address;
+        doc.confirm.hidden = false;
+        // Cancel has the focus: a second Enter does not open the page.
+        doc.webCancel.focus();
+      },
+      function (err) {
+        if (tab.closed || seq !== doc.webSeq) return;
+        closeWeb(doc);
+        setStatus(doc, String(err));
+      }
+    );
+  }
+
+  // Takes the confirm away, and an answer on its way with it.
+  function closeWeb(doc, refocus) {
+    doc.webSeq += 1;
+    var web = doc.web;
+    if (!web) return;
+    doc.web = null;
+    doc.confirm.hidden = true;
+    doc.webHost.textContent = "";
+    doc.webAddress.textContent = "";
+    if (!refocus) return;
+    if (doc.body.contains(web.from)) web.from.focus();
+    else doc.body.focus();
+  }
+
+  // "Open" in the confirm: the one place that asks for the browser. The
+  // address is the one the confirm shows; Rust checks it once more.
+  function openWeb(tab) {
+    var doc = tab.doc;
+    var web = doc.web;
+    if (!web || Date.now() - web.at < WEB_GUARD_MS) return;
+    closeWeb(doc, true);
+    hooks.invoke("doc_web_open", { address: web.address }).then(
+      function () {},
+      function (err) {
+        if (!tab.closed) setStatus(doc, String(err));
+      }
+    );
+  }
+
+  // A link in the text: another file, or a web address.
+  function act(tab, a) {
+    if (a.classList.contains("web")) askWeb(tab, a);
+    else follow(tab, a.getAttribute("data-file"));
   }
 
   // The Windows file dialog. Rust shows it and opens what the person
@@ -270,8 +340,8 @@
     );
   }
 
-  function fileLink(target) {
-    return target && target.closest ? target.closest("a.file") : null;
+  function linkAt(target) {
+    return target && target.closest ? target.closest("a.file, a.web") : null;
   }
 
   function attach(tab) {
@@ -307,8 +377,34 @@
     first.addEventListener("click", function () {
       pick(tab);
     });
+    // The confirm for a web address. Its words are fixed; the host and the
+    // address are set as text when a link is clicked.
+    var n = ++confirms;
+    var confirm = el("div", "doc-confirm");
+    confirm.hidden = true;
+    confirm.setAttribute("role", "alertdialog");
+    var webAsk = el("div", "doc-confirm-ask", "Open this address in your browser?");
+    var webHost = el("div", "doc-confirm-host");
+    var webAddress = el("div", "doc-confirm-address");
+    webAsk.id = "doc-web-ask-" + n;
+    webHost.id = "doc-web-host-" + n;
+    webAddress.id = "doc-web-address-" + n;
+    confirm.setAttribute("aria-labelledby", webAsk.id);
+    confirm.setAttribute("aria-describedby", webHost.id + " " + webAddress.id);
+    var webRow = el("div", "doc-confirm-row");
+    var webOpen = el("button", "doc-confirm-btn doc-confirm-open", "Open");
+    webOpen.type = "button";
+    var webCancel = el("button", "doc-confirm-btn", "Cancel");
+    webCancel.type = "button";
+    webRow.appendChild(webOpen);
+    webRow.appendChild(webCancel);
+    confirm.appendChild(webAsk);
+    confirm.appendChild(webHost);
+    confirm.appendChild(webAddress);
+    confirm.appendChild(webRow);
     panel.appendChild(head);
     panel.appendChild(status);
+    panel.appendChild(confirm);
     panel.appendChild(body);
     tab.pane.appendChild(divider);
     tab.pane.appendChild(panel);
@@ -331,6 +427,12 @@
       drawSeq: 0,
       touched: false,
       picking: false,
+      confirm: confirm,
+      webHost: webHost,
+      webAddress: webAddress,
+      webCancel: webCancel,
+      web: null,
+      webSeq: 0,
     };
     tab.doc = doc;
     drawHead(doc);
@@ -355,11 +457,17 @@
         { passive: true }
       );
     });
+    webOpen.addEventListener("click", function () {
+      openWeb(tab);
+    });
+    webCancel.addEventListener("click", function () {
+      closeWeb(doc, true);
+    });
     body.addEventListener("click", function (e) {
-      var a = fileLink(e.target);
+      var a = linkAt(e.target);
       if (!a) return;
       e.preventDefault();
-      follow(tab, a.getAttribute("data-file"));
+      act(tab, a);
     });
     panel.addEventListener("keydown", function (e) {
       if (e.altKey && !e.ctrlKey && !e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
@@ -367,10 +475,15 @@
         go(tab, e.key === "ArrowLeft" ? -1 : 1);
         return;
       }
-      var a = fileLink(e.target);
+      if (e.key === "Escape" && doc.web) {
+        e.preventDefault();
+        closeWeb(doc, true);
+        return;
+      }
+      var a = linkAt(e.target);
       if (a && e.key === "Enter") {
         e.preventDefault();
-        follow(tab, a.getAttribute("data-file"));
+        act(tab, a);
       }
     });
 
