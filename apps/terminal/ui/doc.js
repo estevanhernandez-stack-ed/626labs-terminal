@@ -5,7 +5,8 @@
 // cleaned by the allowlist in the `mdrender` crate: no script, no `href`,
 // no image. It is put into the page in one place, `draw`. Every other text
 // here is set with textContent. A link to another file is an element with
-// `data-file`; a click sends that text back to Rust, which decides.
+// `data-file`; a click sends that text back to Rust, which decides. The
+// Mermaid blocks are drawn by diagram.js.
 (function () {
   "use strict";
 
@@ -77,24 +78,54 @@
     doc.forward.disabled = doc.index >= doc.history.length - 1;
   }
 
-  // The one place where HTML enters the page. `view.html` is from Rust.
-  function draw(doc, view, scroll) {
-    // A link that had the focus is replaced with the text: the focus then
-    // stays in the panel, so the keys still scroll and go back.
-    var had = doc.el.contains(document.activeElement);
-    doc.view = view;
-    doc.gone = false;
-    doc.body.innerHTML = view.html;
-    doc.body.classList.toggle("diagram", view.kind === "diagram");
-    var links = doc.body.querySelectorAll("a.file");
+  // The one place where the HTML from Rust enters the page: `view.html`
+  // goes into a holder, and the holder's nodes go into the panel.
+  //
+  // A new file shows at once, and its diagrams are drawn in place. The
+  // same file after a change on disk (`quiet`) is made whole out of sight,
+  // diagrams and all, and then put in: the old text stays until then, so
+  // nothing flashes and the place in the text holds.
+  function draw(doc, view, scroll, quiet) {
+    var seq = ++doc.drawSeq;
+    function alive() {
+      return doc.drawSeq === seq;
+    }
+    var holder = document.createElement("div");
+    holder.innerHTML = view.html;
+    var links = holder.querySelectorAll("a.file");
     for (var i = 0; i < links.length; i++) {
       links[i].tabIndex = 0;
       links[i].setAttribute("role", "link");
     }
-    doc.body.scrollTop = scroll || 0;
-    if (had && !doc.el.contains(document.activeElement)) doc.body.focus();
+    doc.view = view;
+    doc.gone = false;
     setStatus(doc, "");
     drawHead(doc);
+
+    function show(at) {
+      // A link that had the focus goes away with the old text: the focus
+      // then stays in the panel, so the keys still scroll and go back.
+      var had = doc.el.contains(document.activeElement);
+      doc.body.textContent = "";
+      while (holder.firstChild) doc.body.appendChild(holder.firstChild);
+      doc.body.classList.toggle("diagram-file", view.kind === "diagram");
+      doc.body.scrollTop = at;
+      if (had && !doc.el.contains(document.activeElement)) doc.body.focus();
+    }
+
+    if (quiet) {
+      window.DocDiagram.draw(holder, alive).then(function () {
+        if (alive()) show(doc.body.scrollTop);
+      });
+      return;
+    }
+    show(scroll || 0);
+    // The diagrams come a moment later and change the heights. When the
+    // person did not scroll in between, the place is set once more.
+    doc.touched = false;
+    window.DocDiagram.draw(doc.body, alive).then(function () {
+      if (alive() && !doc.touched) doc.body.scrollTop = scroll || 0;
+    });
   }
 
   function setShown(tab, on) {
@@ -134,7 +165,7 @@
   function arrive(tab, view) {
     var doc = tab.doc;
     if (doc.view && doc.view.path === view.path) {
-      draw(doc, view, doc.body.scrollTop);
+      draw(doc, view, 0, true);
     } else {
       keepScroll(doc);
       doc.history = doc.history.slice(0, doc.index + 1);
@@ -180,7 +211,7 @@
     var doc = tab.doc;
     var path = doc.view.path;
     ask(tab, "doc_open", { path: path, base: null }, function (view) {
-      if (doc.view && doc.view.path === path) draw(doc, view, doc.body.scrollTop);
+      if (doc.view && doc.view.path === path) draw(doc, view, 0, true);
     });
   }
 
@@ -262,6 +293,8 @@
       history: [],
       index: -1,
       seq: 0,
+      drawSeq: 0,
+      touched: false,
     };
     tab.doc = doc;
     drawHead(doc);
@@ -275,6 +308,16 @@
     close.addEventListener("click", function () {
       setShown(tab, false);
       hooks.focusShell(tab);
+    });
+    // The person moved in the text: a late diagram must not move it back.
+    ["wheel", "pointerdown", "keydown", "touchstart"].forEach(function (name) {
+      body.addEventListener(
+        name,
+        function () {
+          doc.touched = true;
+        },
+        { passive: true }
+      );
     });
     body.addEventListener("click", function (e) {
       var a = fileLink(e.target);
@@ -363,6 +406,15 @@
         e.stopPropagation();
         var tab = hooks.active();
         if (tab) toggle(tab);
+      },
+      true
+    );
+    // Nothing in the panel navigates the window, even if a link slipped
+    // past the allowlist and past the cut in diagram.js.
+    document.addEventListener(
+      "click",
+      function (e) {
+        if (e.target && e.target.closest && e.target.closest(".doc a")) e.preventDefault();
       },
       true
     );

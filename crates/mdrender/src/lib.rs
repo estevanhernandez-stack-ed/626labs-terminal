@@ -79,6 +79,11 @@ pub const LINE_TAGS: &[&str] = &[
 /// The file types a document link may name.
 pub const FILE_TYPES: &[&str] = &[".md", ".markdown", ".mmd"];
 
+/// The SHA-256 of the bundled Mermaid (`mermaid.min.js`, 12.4.1) that
+/// draws a `pre.mermaid` block. Each app carries its own copy of the file
+/// in `ui/vendor`, and a test in each app holds that copy to this value.
+pub const MERMAID_SHA256: &str = "9b5293fd4b93ee841010d1089147c585d2a29a7f9605070d2a0d8d3c32f90820";
+
 /// The longest path a document link may hold, in bytes.
 pub const FILE_TARGET_MAX: usize = 1024;
 

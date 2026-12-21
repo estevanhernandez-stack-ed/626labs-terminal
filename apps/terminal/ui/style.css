@@ -100,7 +100,7 @@ body { display: flex; flex-direction: column; }
 .doc-btn:disabled { opacity: 0.4; cursor: default; }
 .doc-status { flex: 0 0 auto; padding: 0.3rem 0.75rem; font-size: 0.78rem; color: var(--fg-1); background: rgba(242, 47, 137, 0.18); border-bottom: 1px solid var(--magenta); }
 .doc-status[hidden] { display: none; }
-.doc-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0.25rem 1rem 1.5rem; outline: none; user-select: text; color-scheme: dark; }
+.doc-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0.25rem 1rem 1.5rem; outline: none; user-select: text; color-scheme: dark; overflow-anchor: none; }
 .doc-empty { color: var(--fg-3); font-size: 0.85rem; }
 .md { line-height: 1.55; font-size: 0.9rem; color: var(--fg-2); overflow-wrap: anywhere; }
 .md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { color: var(--fg-1); margin: 1.2rem 0 0.5rem; line-height: 1.25; }
@@ -123,3 +123,11 @@ body { display: flex; flex-direction: column; }
 .md blockquote { margin: 0.75rem 0; padding: 0.25rem 1rem; border-left: 3px solid var(--cyan); color: var(--fg-3); }
 .md .address { color: var(--fg-3); font-family: var(--font-mono); font-size: 0.8em; }
 .md hr { border: 0; border-top: 1px solid var(--border-2); }
+/* Diagrams (diagram.js). Mermaid measures in the scratch element, which is
+   laid out but never seen. */
+.md .diagram { margin: 0.75rem 0; padding: 0.75rem; background: var(--bg-1); border: 1px solid var(--border-1); border-radius: 8px; overflow-x: auto; }
+.md .diagram svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+.doc-body.diagram-file .diagram { margin-top: 1rem; }
+.md .diagram-note { margin: 0.25rem 0; font-size: 0.8rem; color: var(--magenta); }
+.md pre.diagram-detail { margin: 0.25rem 0 0.75rem; font-family: var(--font-mono); font-size: 0.75rem; color: var(--fg-3); white-space: pre-wrap; }
+.diagram-scratch { position: fixed; left: -20000px; top: 0; width: 1200px; visibility: hidden; pointer-events: none; }

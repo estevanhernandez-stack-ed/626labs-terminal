@@ -550,13 +550,20 @@ fn commands(js: &str) -> Vec<&str> {
 }
 
 #[test]
-fn the_panel_puts_html_in_the_page_in_one_place_only() {
+fn html_enters_the_page_in_two_places_only() {
+    // The text from Rust, into a holder whose nodes go into the panel.
     let doc = packed(include_str!("../../ui/doc.js"));
     assert_eq!(doc.matches("innerHTML").count(), 1);
-    assert!(doc.contains("doc.body.innerHTML=view.html;"));
+    assert!(doc.contains("holder.innerHTML=view.html;"));
+    // The SVG that Mermaid made, with its links cut right after.
+    let diagram = packed(include_str!("../../ui/diagram.js"));
+    assert_eq!(diagram.matches("innerHTML").count(), 1);
+    assert!(diagram.contains(
+        "figure.innerHTML=out.svg;unlink(figure);pre.parentNode.replaceChild(figure,pre);"
+    ));
     let main = packed(include_str!("../../ui/main.js"));
     assert_eq!(main.matches("innerHTML").count(), 0);
-    for js in [&doc, &main] {
+    for js in [&doc, &diagram, &main] {
         for word in [
             "insertAdjacentHTML",
             "outerHTML",
@@ -569,10 +576,75 @@ fn the_panel_puts_html_in_the_page_in_one_place_only() {
             "srcdoc",
             "createContextualFragment",
             "DOMParser",
+            "fetch(",
+            "XMLHttpRequest",
+            "https://",
         ] {
             assert!(!js.contains(word), "{word}");
         }
     }
+    // Nothing in the panel navigates the window.
+    assert!(doc.contains(
+        "if(e.target&&e.target.closest&&e.target.closest(\".doca\"))e.preventDefault();"
+    ));
+}
+
+#[test]
+fn diagrams_are_drawn_in_strict_mode_from_the_bundled_file_only() {
+    let raw = include_str!("../../ui/diagram.js");
+    let js = packed(raw);
+    // Strict, no HTML labels, no error picture, the size limit.
+    for setting in [
+        "startOnLoad:false,",
+        "securityLevel:\"strict\",",
+        "htmlLabels:false,flowchart:{htmlLabels:false},",
+        "maxTextSize:MAX_TEXT,",
+        "suppressErrorRendering:true,",
+    ] {
+        assert!(js.contains(setting), "{setting}");
+    }
+    assert_eq!(js.matches("mermaid.initialize(").count(), 1);
+    assert!(js.contains("varMAX_DIAGRAMS=20;varMAX_TEXT=50000;"));
+    assert!(js.contains("if(i>=MAX_DIAGRAMS){") && js.contains("pre.textContent.length>MAX_TEXT"));
+    // The file comes from the app, by one fixed name, when a diagram needs it.
+    assert!(js.contains("varSOURCE=\"vendor/mermaid.min.js\";"));
+    assert_eq!(js.matches("createElement(\"script\")").count(), 1);
+    assert!(js.contains("vars=document.createElement(\"script\");s.src=SOURCE;"));
+    assert!(js.contains("if(blocks.length===0)returnPromise.resolve();"));
+    // One call loads it, after the check that there is a diagram to draw.
+    assert_eq!(js.matches("load()").count(), 2);
+    assert!(js.contains("functionload(){if(loading)returnloading;"));
+    assert!(js.contains("if(!alive())return;returnload().then("));
+    // The only addresses in the script are the two XML names.
+    let addresses: Vec<&str> = raw.split('"').filter(|word| word.contains("://")).collect();
+    assert_eq!(
+        addresses,
+        ["http://www.w3.org/2000/svg", "http://www.w3.org/1999/xlink"]
+    );
+    // Every link and handler that Mermaid wrote is cut.
+    assert!(js.contains(
+        "if(n===\"href\"||n===\"xlink:href\"||n===\"target\"||n.indexOf(\"on\")===0)return;"
+    ));
+    assert!(js.contains("n.removeAttribute(\"href\");n.removeAttributeNS(XLINK,\"href\");"));
+    // A note is plain text.
+    assert!(js.contains("note.textContent=why;"));
+    assert!(js.contains("more.textContent=String(detail).slice(0,NOTE_MAX);"));
+
+    // The page does not load Mermaid at the start, and the policy is as it was.
+    let page = packed(include_str!("../../ui/index.html"));
+    assert!(!page.contains("mermaid"));
+    assert!(page.contains(
+        "<scriptsrc=\"diagram.js\"></script><scriptsrc=\"doc.js\"></script><scriptsrc=\"main.js\"></script>"
+    ));
+    let conf = include_str!("../../tauri.conf.json");
+    assert!(conf.contains(
+        "\"csp\": \"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'\""
+    ));
+    assert!(!conf.contains("unsafe-eval"));
+    // The panel hands its text to the diagram code, in both ways of drawing.
+    let doc = packed(include_str!("../../ui/doc.js"));
+    assert!(doc.contains("window.DocDiagram.draw(holder,alive)"));
+    assert!(doc.contains("window.DocDiagram.draw(doc.body,alive)"));
 }
 
 #[test]
