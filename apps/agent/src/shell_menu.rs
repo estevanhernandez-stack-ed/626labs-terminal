@@ -184,7 +184,10 @@ mod tests {
         assert!(!VERB.contains('\\'));
     }
 
-    /// A scratch key under HKCU, removed when the test ends.
+    /// A scratch key under HKCU, removed when the test ends. Each test has
+    /// a key of its own right under `Software`: with a shared parent, the
+    /// test that removed it last could do so while another test made its
+    /// key there, and Windows then refuses that key (error 1018).
     #[cfg(windows)]
     struct Scratch(String);
 
@@ -192,7 +195,7 @@ mod tests {
     impl Scratch {
         fn new(name: &str) -> Self {
             let path = format!(
-                r"Software\626Labs.Test\shell-menu-{}-{name}",
+                r"Software\626Labs.Test.shell-menu-{}-{name}",
                 std::process::id()
             );
             let _ =
@@ -213,8 +216,6 @@ mod tests {
         fn drop(&mut self) {
             let root = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
             let _ = root.delete_subkey_all(&self.0);
-            // The parent goes too when this was its last test key.
-            let _ = root.delete_subkey(r"Software\626Labs.Test");
         }
     }
 
