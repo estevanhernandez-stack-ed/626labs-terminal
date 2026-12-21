@@ -132,6 +132,27 @@ pub fn serves_after(
     }
 }
 
+/// Registers the wanted package. Windows refuses a package that is on record
+/// for another folder in the same version ("already installed with a
+/// different external location"), and no option lifts that. So when the
+/// first try fails and the one on record is for another folder, that one is
+/// removed and the registration runs once more. A failure with this folder on
+/// record gets no second try: the older package still serves the menu.
+pub fn register_over(
+    wanted: &Wanted,
+    found: Option<&Found>,
+    register: impl Fn(&Wanted) -> bool,
+    remove: impl Fn(&str) -> bool,
+) -> bool {
+    if register(wanted) {
+        return true;
+    }
+    let Some(other) = found.filter(|f| !same_folder(&wanted.folder, &f.folder)) else {
+        return false;
+    };
+    remove(&other.full_name) && register(wanted)
+}
+
 /// A `file:` address for a full path on a drive: `C:\a b\c` is
 /// `file:///C:/a%20b/c`. Windows takes the package and its folder as
 /// addresses. `None` for a path that is not `X:\...`: a network or device
@@ -253,9 +274,14 @@ pub fn sync() -> bool {
     // meets a busy host fails, and the next start tries again.
     let done = match action {
         Action::Nothing => true,
-        Action::Register => wanted
-            .as_ref()
-            .is_some_and(|w| deployment::register(w).is_ok()),
+        Action::Register => wanted.as_ref().is_some_and(|w| {
+            register_over(
+                w,
+                found.as_ref(),
+                |w| deployment::register(w).is_ok(),
+                |full_name| deployment::remove(full_name).is_ok(),
+            )
+        }),
         Action::Remove => found
             .as_ref()
             .is_some_and(|f| deployment::remove(&f.full_name).is_ok()),
@@ -453,6 +479,101 @@ mod tests {
             Some(&w),
             Some(&moved)
         ));
+    }
+
+    /// Runs `register_over` with a registration that gives `answers` in
+    /// order and a removal that gives `removal`. Returns the result and the
+    /// calls made.
+    fn run_register_over(
+        found: Option<&Found>,
+        answers: &[bool],
+        removal: bool,
+    ) -> (bool, Vec<String>) {
+        let calls = std::cell::RefCell::new(Vec::new());
+        let tries = std::cell::Cell::new(0);
+        let w = wanted([0, 13, 0, 0], HOME);
+        let result = register_over(
+            &w,
+            found,
+            |asked| {
+                assert_eq!(asked, &w);
+                calls.borrow_mut().push("register".to_owned());
+                let n = tries.get();
+                tries.set(n + 1);
+                answers[n]
+            },
+            |full_name| {
+                calls.borrow_mut().push(format!("remove {full_name}"));
+                removal
+            },
+        );
+        (result, calls.into_inner())
+    }
+
+    const ELSEWHERE: &str = r"D:\portable\626";
+    const REMOVE: &str = "remove 626Labs.Agent_0.13.0.0_x64__njazqfm92dpar";
+
+    #[test]
+    fn a_registration_that_passes_removes_nothing() {
+        let other = found([0, 13, 0, 0], ELSEWHERE);
+        for on_record in [None, Some(&other)] {
+            let (result, calls) = run_register_over(on_record, &[true], true);
+            assert!(result);
+            assert_eq!(calls, ["register"]);
+        }
+    }
+
+    #[test]
+    fn a_refusal_with_another_folder_on_record_removes_it_and_tries_once_more() {
+        let other = found([0, 13, 0, 0], ELSEWHERE);
+        let (result, calls) = run_register_over(Some(&other), &[false, true], true);
+        assert!(result);
+        assert_eq!(calls, ["register", REMOVE, "register"]);
+
+        // The second try can fail too. There is no third.
+        let (result, calls) = run_register_over(Some(&other), &[false, false], true);
+        assert!(!result);
+        assert_eq!(calls, ["register", REMOVE, "register"]);
+    }
+
+    #[test]
+    fn a_package_with_no_folder_on_record_is_another_folder() {
+        let bare = found([0, 13, 0, 0], "");
+        let (result, calls) = run_register_over(Some(&bare), &[false, true], true);
+        assert!(result);
+        assert_eq!(calls, ["register", REMOVE, "register"]);
+    }
+
+    #[test]
+    fn a_removal_that_fails_ends_the_try() {
+        let other = found([0, 13, 0, 0], ELSEWHERE);
+        let (result, calls) = run_register_over(Some(&other), &[false], false);
+        assert!(!result);
+        assert_eq!(calls, ["register", REMOVE]);
+    }
+
+    #[test]
+    fn a_refusal_with_this_folder_or_none_on_record_removes_nothing() {
+        // An older package for this folder still serves the menu: it stays.
+        let older = found([0, 12, 0, 0], HOME);
+        let spelled = found([0, 12, 0, 0], &format!("{}\\", HOME.to_uppercase()));
+        for on_record in [None, Some(&older), Some(&spelled)] {
+            let (result, calls) = run_register_over(on_record, &[false], true);
+            assert!(!result);
+            assert_eq!(calls, ["register"]);
+        }
+    }
+
+    #[test]
+    fn the_start_registers_through_the_second_try() {
+        let source = include_str!("menu_package.rs");
+        let code = source.split("\nmod tests {").next().unwrap();
+        let plain: String = code.split_whitespace().collect();
+        assert_eq!(plain.matches("register_over(").count(), 2);
+        assert!(plain.contains(
+            "register_over(w,found.as_ref(),|w|deployment::register(w).is_ok(),|full_name|deployment::remove(full_name).is_ok(),)"
+        ));
+        assert_eq!(plain.matches("deployment::register(").count(), 1);
     }
 
     #[test]
