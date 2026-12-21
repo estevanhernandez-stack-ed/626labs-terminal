@@ -202,6 +202,34 @@ fn decode_chunk(buf: &mut Vec<u8>) -> String {
     }
 }
 
+/// The name a program in a tab reads to learn which terminal it is in. A
+/// mod or a script tests for this text, so it does not change.
+pub const TERM_PROGRAM: &str = "626labs-terminal";
+
+/// What a tab says about its terminal, by the names that programs look
+/// for. `COLORTERM` says 24-bit colour: xterm.js draws it, and the console
+/// host passes it on.
+const TERMINAL_NAMES: [(&str, &str); 3] = [
+    ("TERM_PROGRAM", TERM_PROGRAM),
+    ("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION")),
+    ("COLORTERM", "truecolor"),
+];
+
+/// Names that say "this is a Windows Terminal session". A Terminal that
+/// was started from a Windows Terminal tab has them, and its own tabs are
+/// not such a session.
+const OTHER_TERMINAL_NAMES: [&str; 2] = ["WT_SESSION", "WT_PROFILE_ID"];
+
+/// A tab names its own terminal and no other one.
+fn name_the_terminal(cmd: &mut CommandBuilder) {
+    for name in OTHER_TERMINAL_NAMES {
+        cmd.env_remove(name);
+    }
+    for (name, value) in TERMINAL_NAMES {
+        cmd.env(name, value);
+    }
+}
+
 /// The shell process for a tab. `args` is empty for every tab but one that
 /// reports its result (`shell_report::shell_args`). `env` is added to the
 /// Terminal's own environment: the `mdv` command's variables (`mdv.rs`).
@@ -214,6 +242,7 @@ fn shell_command(
     let mut cmd = CommandBuilder::new(shell);
     cmd.args(args);
     cmd.cwd(dir);
+    name_the_terminal(&mut cmd);
     for (name, value) in env {
         cmd.env(name, value);
     }
@@ -472,6 +501,111 @@ mod tests {
             plain.get_env("LABS_TERMINAL_TAB").map(|v| v.to_owned()),
             std::env::var_os("LABS_TERMINAL_TAB")
         );
+    }
+
+    #[test]
+    fn a_tab_tells_its_shell_which_terminal_it_is_in() {
+        let cmd = shell_command(Path::new("cmd.exe"), &std::env::temp_dir(), &[], &[]);
+        let get = |name: &str| cmd.get_env(name).and_then(|v| v.to_str());
+        // The text that mods test for.
+        assert_eq!(TERM_PROGRAM, "626labs-terminal");
+        assert_eq!(get("TERM_PROGRAM"), Some("626labs-terminal"));
+        assert_eq!(get("COLORTERM"), Some("truecolor"));
+        // The Terminal's own version: three numbers.
+        let version = get("TERM_PROGRAM_VERSION").expect("a version");
+        assert_eq!(version, env!("CARGO_PKG_VERSION"));
+        let parts: Vec<&str> = version.split('.').collect();
+        assert_eq!(parts.len(), 3);
+        assert!(parts.iter().all(|p| p.parse::<u32>().is_ok()));
+    }
+
+    /// The Terminal can start from another terminal's tab (Windows
+    /// Terminal, VS Code). The tab then names its own terminal and not the
+    /// one it came from.
+    #[test]
+    fn a_tab_does_not_pass_on_another_terminal_s_names() {
+        let mut cmd = CommandBuilder::new("cmd.exe");
+        cmd.env("WT_SESSION", "a session of Windows Terminal");
+        cmd.env("WT_PROFILE_ID", "{a profile}");
+        cmd.env("TERM_PROGRAM", "vscode");
+        cmd.env("TERM_PROGRAM_VERSION", "1.99.0");
+        cmd.env("COLORTERM", "8bit");
+        cmd.env("KEPT", "as it was");
+        name_the_terminal(&mut cmd);
+        assert_eq!(cmd.get_env("WT_SESSION"), None);
+        assert_eq!(cmd.get_env("WT_PROFILE_ID"), None);
+        let get = |name: &str| cmd.get_env(name).and_then(|v| v.to_str());
+        assert_eq!(get("TERM_PROGRAM"), Some("626labs-terminal"));
+        assert_eq!(get("TERM_PROGRAM_VERSION"), Some(env!("CARGO_PKG_VERSION")));
+        assert_eq!(get("COLORTERM"), Some("truecolor"));
+        assert_eq!(get("KEPT"), Some("as it was"));
+
+        // The real path, whatever started these tests.
+        let real = shell_command(Path::new("cmd.exe"), &std::env::temp_dir(), &[], &[]);
+        assert_eq!(real.get_env("WT_SESSION"), None);
+        assert_eq!(real.get_env("WT_PROFILE_ID"), None);
+    }
+
+    /// Five names change. Every other variable reaches the shell as
+    /// portable-pty gives it: the Terminal's own environment, with the
+    /// values of now from the registry (PATH and the rest), so a new tab is
+    /// not held to the Terminal's start.
+    #[test]
+    fn the_rest_of_the_environment_reaches_the_shell_unchanged() {
+        let changed: Vec<String> = TERMINAL_NAMES
+            .iter()
+            .map(|(name, _)| *name)
+            .chain(OTHER_TERMINAL_NAMES)
+            .map(str::to_ascii_uppercase)
+            .collect();
+        assert_eq!(changed.len(), 5);
+        let rest = |cmd: &CommandBuilder| -> Vec<(String, String)> {
+            let mut all: Vec<(String, String)> = cmd
+                .iter_full_env_as_str()
+                .filter(|(name, _)| !changed.contains(&name.to_ascii_uppercase()))
+                .map(|(name, value)| (name.to_owned(), value.to_owned()))
+                .collect();
+            all.sort();
+            all
+        };
+        let base = rest(&CommandBuilder::new("cmd.exe"));
+        let ours = rest(&shell_command(
+            Path::new("cmd.exe"),
+            &std::env::temp_dir(),
+            &[],
+            &[],
+        ));
+        // Names alone go in a message: a value can be a secret.
+        let names = |all: &[(String, String)]| -> Vec<String> {
+            all.iter().map(|(name, _)| name.clone()).collect()
+        };
+        assert_eq!(names(&ours), names(&base));
+        for (ours, base) in ours.iter().zip(&base) {
+            assert!(ours.1 == base.1, "{} changed", ours.0);
+        }
+        // The shell finds its programs.
+        assert!(ours
+            .iter()
+            .any(|(name, value)| { name.eq_ignore_ascii_case("PATH") && !value.is_empty() }));
+    }
+
+    /// What the tab adds comes last, so it is not lost, and the names of
+    /// the terminal are no way to change it.
+    #[test]
+    fn the_names_of_the_terminal_leave_the_tab_s_own_variables() {
+        let env = [
+            (OsString::from("LABS_TERMINAL_TAB"), OsString::from("7")),
+            (OsString::from("PATH"), OsString::from(r"C:\one;C:\two")),
+        ];
+        let cmd = shell_command(Path::new("cmd.exe"), &std::env::temp_dir(), &[], &env);
+        let get = |name: &str| cmd.get_env(name).and_then(|v| v.to_str());
+        assert_eq!(get("LABS_TERMINAL_TAB"), Some("7"));
+        assert_eq!(get("PATH"), Some(r"C:\one;C:\two"));
+        assert_eq!(get("TERM_PROGRAM"), Some("626labs-terminal"));
+        for (name, _) in TERMINAL_NAMES {
+            assert!(!OTHER_TERMINAL_NAMES.contains(&name));
+            assert!(!["PATH", crate::mdv::TAB_VAR, crate::mdv::EXE_VAR].contains(&name));
+        }
     }
 
     #[test]
