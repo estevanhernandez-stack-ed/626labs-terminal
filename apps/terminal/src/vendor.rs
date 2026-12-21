@@ -1,4 +1,4 @@
-//! Pins the vendored xterm files. A changed byte fails the test.
+//! Pins the vendored files. A changed byte fails the test.
 
 #[cfg(test)]
 mod tests {
@@ -34,5 +34,21 @@ mod tests {
                 .collect();
             assert_eq!(hex, want, "ui/vendor/{name} changed");
         }
+    }
+
+    /// The same file as the Agent's, held to the one shared value.
+    #[test]
+    fn the_vendored_mermaid_is_the_pinned_one() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/vendor/mermaid.min.js");
+        let bytes = fs::read(&path).expect("ui/vendor/mermaid.min.js is bundled");
+        let hex: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(
+            hex,
+            mdrender::MERMAID_SHA256,
+            "ui/vendor/mermaid.min.js changed"
+        );
     }
 }

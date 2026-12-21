@@ -26,7 +26,8 @@ pub const KEEP: usize = 20;
 /// The folder under the Agent home.
 pub const FOLDER: &str = "reports";
 /// The bundled Mermaid (ui/vendor/mermaid.min.js, 12.4.1). A test pins it.
-pub const MERMAID_SHA256: &str = "9b5293fd4b93ee841010d1089147c585d2a29a7f9605070d2a0d8d3c32f90820";
+/// The value is shared with the Terminal, which bundles the same file.
+pub const MERMAID_SHA256: &str = mdrender::MERMAID_SHA256;
 
 /// Why a title or a report body is refused, or `Ok`.
 pub fn check(title: &str, markdown: &str) -> Result<(), &'static str> {

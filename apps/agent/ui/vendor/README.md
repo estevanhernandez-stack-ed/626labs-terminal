@@ -8,4 +8,4 @@ The report window draws Mermaid diagrams from a copy bundled in the app. Nothing
 
 `mermaid-LICENSE.txt` is Mermaid's MIT licence.
 
-A test in `src/report.rs` fails when the file and the hash above differ. An upgrade is its own PR: replace the file, update the version and the hash here and in `report.rs`, and run the report tests.
+The hash is `MERMAID_SHA256` in `crates/mdrender/src/lib.rs`. A test in `src/report.rs` fails when the file and the hash differ. The Terminal bundles the same file (`apps/terminal/ui/vendor`) and has the same test. An upgrade is its own PR: replace both files, update the version and the hash here, in the Terminal's README and in `mdrender`, and run the tests of both apps.
