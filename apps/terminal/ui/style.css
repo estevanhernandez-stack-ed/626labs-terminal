@@ -134,6 +134,24 @@ body { display: flex; flex-direction: column; }
 .doc-empty { color: var(--fg-3); font-size: 0.85rem; }
 .doc-open-file { height: 26px; padding: 0 0.7rem; border: 1px solid var(--border-2); background: var(--bg-0); color: var(--fg-1); border-radius: 4px; font-family: var(--font-display); font-size: 0.8rem; cursor: pointer; }
 .doc-open-file:hover, .doc-open-file:focus-visible { border-color: var(--cyan); outline: none; }
+.doc-btn.doc-quote-add { width: auto; padding: 0 0.4rem; font-family: var(--font-display); font-size: 0.72rem; }
+.doc-quotes { flex: 0 0 auto; display: flex; flex-direction: column; min-height: 0; max-height: 40%; background: var(--bg-1); border-top: 1px solid var(--cyan); }
+.doc-quotes[hidden], .doc-list:not([hidden]) ~ .doc-quotes { display: none; }
+.doc-quotes-rows { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0.3rem 0.6rem 0; color-scheme: dark; }
+.doc-quote { padding: 0.25rem 0 0.45rem; border-bottom: 1px solid var(--border-1); }
+.doc-quote:last-child { border-bottom: 0; }
+.doc-quote-top { display: flex; align-items: center; gap: 0.4rem; }
+.doc-quote-place { flex: 1 1 auto; min-width: 0; font-size: 0.72rem; color: var(--fg-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-quote-drop { flex: 0 0 auto; width: 20px; height: 20px; padding: 0; border: 1px solid transparent; border-radius: 4px; background: none; color: var(--fg-3); font-size: 0.9rem; line-height: 1; cursor: pointer; }
+.doc-quote-drop:hover, .doc-quote-drop:focus-visible { border-color: var(--cyan); color: var(--fg-1); outline: none; }
+.doc-quote-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin: 0.1rem 0 0.35rem; padding-left: 0.5rem; border-left: 2px solid var(--border-2); font-size: 0.8rem; line-height: 1.35; color: var(--fg-2); overflow-wrap: anywhere; }
+.doc-quote-comment { width: 100%; box-sizing: border-box; height: 24px; padding: 0 0.5rem; border: 1px solid var(--border-2); border-radius: 4px; background: var(--bg-0); color: var(--fg-1); font-family: var(--font-display); font-size: 0.8rem; outline: none; }
+.doc-quote-comment:focus { border-color: var(--cyan); }
+.doc-quotes-foot { flex: 0 0 auto; display: flex; gap: 0.4rem; padding: 0.4rem 0.6rem; border-top: 1px solid var(--border-1); }
+.doc-quotes-btn { height: 26px; padding: 0 0.7rem; border: 1px solid var(--border-2); border-radius: 4px; background: var(--bg-0); color: var(--fg-1); font-family: var(--font-display); font-size: 0.8rem; cursor: pointer; }
+.doc-quotes-btn:hover:not(:disabled), .doc-quotes-btn:focus-visible { border-color: var(--cyan); outline: none; }
+.doc-quotes-btn:disabled { opacity: 0.4; cursor: default; }
+.doc-quotes-send { border-color: var(--teal); }
 .md { line-height: 1.55; font-size: 0.9rem; color: var(--fg-2); overflow-wrap: anywhere; }
 .md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { color: var(--fg-1); margin: 1.2rem 0 0.5rem; line-height: 1.25; }
 .md h1 { font-size: 1.4rem; }

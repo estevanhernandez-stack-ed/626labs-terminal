@@ -11,6 +11,7 @@ mod paste;
 mod paths;
 mod pick;
 mod pty;
+mod quote;
 mod resume;
 mod shell_report;
 mod title;
@@ -448,6 +449,33 @@ fn pty_write(
     sessions.write(id, data.as_bytes())
 }
 
+/// "Quote to tab" in the Markdown panel. The window sends the pieces, and
+/// Rust makes every byte that goes to the shell (see `quote.rs`): no
+/// control character from a file, and no line end outside a paste that the
+/// program asked for. Nothing here presses Enter. It counts as typing, so
+/// no result that could hold the text is sent to the Lab.
+#[tauri::command(async)]
+fn doc_quote(
+    sessions: State<'_, Sessions>,
+    approvals: State<'_, approval::Approvals>,
+    id: u32,
+    folder: Option<String>,
+    bracketed: bool,
+    quotes: Vec<quote::Quote>,
+) -> Result<quote::Form, String> {
+    let made =
+        quote::build(folder.as_deref(), &quotes, bracketed).map_err(|r| r.message().to_owned())?;
+    approvals
+        .0
+        .lock()
+        .map_err(|_| "approvals are unavailable")?
+        .on_typed(id);
+    sessions
+        .write(id, made.text.as_bytes())
+        .map_err(|_| "That tab has no shell.".to_owned())?;
+    Ok(made.form)
+}
+
 /// Ctrl+V in a tab. The window sends the key here and Rust picks what goes
 /// to the shell: the image key for a screenshot on the clipboard, Ctrl+V
 /// for all else (see `paste.rs`).
@@ -602,6 +630,7 @@ fn main() {
             doc_web_open,
             doc_list,
             doc_source,
+            doc_quote,
             ui_ready,
             agent_link_status,
             approval_decide,

@@ -918,6 +918,10 @@
     focusShell: function (tab) {
       if (!tab.closed && !(tab.bar && tab.bar.pending)) tab.term.focus();
     },
+    // True when the program in the tab asked for pastes (bracketed paste).
+    bracketed: function (tab) {
+      return tab.term.modes.bracketedPasteMode === true;
+    },
   });
 
   var timer = null;
