@@ -318,9 +318,14 @@
     var adopt = opts && typeof opts.adopt === "number" ? opts.adopt : null;
     var pane = document.createElement("div");
     pane.className = "pane";
+    // The shell and its approval bar are one column; the Markdown panel
+    // (doc.js) sits at its right.
+    var shellCol = document.createElement("div");
+    shellCol.className = "shell-col";
     var host = document.createElement("div");
     host.className = "term-host";
-    pane.appendChild(host);
+    shellCol.appendChild(host);
+    pane.appendChild(shellCol);
     termHost.appendChild(pane);
 
     var term = new window.Terminal({
@@ -374,6 +379,7 @@
       attnSeq: 0,
     };
     tabs.push(tab);
+    window.DocPanel.attach(tab);
     tabEl.addEventListener("click", function () {
       activate(tab);
     });
@@ -587,7 +593,7 @@
       bar.buttons.push(b);
       bar.buttonsEl.appendChild(b);
     });
-    tab.pane.insertBefore(el, tab.host);
+    tab.host.parentNode.insertBefore(el, tab.host);
     tab.bar = bar;
     bar.timer = setInterval(function () {
       if (bar.pending) bar.countEl.textContent = countdownText(bar.expiresAtMs);
@@ -703,6 +709,16 @@
 
   on("open-tab", function (event) {
     newTab(event.payload.folder);
+  });
+
+  // `terminal.exe --md <file>`: the file goes beside the tab that asked,
+  // or beside the tab in front.
+  on("open-doc", function (event) {
+    var p = event.payload;
+    var tab = (typeof p.tab === "number" && byId(p.tab)) || active;
+    if (!tab) return;
+    if (tab !== active) activate(tab);
+    window.DocPanel.open(tab, p.path, null);
   });
 
   var link = document.getElementById("link");
@@ -847,6 +863,17 @@
   });
   refreshClosed();
 
+  window.DocPanel.init({
+    invoke: invoke,
+    refit: refit,
+    active: function () {
+      return active;
+    },
+    focusShell: function (tab) {
+      if (!tab.closed && !(tab.bar && tab.bar.pending)) tab.term.focus();
+    },
+  });
+
   var timer = null;
   window.addEventListener("resize", function () {
     clearTimeout(timer);
@@ -869,7 +896,8 @@
       populateShells(r[0]);
       var info = r[1];
       if (info.message) showNotice(info.message);
-      newTab(info.folder || null);
+      var first = newTab(info.folder || null);
+      if (info.doc) window.DocPanel.open(first, info.doc.path, null);
     },
     function (err) {
       showNotice("The terminal could not start: " + err);
