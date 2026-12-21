@@ -537,8 +537,9 @@ fn packed(text: &str) -> String {
 /// The names of the Rust commands that the panel's script names. It calls
 /// Rust in six places only, and each takes the name as a quoted word.
 fn commands(js: &str) -> Vec<&str> {
-    assert_eq!(js.matches("invoke(").count(), 6);
+    assert_eq!(js.matches("invoke(").count(), 7);
     assert!(js.contains("hooks.invoke(\"doc_list\","));
+    assert!(js.contains("hooks.invoke(\"doc_source\","));
     assert!(js.contains("hooks.invoke(\"doc_web\","));
     assert!(js.contains("hooks.invoke(\"doc_web_open\","));
     assert!(js.contains("hooks.invoke(command, args)"));
@@ -569,7 +570,12 @@ fn html_enters_the_page_in_two_places_only() {
     assert_eq!(main.matches("innerHTML").count(), 0);
     let paths = packed(include_str!("../../ui/paths.js"));
     assert_eq!(paths.matches("innerHTML").count(), 0);
-    for js in [&doc, &diagram, &main, &paths] {
+    // clip.js reads a clean copy out as text, once, for the clipboard. It
+    // puts no HTML into the page.
+    let clip = packed(include_str!("../../ui/clip.js"));
+    assert_eq!(clip.matches("innerHTML").count(), 1);
+    assert!(clip.contains("functionmade(holder,text){return{html:holder.innerHTML,text:text};}"));
+    for js in [&doc, &diagram, &main, &paths, &clip] {
         for word in [
             "insertAdjacentHTML",
             "outerHTML",
@@ -640,7 +646,7 @@ fn diagrams_are_drawn_in_strict_mode_from_the_bundled_file_only() {
     let page = packed(include_str!("../../ui/index.html"));
     assert!(!page.contains("mermaid"));
     assert!(page.contains(
-        "<scriptsrc=\"diagram.js\"></script><scriptsrc=\"doc.js\"></script><scriptsrc=\"paths.js\"></script><scriptsrc=\"main.js\"></script>"
+        "<scriptsrc=\"diagram.js\"></script><scriptsrc=\"clip.js\"></script><scriptsrc=\"doc.js\"></script><scriptsrc=\"paths.js\"></script><scriptsrc=\"main.js\"></script>"
     ));
     let conf = include_str!("../../tauri.conf.json");
     assert!(conf.contains(
@@ -663,6 +669,7 @@ fn the_panel_asks_rust_for_every_file() {
             "doc_list",
             "doc_open",
             "doc_pick",
+            "doc_source",
             "doc_stamp",
             "doc_web",
             "doc_web_open"
@@ -676,13 +683,17 @@ fn the_panel_asks_rust_for_every_file() {
         "functionact(tab,a){if(a.classList.contains(\"web\"))askWeb(tab,a);elsefollow(tab,a.getAttribute(\"data-file\"));}"
     ));
     assert_eq!(doc.matches("act(tab,a);").count(), 2);
-    assert_eq!(doc.matches("getAttribute(").count(), 2);
+    // The third read is of a button that the page made on a drawn diagram:
+    // which of its two copies it is.
+    assert_eq!(doc.matches("getAttribute(").count(), 3);
+    assert!(doc
+        .contains("b.getAttribute(\"data-copy\")===\"svg\"?clip.svg(figure):clip.source(figure);"));
     assert_eq!(doc.matches("follow(tab,").count(), 2);
     assert!(doc.contains("{from:doc.view.path,target:String(target),folder:tab.folder||null}"));
     // The three commands exist under those names.
     let main = packed(include_str!("../main.rs"));
     assert!(main.contains(
-        "startup_info,doc_open,doc_link,doc_stamp,doc_paths,doc_pick,doc_web,doc_web_open,doc_list,"
+        "startup_info,doc_open,doc_link,doc_stamp,doc_paths,doc_pick,doc_web,doc_web_open,doc_list,doc_source,"
     ));
     assert!(main.contains("fndoc_open(path:String,base:Option<String>)->Result<doc::View,String>"));
     assert!(main.contains(
@@ -902,6 +913,73 @@ fn the_file_list_holds_names_and_opens_through_the_file_rules() {
     ));
     let css = packed(include_str!("../../ui/style.css"));
     assert!(css.contains(".doc-list[hidden]{display:none;}"));
+}
+
+#[test]
+fn a_copy_is_clean_text_and_the_source_comes_from_rust() {
+    let clip = packed(include_str!("../../ui/clip.js"));
+    // Every attribute goes, but for a short list by element.
+    assert!(clip.contains(
+        "varKEEP={A:[\"href\"],TD:[\"colspan\",\"rowspan\",\"align\"],TH:[\"colspan\",\"rowspan\",\"align\"],OL:[\"start\"],};"
+    ));
+    assert!(clip.contains(
+        "list(holder.querySelectorAll(\"*\")).forEach(function(n){varkeep=KEEP[n.tagName]||[];list(n.attributes).forEach(function(at){if(keep.indexOf(at.name)<0)n.removeAttribute(at.name);});});"
+    ));
+    // A link is real only for a web address that Rust wrote; any other
+    // link is its words.
+    assert!(clip.contains("varWEB=/^https?:\\/\\/[^\\s\"<>]+$/i;"));
+    assert!(clip.contains(
+        "varweb=a.getAttribute(\"data-web\");if(web&&WEB.test(web))a.setAttribute(\"href\",web);elseunwrap(a);"
+    ));
+    assert_eq!(clip.matches("setAttribute(\"href\"").count(), 1);
+    // The panel's controls, drawings and styles are not in the copy.
+    assert!(clip.contains("list(holder.querySelectorAll(\"button,svg,style,script\")).forEach("));
+    assert!(clip.contains("code.textContent=kept.textContent;"));
+    // A selection that is not all inside the text is left to the web view.
+    assert!(clip.contains("if(!at||!body.contains(at))returnnull;"));
+    // The clipboard is all this script writes to.
+    for word in [
+        "invoke",
+        "pty_write",
+        "term.",
+        "localStorage",
+        "appendChild(document.createElement(\"script\")",
+    ] {
+        assert!(!clip.contains(word), "{word}");
+    }
+
+    let doc = packed(include_str!("../../ui/doc.js"));
+    assert!(doc.contains(
+        "body.addEventListener(\"copy\",function(e){vardata=window.DocClip.selection(body);if(data)window.DocClip.put(e,data);});"
+    ));
+    // The source is asked from Rust for the path that shows, and an answer
+    // for another file is dropped. It goes out as plain text.
+    assert!(doc.contains(
+        "hooks.invoke(\"doc_source\",{path:path}).then(function(text){if(tab.closed||!doc.view||doc.view.path!==path)return;told(doc,window.DocClip.write({text:String(text)}));}"
+    ));
+    assert!(doc.contains("told(doc,window.DocClip.write(window.DocClip.all(doc.body)));"));
+    // A diagram's buttons are the ones the page made, inside a drawing.
+    assert!(doc.contains(
+        "varb=e.target&&e.target.closest?e.target.closest(\"button.diagram-copy\"):null;if(b){copyDiagram(tab,b);return;}"
+    ));
+    assert!(doc.contains("varfigure=b.closest(\".diagram\");if(!figure)return;"));
+    assert!(doc.contains("told(tab.doc,clip.write({text:text}));"));
+    // Another file and a hidden panel take the Copy bar away.
+    assert!(doc.contains("if(!quiet)hideCopy(doc);"));
+    assert!(doc.contains("if(!on)hideCopy(doc);"));
+
+    let diagram = packed(include_str!("../../ui/diagram.js"));
+    assert!(diagram.contains("pre.parentNode.replaceChild(figure,pre);keep(figure,source);"));
+    assert!(diagram.contains("kept.hidden=true;kept.textContent=source;"));
+    assert!(diagram.contains("b.setAttribute(\"data-copy\",tool[0]);b.textContent=tool[1];"));
+
+    let main = packed(include_str!("../main.rs"));
+    assert!(main.contains(
+        "fndoc_source(path:String)->Result<String,String>{doc::open(None,&path,None).map(|loaded|loaded.text).map_err(|r|r.message().to_owned())}"
+    ));
+    let css = packed(include_str!("../../ui/style.css"));
+    assert!(css.contains(".doc-copybar[hidden]{display:none;}"));
+    assert!(css.contains(".mdpre.diagram-source{display:none;}"));
 }
 
 #[test]

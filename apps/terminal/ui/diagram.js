@@ -129,6 +129,30 @@
     return scratch;
   }
 
+  // What a drawn diagram keeps for a copy: its source, out of sight, and
+  // two buttons. All of it is made of elements and text.
+  function keep(figure, source) {
+    var kept = document.createElement("pre");
+    kept.className = "diagram-source";
+    kept.hidden = true;
+    kept.textContent = source;
+    figure.appendChild(kept);
+    var tools = document.createElement("div");
+    tools.className = "diagram-tools";
+    [
+      ["svg", "Copy as SVG"],
+      ["source", "Copy source"],
+    ].forEach(function (tool) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "diagram-copy";
+      b.setAttribute("data-copy", tool[0]);
+      b.textContent = tool[1];
+      tools.appendChild(b);
+    });
+    figure.appendChild(tools);
+  }
+
   function one(mermaid, pre, alive) {
     if (!alive() || !pre.parentNode) return Promise.resolve();
     var source = pre.textContent;
@@ -147,6 +171,7 @@
         figure.innerHTML = out.svg;
         unlink(figure);
         pre.parentNode.replaceChild(figure, pre);
+        keep(figure, source);
       },
       function (err) {
         scratch.textContent = "";

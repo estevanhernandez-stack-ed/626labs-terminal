@@ -98,6 +98,13 @@ body { display: flex; flex-direction: column; }
 .doc-name { flex: 1 1 auto; min-width: 0; margin: 0 0.35rem; font-size: 0.78rem; color: var(--fg-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .doc-btn { flex: 0 0 auto; width: 22px; height: 22px; padding: 0; border: 1px solid var(--border-1); background: var(--bg-0); color: var(--fg-1); border-radius: 4px; font-size: 0.9rem; line-height: 1; cursor: pointer; }
 .doc-btn:hover:not(:disabled) { border-color: var(--cyan); }
+.doc-btn.doc-copy { width: auto; padding: 0 0.4rem; font-family: var(--font-display); font-size: 0.72rem; }
+.doc-copybar { flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; padding: 0.4rem 0.6rem; background: var(--bg-1); border-bottom: 1px solid var(--border-2); }
+.doc-copybar[hidden] { display: none; }
+.doc-copybar-ask { font-size: 0.75rem; color: var(--fg-3); }
+.doc-copybar-btn { height: 24px; padding: 0 0.6rem; border: 1px solid var(--border-2); border-radius: 4px; background: var(--bg-0); color: var(--fg-1); font-family: var(--font-display); font-size: 0.75rem; cursor: pointer; }
+.doc-copybar-btn:hover, .doc-copybar-btn:focus-visible { border-color: var(--cyan); outline: none; }
+.doc-copybar-btn[hidden] { display: none; }
 .doc-btn:disabled { opacity: 0.4; cursor: default; }
 .doc-list { flex: 0 1 auto; display: flex; flex-direction: column; min-height: 0; max-height: 60%; background: var(--bg-1); border-bottom: 1px solid var(--border-2); }
 .doc-list[hidden] { display: none; }
@@ -113,6 +120,7 @@ body { display: flex; flex-direction: column; }
 .doc-open-file + .doc-open-file { margin-left: 0.4rem; }
 .doc-status { flex: 0 0 auto; padding: 0.3rem 0.75rem; font-size: 0.78rem; color: var(--fg-1); background: rgba(242, 47, 137, 0.18); border-bottom: 1px solid var(--magenta); }
 .doc-status[hidden] { display: none; }
+.doc-status.ok { background: rgba(23, 212, 250, 0.12); border-bottom-color: var(--cyan); }
 .doc-confirm { flex: 0 0 auto; padding: 0.55rem 0.75rem 0.6rem; background: var(--bg-1); border-bottom: 1px solid var(--cyan); font-size: 0.8rem; color: var(--fg-2); }
 .doc-confirm[hidden] { display: none; }
 .doc-confirm-ask { color: var(--fg-1); }
@@ -153,6 +161,13 @@ body { display: flex; flex-direction: column; }
 /* Diagrams (diagram.js). Mermaid measures in the scratch element, which is
    laid out but never seen. */
 .md .diagram { margin: 0.75rem 0; padding: 0.75rem; background: var(--bg-1); border: 1px solid var(--border-1); border-radius: 8px; overflow-x: auto; }
+.md .diagram { position: relative; }
+.md pre.diagram-source { display: none; }
+.md .diagram-tools { position: absolute; top: 0.35rem; right: 0.35rem; display: flex; gap: 0.3rem; opacity: 0; user-select: none; }
+.md .diagram:hover .diagram-tools, .md .diagram:focus-within .diagram-tools { opacity: 1; }
+.md .diagram-copy { height: 22px; padding: 0 0.5rem; border: 1px solid var(--border-2); border-radius: 4px; background: var(--bg-0); color: var(--fg-1); font-family: var(--font-display); font-size: 0.7rem; cursor: pointer; }
+.md .diagram-copy:hover, .md .diagram-copy:focus-visible { border-color: var(--cyan); outline: none; }
+.clip-scratch { position: fixed; left: -20000px; top: 0; width: 800px; opacity: 0; pointer-events: none; }
 .md .diagram svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
 .doc-body.diagram-file .diagram { margin-top: 1rem; }
 .md .diagram-note { margin: 0.25rem 0; font-size: 0.8rem; color: var(--magenta); }
