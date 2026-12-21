@@ -111,6 +111,8 @@
     }
   }
 
+  window.Gpu.resized = refit;
+
   function activate(tab) {
     active = tab;
     // The person chose this tab: its mark comes off.
@@ -121,6 +123,7 @@
       t.tabEl.classList.toggle("active", on);
       t.tabEl.setAttribute("aria-selected", on ? "true" : "false");
     });
+    window.Gpu.wake(tab);
     refit(tab);
     // A tab with an open approval bar keeps keyboard focus on the bar
     // container, never on a button, so a stray Enter cannot approve.
@@ -501,6 +504,7 @@
     if (opts && opts.bar) attachBar(tab, opts.bar);
     activate(tab);
     term.open(host);
+    window.Gpu.attach(tab);
     try {
       fit.fit();
     } catch (e) {
