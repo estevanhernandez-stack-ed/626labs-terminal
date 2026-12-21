@@ -526,3 +526,110 @@ fn every_refusal_has_its_own_plain_message() {
         assert!(seen.insert(m), "{m}");
     }
 }
+
+// ---- The window's side of the panel, read from its source. White space
+// is cut first, so line ends and the formatter do not matter.
+
+fn packed(text: &str) -> String {
+    text.split_whitespace().collect()
+}
+
+/// The names of the Rust commands that the panel's script names. It calls
+/// Rust in two places only, and both take the name as a quoted word.
+fn commands(js: &str) -> Vec<&str> {
+    assert_eq!(js.matches("invoke(").count(), 2);
+    assert!(js.contains("hooks.invoke(command, args)"));
+    assert!(js.contains("hooks.invoke(\"doc_stamp\","));
+    let mut names: Vec<&str> = js
+        .split('"')
+        .filter(|word| word.starts_with("doc_"))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+#[test]
+fn the_panel_puts_html_in_the_page_in_one_place_only() {
+    let doc = packed(include_str!("../../ui/doc.js"));
+    assert_eq!(doc.matches("innerHTML").count(), 1);
+    assert!(doc.contains("doc.body.innerHTML=view.html;"));
+    let main = packed(include_str!("../../ui/main.js"));
+    assert_eq!(main.matches("innerHTML").count(), 0);
+    for js in [&doc, &main] {
+        for word in [
+            "insertAdjacentHTML",
+            "outerHTML",
+            "document.write",
+            "eval(",
+            "newFunction",
+            "window.open",
+            "location.",
+            ".href",
+            "srcdoc",
+            "createContextualFragment",
+            "DOMParser",
+        ] {
+            assert!(!js.contains(word), "{word}");
+        }
+    }
+}
+
+#[test]
+fn the_panel_asks_rust_for_every_file() {
+    let doc = include_str!("../../ui/doc.js");
+    assert_eq!(commands(doc), ["doc_link", "doc_open", "doc_stamp"]);
+    let doc = packed(doc);
+    // A link sends its own text and the file it stands in. Rust decides.
+    // By a click and by Enter: both read the same attribute, and no other.
+    assert_eq!(
+        doc.matches("follow(tab,a.getAttribute(\"data-file\"));")
+            .count(),
+        2
+    );
+    assert_eq!(doc.matches("getAttribute(").count(), 2);
+    assert_eq!(doc.matches("follow(tab,").count(), 3);
+    assert!(doc.contains("{from:doc.view.path,target:String(target),folder:tab.folder||null}"));
+    // The three commands exist under those names.
+    let main = packed(include_str!("../main.rs"));
+    assert!(main.contains("startup_info,doc_open,doc_link,doc_stamp,"));
+    assert!(main.contains("fndoc_open(path:String,base:Option<String>)->Result<doc::View,String>"));
+    assert!(main.contains(
+        "fndoc_link(from:String,target:String,folder:Option<String>)->Result<doc::View,String>"
+    ));
+    assert!(main.contains("fndoc_stamp(path:String)->Option<doc::Stamp>"));
+}
+
+#[test]
+fn the_window_loads_the_panel_and_hears_the_launch() {
+    let page = packed(include_str!("../../ui/index.html"));
+    assert!(page.contains("<scriptsrc=\"doc.js\"></script><scriptsrc=\"main.js\"></script>"));
+    let main = packed(include_str!("../../ui/main.js"));
+    assert!(main.contains("window.DocPanel.attach(tab);"));
+    assert!(main.contains("window.DocPanel.init({invoke:invoke,refit:refit,"));
+    // `--md`: the file goes beside the tab that asked, or the one in front.
+    assert!(main.contains(
+        "on(\"open-doc\",function(event){varp=event.payload;vartab=(typeofp.tab===\"number\"&&byId(p.tab))||active;if(!tab)return;if(tab!==active)activate(tab);window.DocPanel.open(tab,p.path,null);});"
+    ));
+    assert!(main.contains("if(info.doc)window.DocPanel.open(first,info.doc.path,null);"));
+    // The names of the event and of its fields, as Rust sends them.
+    let rust = packed(include_str!("../main.rs"));
+    assert!(rust.contains("app.emit(\"open-doc\",asked)"));
+}
+
+#[test]
+fn the_hide_key_and_the_widths_are_the_ones_in_the_notes() {
+    let doc = packed(include_str!("../../ui/doc.js"));
+    // Ctrl+Shift+M, taken before the shell sees it.
+    assert!(doc.contains(
+        "e.type===\"keydown\"&&e.ctrlKey&&e.shiftKey&&!e.altKey&&!e.metaKey&&e.key.toLowerCase()===\"m\""
+    ));
+    assert!(doc.contains("if(!isToggleKey(e))return;e.preventDefault();e.stopPropagation();"));
+    // One least width, in the script and in the style sheet.
+    assert!(doc.contains("varWIDTH_MIN=220;"));
+    let css = packed(include_str!("../../ui/style.css"));
+    assert!(css.contains("min-width:220px;max-width:calc(100%-226px);"));
+    assert!(css.contains(".doc-divider{flex:006px;"));
+    // The file is looked at once a second.
+    assert!(doc.contains("varCHECK_MS=1000;") && doc.contains("setInterval(check,CHECK_MS);"));
+}
