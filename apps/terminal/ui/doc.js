@@ -1,7 +1,8 @@
 // The Markdown panel: one beside each shell tab. Loaded before main.js,
 // which calls `DocPanel.init` once and `DocPanel.attach` for each tab.
 //
-// The panel only shows. The HTML comes from Rust (`doc_open`, `doc_link`),
+// The panel only shows. The HTML comes from Rust (`doc_open`, `doc_link`,
+// and `doc_pick` for the file dialog),
 // cleaned by the allowlist in the `mdrender` crate: no script, no `href`,
 // no image. It is put into the page in one place, `draw`. Every other text
 // here is set with textContent. A link to another file is an element with
@@ -195,6 +196,34 @@
     );
   }
 
+  // The Windows file dialog. Rust shows it and opens what the person
+  // picks; nothing comes back on Cancel. The keys go back to the shell.
+  function pick(tab) {
+    var doc = tab.doc;
+    if (doc.picking) return;
+    doc.picking = true;
+    hooks.invoke("doc_pick", { folder: tab.folder || null }).then(
+      function (view) {
+        doc.picking = false;
+        if (tab.closed) return;
+        if (view) {
+          // What the person picked wins over an older answer on its way.
+          doc.seq += 1;
+          arrive(tab, view);
+        }
+        hooks.focusShell(tab);
+      },
+      function (err) {
+        doc.picking = false;
+        if (tab.closed) return;
+        setShown(tab, true);
+        setStatus(doc, String(err));
+        drawHead(doc);
+        hooks.focusShell(tab);
+      }
+    );
+  }
+
   function go(tab, delta) {
     var doc = tab.doc;
     var to = doc.index + delta;
@@ -272,6 +301,12 @@
     var body = el("div", "doc-body md");
     body.tabIndex = 0;
     body.appendChild(el("p", "doc-empty", "No file is open."));
+    var first = el("button", "doc-open-file", "Open a file");
+    first.type = "button";
+    body.appendChild(first);
+    first.addEventListener("click", function () {
+      pick(tab);
+    });
     panel.appendChild(head);
     panel.appendChild(status);
     panel.appendChild(body);
@@ -295,6 +330,7 @@
       seq: 0,
       drawSeq: 0,
       touched: false,
+      picking: false,
     };
     tab.doc = doc;
     drawHead(doc);
@@ -421,5 +457,5 @@
     setInterval(check, CHECK_MS);
   }
 
-  window.DocPanel = { init: init, attach: attach, open: open, toggle: toggle };
+  window.DocPanel = { init: init, attach: attach, open: open, pick: pick, toggle: toggle };
 })();

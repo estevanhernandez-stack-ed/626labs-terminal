@@ -5,7 +5,10 @@ mod approval;
 mod attention;
 mod doc;
 mod folder;
+mod mdv;
 mod paste;
+mod paths;
+mod pick;
 mod pty;
 mod resume;
 mod shell_report;
@@ -188,6 +191,44 @@ fn doc_link(from: String, target: String, folder: Option<String>) -> Result<doc:
     doc::open_link(&from, &target, folder.as_deref())
         .map(doc::view)
         .map_err(|r| r.message().to_owned())
+}
+
+/// The paths to Markdown files in one line of a tab's output, for the
+/// window to mark. Text only: see `paths.rs`. A Ctrl+click on one comes
+/// back as `doc_open`.
+#[tauri::command]
+fn doc_paths(line: String) -> Vec<paths::Found> {
+    paths::find(&line)
+}
+
+/// What the file dialog gave, opened like any other path: nothing when the
+/// person cancelled, else the file or the refusal.
+fn picked(path: Option<std::path::PathBuf>) -> Result<Option<doc::View>, String> {
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    doc::open(None, &path.to_string_lossy(), None)
+        .map(doc::view)
+        .map(Some)
+        .map_err(|r| r.message().to_owned())
+}
+
+/// Shows the Windows file dialog, in the tab's folder, and opens the file
+/// the person picks. The dialog belongs to this window.
+#[tauri::command(async)]
+fn doc_pick(
+    window: tauri::WebviewWindow,
+    folder: Option<String>,
+) -> Result<Option<doc::View>, String> {
+    let start = folder.as_deref().and_then(|f| folder::check_folder(f).ok());
+    #[cfg(windows)]
+    let owner = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+    #[cfg(not(windows))]
+    let owner = {
+        let _ = &window;
+        0
+    };
+    picked(pick::ask(owner, start.as_deref()))
 }
 
 /// When the open file last changed and its length, or nothing when it is
@@ -522,6 +563,8 @@ fn main() {
             doc_open,
             doc_link,
             doc_stamp,
+            doc_paths,
+            doc_pick,
             ui_ready,
             agent_link_status,
             approval_decide,
@@ -605,6 +648,41 @@ mod tests {
         );
         assert_eq!(ok.folder.as_deref(), tmp.to_str());
         assert!(ok.doc.is_none() && ok.message.is_none());
+    }
+
+    #[test]
+    fn a_picked_file_is_opened_by_the_same_rules() {
+        // Cancel: nothing, and no error.
+        assert!(matches!(picked(None), Ok(None)));
+        let dir = std::env::temp_dir().join(format!("pick-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("plan.md");
+        std::fs::write(&good, "# Plan\n").unwrap();
+        let view = picked(Some(good)).unwrap().expect("a view");
+        assert_eq!(view.name, "plan.md");
+        assert!(view.html.contains("Plan"));
+        // The dialog's filter is a help, not the rule: another type that
+        // the person typed into the dialog is refused here.
+        let other = dir.join("notes.txt");
+        std::fs::write(&other, "x").unwrap();
+        assert_eq!(
+            picked(Some(other)).unwrap_err(),
+            doc::Refusal::NotMarkdown.message()
+        );
+        assert!(picked(Some(dir.join("gone.md"))).is_err());
+        assert!(picked(Some(std::path::PathBuf::from(r"\\host\share\a.md"))).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_paths_command_gives_what_the_finder_gives() {
+        let found = doc_paths("wrote docs/plan.md".to_owned());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].text, "docs/plan.md");
+        assert_eq!((found[0].start, found[0].end), (6, 18));
+        let json = serde_json::to_string(&found[0]).unwrap();
+        assert_eq!(json, r#"{"start":6,"end":18,"text":"docs/plan.md"}"#);
     }
 
     fn args(list: &[&str]) -> Vec<String> {

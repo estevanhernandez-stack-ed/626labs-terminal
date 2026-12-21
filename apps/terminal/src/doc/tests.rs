@@ -535,11 +535,12 @@ fn packed(text: &str) -> String {
 }
 
 /// The names of the Rust commands that the panel's script names. It calls
-/// Rust in two places only, and both take the name as a quoted word.
+/// Rust in three places only, and each takes the name as a quoted word.
 fn commands(js: &str) -> Vec<&str> {
-    assert_eq!(js.matches("invoke(").count(), 2);
+    assert_eq!(js.matches("invoke(").count(), 3);
     assert!(js.contains("hooks.invoke(command, args)"));
     assert!(js.contains("hooks.invoke(\"doc_stamp\","));
+    assert!(js.contains("hooks.invoke(\"doc_pick\","));
     let mut names: Vec<&str> = js
         .split('"')
         .filter(|word| word.starts_with("doc_"))
@@ -563,7 +564,9 @@ fn html_enters_the_page_in_two_places_only() {
     ));
     let main = packed(include_str!("../../ui/main.js"));
     assert_eq!(main.matches("innerHTML").count(), 0);
-    for js in [&doc, &diagram, &main] {
+    let paths = packed(include_str!("../../ui/paths.js"));
+    assert_eq!(paths.matches("innerHTML").count(), 0);
+    for js in [&doc, &diagram, &main, &paths] {
         for word in [
             "insertAdjacentHTML",
             "outerHTML",
@@ -634,7 +637,7 @@ fn diagrams_are_drawn_in_strict_mode_from_the_bundled_file_only() {
     let page = packed(include_str!("../../ui/index.html"));
     assert!(!page.contains("mermaid"));
     assert!(page.contains(
-        "<scriptsrc=\"diagram.js\"></script><scriptsrc=\"doc.js\"></script><scriptsrc=\"main.js\"></script>"
+        "<scriptsrc=\"diagram.js\"></script><scriptsrc=\"doc.js\"></script><scriptsrc=\"paths.js\"></script><scriptsrc=\"main.js\"></script>"
     ));
     let conf = include_str!("../../tauri.conf.json");
     assert!(conf.contains(
@@ -650,7 +653,10 @@ fn diagrams_are_drawn_in_strict_mode_from_the_bundled_file_only() {
 #[test]
 fn the_panel_asks_rust_for_every_file() {
     let doc = include_str!("../../ui/doc.js");
-    assert_eq!(commands(doc), ["doc_link", "doc_open", "doc_stamp"]);
+    assert_eq!(
+        commands(doc),
+        ["doc_link", "doc_open", "doc_pick", "doc_stamp"]
+    );
     let doc = packed(doc);
     // A link sends its own text and the file it stands in. Rust decides.
     // By a click and by Enter: both read the same attribute, and no other.
@@ -664,7 +670,7 @@ fn the_panel_asks_rust_for_every_file() {
     assert!(doc.contains("{from:doc.view.path,target:String(target),folder:tab.folder||null}"));
     // The three commands exist under those names.
     let main = packed(include_str!("../main.rs"));
-    assert!(main.contains("startup_info,doc_open,doc_link,doc_stamp,"));
+    assert!(main.contains("startup_info,doc_open,doc_link,doc_stamp,doc_paths,doc_pick,"));
     assert!(main.contains("fndoc_open(path:String,base:Option<String>)->Result<doc::View,String>"));
     assert!(main.contains(
         "fndoc_link(from:String,target:String,folder:Option<String>)->Result<doc::View,String>"
@@ -675,7 +681,9 @@ fn the_panel_asks_rust_for_every_file() {
 #[test]
 fn the_window_loads_the_panel_and_hears_the_launch() {
     let page = packed(include_str!("../../ui/index.html"));
-    assert!(page.contains("<scriptsrc=\"doc.js\"></script><scriptsrc=\"main.js\"></script>"));
+    assert!(page.contains(
+        "<scriptsrc=\"doc.js\"></script><scriptsrc=\"paths.js\"></script><scriptsrc=\"main.js\"></script>"
+    ));
     let main = packed(include_str!("../../ui/main.js"));
     assert!(main.contains("window.DocPanel.attach(tab);"));
     assert!(main.contains("window.DocPanel.init({invoke:invoke,refit:refit,"));
@@ -704,4 +712,87 @@ fn the_hide_key_and_the_widths_are_the_ones_in_the_notes() {
     assert!(css.contains(".doc-divider{flex:006px;"));
     // The file is looked at once a second.
     assert!(doc.contains("varCHECK_MS=1000;") && doc.contains("setInterval(check,CHECK_MS);"));
+}
+
+#[test]
+fn a_printed_path_opens_only_on_a_ctrl_click() {
+    let raw = include_str!("../../ui/paths.js");
+    let js = packed(raw);
+    // Rust finds the paths; the script sends it the line and nothing else.
+    assert_eq!(js.matches("invoke(").count(), 1);
+    assert!(js.contains("hooks.invoke(\"doc_paths\",{line:got.text}).then("));
+    // One place opens, and only with Ctrl held.
+    assert_eq!(js.matches("hooks.open(").count(), 1);
+    assert!(js.contains(
+        "activate:function(event,text){if(!event||!event.ctrlKey)return;hooks.open(tab,text);},"
+    ));
+    assert!(js.contains("text:String(f.text),"));
+    // No address and no write to the shell in this script.
+    assert!(!raw.contains("://"));
+    for word in [
+        "pty_write",
+        "term.write",
+        "term.paste",
+        "term.input",
+        "onData",
+    ] {
+        assert!(!js.contains(word), "{word}");
+    }
+    // Every tab gets the marker, and the open goes to the panel with the
+    // tab's folder for a path that has no drive.
+    let main = packed(include_str!("../../ui/main.js"));
+    assert!(main.contains(
+        "window.DocPaths.attach(tab,{invoke:invoke,open:function(t,path){window.DocPanel.open(t,path,t.folder||null);},});"
+    ));
+    assert_eq!(main.matches("window.DocPaths.attach(").count(), 1);
+    // The command exists under that name, takes text and gives places.
+    let rust = packed(include_str!("../main.rs"));
+    assert!(rust.contains("fndoc_paths(line:String)->Vec<paths::Found>{paths::find(&line)}"));
+}
+
+#[test]
+fn the_file_dialog_is_asked_for_by_the_person_only() {
+    let doc = packed(include_str!("../../ui/doc.js"));
+    // One call, with the tab's folder as the place to start. No path goes
+    // from the window to the dialog.
+    assert_eq!(doc.matches("\"doc_pick\"").count(), 1);
+    assert!(doc.contains("hooks.invoke(\"doc_pick\",{folder:tab.folder||null}).then("));
+    assert!(doc.contains("if(doc.picking)return;doc.picking=true;"));
+    // Two things start it, both a click: the button in the empty panel and
+    // the button in the tab bar.
+    assert_eq!(doc.matches("pick(tab);").count(), 1);
+    assert!(doc.contains("first.addEventListener(\"click\",function(){pick(tab);});"));
+    let main = packed(include_str!("../../ui/main.js"));
+    assert_eq!(main.matches("DocPanel.pick(").count(), 1);
+    assert!(main.contains(
+        "document.getElementById(\"open-doc\").addEventListener(\"click\",function(){if(active)window.DocPanel.pick(active);});"
+    ));
+    let page = include_str!("../../ui/index.html");
+    assert!(page.contains(
+        "<button type=\"button\" class=\"new-tab open-doc\" id=\"open-doc\" title=\"Open a Markdown file beside this tab\" aria-label=\"Open a Markdown file\">MD</button>"
+    ));
+    // The command: the dialog's answer goes through `doc::open`.
+    let rust = packed(include_str!("../main.rs"));
+    assert!(rust.contains("picked(pick::ask(owner,start.as_deref()))"));
+    assert!(rust.contains(
+        "doc::open(None,&path.to_string_lossy(),None).map(doc::view).map(Some).map_err(|r|r.message().to_owned())"
+    ));
+    let pick = packed(include_str!("../pick.rs"));
+    assert!(pick.contains(
+        "ofn.Flags=OFN_EXPLORER|OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR|OFN_HIDEREADONLY|OFN_DONTADDTORECENT;"
+    ));
+}
+
+#[test]
+fn a_tab_is_told_its_number_before_its_shell_starts() {
+    let pty = packed(include_str!("../pty.rs"));
+    assert!(pty.contains(
+        "letcmd=shell_command(&shell,&dir,args,&crate::mdv::env_here(id));letchild=pair.slave.spawn_command(cmd)"
+    ));
+    assert_eq!(pty.matches("mdv::env_here(").count(), 1);
+    // The command's folder is the only file place the Terminal writes to.
+    let mdv = packed(include_str!("../mdv.rs"));
+    assert!(mdv.contains("constFOLDER:[&str;3]=[\".626labs\",\"terminal\",\"bin\"];"));
+    assert!(mdv.contains("ifreal!=want{returnNone;}"));
+    assert!(mdv.contains("if!parts.iter().any(|p|p==folder){parts.push(folder.to_path_buf());}"));
 }
