@@ -45,7 +45,7 @@ dependencies = [
 
 [[package]]
 name = "agent"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "aes-gcm",
  "ammonia",
@@ -3082,7 +3082,7 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pipe"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "regex",
  "serde",
@@ -3924,7 +3924,7 @@ checksum = "dc6fe69c597f9c37bfeeeeeb33da3530379845f10be461a66d16d03eca2ded77"
 
 [[package]]
 name = "shellext"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "windows 0.62.2",
  "windows-core 0.62.2",
@@ -4512,7 +4512,7 @@ dependencies = [
 
 [[package]]
 name = "terminal"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "getrandom 0.2.17",
  "pipe",
