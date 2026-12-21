@@ -11,6 +11,13 @@
 //! Terminal checks the folder as it checks every `--dir` (no network or
 //! device path), and shows its own message for one it refuses.
 //!
+//! The start goes through the running Explorer. This DLL's host process has
+//! the package's identity, and a program that the host starts from the
+//! package's folder gets that identity too: Windows then ends it with the
+//! package, and the Terminal would differ by how it was opened. A program
+//! that Explorer starts has none, as after a double-click. When Explorer
+//! cannot be asked, the host starts the Terminal itself.
+//!
 //! Windows loads the DLL in a host process of its own (`DllHost.exe`), never
 //! in Explorer, and that host ends some seconds after the menu closes.
 
@@ -59,6 +66,44 @@ pub fn launch(terminal: &Path, folder: &str) -> Option<Command> {
     Some(command)
 }
 
+/// One argument in the text form that a program splits by the usual Windows
+/// rules: in quotes, with a run of backslashes doubled before a quote and
+/// before the end, and a quote behind a backslash.
+pub fn quoted(argument: &str) -> String {
+    let mut text = String::from("\"");
+    let mut backslashes = 0;
+    for c in argument.chars() {
+        match c {
+            '\\' => backslashes += 1,
+            '"' => {
+                text.extend(std::iter::repeat_n('\\', backslashes + 1));
+                backslashes = 0;
+            }
+            _ => backslashes = 0,
+        }
+        text.push(c);
+    }
+    text.extend(std::iter::repeat_n('\\', backslashes));
+    text.push('"');
+    text
+}
+
+/// The arguments of [`launch`] as one text, for a start through Explorer,
+/// which takes them only so: `--dir "<folder>"`. `None` for the folders that
+/// `launch` refuses.
+pub fn arguments_text(folder: &str) -> Option<String> {
+    if folder.is_empty() || folder.chars().any(char::is_control) {
+        return None;
+    }
+    Some(format!("--dir {}", quoted(folder)))
+}
+
+/// Starts the Terminal through Explorer, and by the host itself only when
+/// that fails. Returns whether one of the two started it.
+pub fn start_with(through_explorer: impl FnOnce() -> bool, by_host: impl FnOnce() -> bool) -> bool {
+    through_explorer() || by_host()
+}
+
 /// The folder to open. The item Explorer passed wins: for a click on a
 /// folder, the window's own folder is the parent, not the folder clicked.
 /// The window's folder is asked for only when there is no item.
@@ -74,27 +119,30 @@ mod com {
     use std::cell::RefCell;
     use std::ffi::{c_void, OsString};
     use std::os::windows::ffi::OsStringExt;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use windows::core::{implement, Error, Interface, Ref, Result, BOOL, GUID, HRESULT, HSTRING};
-    use windows::core::{IUnknown, PCWSTR, PWSTR};
+    use windows::core::{IUnknown, BSTR, PCWSTR, PWSTR};
     use windows::Win32::Foundation::{
         CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_FAIL, E_NOTIMPL, E_POINTER, HMODULE,
         S_FALSE, S_OK,
     };
     use windows::Win32::System::Com::{
-        CoTaskMemFree, IBindCtx, IClassFactory, IClassFactory_Impl, IServiceProvider,
+        CoCreateInstance, CoTaskMemFree, IBindCtx, IClassFactory, IClassFactory_Impl, IDispatch,
+        IServiceProvider, CLSCTX_LOCAL_SERVER,
     };
     use windows::Win32::System::LibraryLoader::{
         GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
         GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
     };
     use windows::Win32::System::Ole::{IObjectWithSite, IObjectWithSite_Impl};
+    use windows::Win32::System::Variant::VARIANT;
     use windows::Win32::UI::Shell::{
         IEnumExplorerCommand, IExplorerCommand, IExplorerCommand_Impl, IFolderView, IShellBrowser,
-        IShellItem, IShellItemArray, SHStrDupW, SID_STopLevelBrowser, ECF_DEFAULT, ECS_ENABLED,
-        ECS_HIDDEN, SIGDN_FILESYSPATH,
+        IShellDispatch2, IShellFolderViewDual, IShellItem, IShellItemArray, IShellWindows,
+        SHStrDupW, SID_STopLevelBrowser, ShellWindows, ECF_DEFAULT, ECS_ENABLED, ECS_HIDDEN,
+        SIGDN_FILESYSPATH, SVGIO_BACKGROUND, SWC_DESKTOP, SWFO_NEEDDISPATCH,
     };
 
     pub(crate) const CLSID: GUID = GUID::from_u128(super::CLASS_ID);
@@ -171,6 +219,49 @@ mod com {
         }
     }
 
+    /// Asks the running Explorer to start `terminal` with `arguments`: the
+    /// desktop's own shell object does the start, so the Terminal belongs
+    /// to Explorer and not to this host. An error when there is no desktop
+    /// to ask, such as while Explorer restarts.
+    fn start_through_explorer(terminal: &Path, arguments: &str) -> Result<()> {
+        let terminal = terminal.to_str().ok_or_else(|| Error::from(E_FAIL))?;
+        // The desktop, the open verb, a normal window.
+        let (desktop, open, normal) = (
+            VARIANT::from(0i32),
+            VARIANT::from(BSTR::from("open")),
+            VARIANT::from(1i32),
+        );
+        let (no_place, no_folder) = (VARIANT::default(), VARIANT::default());
+        let mut window = 0i32;
+        // SAFETY: plain calls on live interfaces; every argument lives
+        // through its call.
+        unsafe {
+            let windows: IShellWindows =
+                CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
+            let found = windows.FindWindowSW(
+                &desktop,
+                &no_place,
+                SWC_DESKTOP,
+                &mut window,
+                SWFO_NEEDDISPATCH,
+            )?;
+            let provider: IServiceProvider = found.cast()?;
+            let browser: IShellBrowser = provider.QueryService(&SID_STopLevelBrowser)?;
+            let background: IDispatch = browser
+                .QueryActiveShellView()?
+                .GetItemObject(SVGIO_BACKGROUND)?;
+            let view: IShellFolderViewDual = background.cast()?;
+            let shell: IShellDispatch2 = view.Application()?.cast()?;
+            shell.ShellExecute(
+                &BSTR::from(terminal),
+                &VARIANT::from(BSTR::from(arguments)),
+                &no_folder,
+                &open,
+                &normal,
+            )
+        }
+    }
+
     /// Shown with a Terminal to start, hidden without one.
     fn state_with(terminal: bool) -> u32 {
         let state = if terminal { ECS_ENABLED } else { ECS_HIDDEN };
@@ -239,10 +330,17 @@ mod com {
                 site.and_then(|s| folder_of_site(&s).ok())
             });
             if let (Some(folder), Some(terminal)) = (folder, terminal()) {
-                if let Some(mut command) = super::launch(&terminal, &folder) {
-                    // Nothing to tell Explorer when the start fails.
-                    let _ = command.spawn();
-                }
+                // Nothing to tell Explorer when no start works.
+                super::start_with(
+                    || {
+                        super::arguments_text(&folder)
+                            .is_some_and(|text| start_through_explorer(&terminal, &text).is_ok())
+                    },
+                    || {
+                        super::launch(&terminal, &folder)
+                            .is_some_and(|mut command| command.spawn().is_ok())
+                    },
+                );
             }
             Ok(())
         }
@@ -582,5 +680,160 @@ mod tests {
         for bad in ["", "C:\\a\0b", "C:\\a\nb", "C:\\a\tb", "C:\\a\u{1b}b"] {
             assert!(launch(terminal, bad).is_none(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn an_argument_goes_in_quotes_with_its_backslashes_kept() {
+        for (argument, text) in [
+            (r"C:\Users\some one\a repo", r#""C:\Users\some one\a repo""#),
+            // A backslash run before the closing quote is doubled, or the
+            // quote would count as part of the argument.
+            (r"C:\", r#""C:\\""#),
+            (r"C:\trail\\", r#""C:\trail\\\\""#),
+            // No other character has a meaning between the quotes.
+            (r"D:\a&b ^c %TEMP% !x!", r#""D:\a&b ^c %TEMP% !x!""#),
+            ("", r#""""#),
+            // A file name cannot hold a quote, and the rule covers one anyway.
+            (r#"a"b"#, r#""a\"b""#),
+            (r#"a\"b"#, r#""a\\\"b""#),
+            (r#"a\\"#, r#""a\\\\""#),
+        ] {
+            assert_eq!(quoted(argument), text, "{argument:?}");
+        }
+    }
+
+    /// Windows' own splitter gives back each argument that `quoted` wrote.
+    #[cfg(windows)]
+    #[test]
+    fn windows_splits_a_quoted_argument_back_to_the_same_text() {
+        use windows::core::{HSTRING, PWSTR};
+        use windows::Win32::Foundation::{LocalFree, HLOCAL};
+        use windows::Win32::UI::Shell::CommandLineToArgvW;
+
+        fn split(line: &str) -> Vec<String> {
+            let mut count = 0;
+            // SAFETY: the line is a live text, and the list that comes back
+            // holds `count` texts until it is freed here.
+            unsafe {
+                let list = CommandLineToArgvW(&HSTRING::from(line), &mut count);
+                assert!(!list.is_null());
+                let parts = (0..count as usize)
+                    .map(|i| PWSTR(*list.add(i).cast()).to_string().unwrap())
+                    .collect();
+                let _ = LocalFree(Some(HLOCAL(list.cast())));
+                parts
+            }
+        }
+
+        let mut arguments: Vec<String> = [
+            r"C:\Users\some one\My Folder",
+            r"C:\",
+            r"D:\a&b ^c %TEMP% !x! (y)",
+            "C:\\\u{fc}n\u{ef}\\\u{65e5}\u{672c}\u{8a9e}",
+            r"C:\trail\",
+            r"C:\100% real\50%OFF%",
+            r"C:\semi;colon,comma=eq 'single'",
+            r"\\server\share\two\\",
+            "--dir",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        // Every text of up to 6 of these: a letter, a space, a backslash, a
+        // quote.
+        let mut last = vec![String::new()];
+        for _ in 0..6 {
+            last = last
+                .iter()
+                .flat_map(|s| ['a', ' ', '\\', '"'].map(|c| format!("{s}{c}")))
+                .collect();
+            arguments.extend(last.iter().cloned());
+        }
+        assert_eq!(arguments.len(), 9 + 4 + 16 + 64 + 256 + 1024 + 4096);
+        for argument in &arguments {
+            let line = format!("terminal.exe --dir {}", quoted(argument));
+            assert_eq!(
+                split(&line),
+                ["terminal.exe", "--dir", argument.as_str()],
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_text_for_explorer_is_the_folder_as_one_quoted_argument() {
+        assert_eq!(
+            arguments_text(r"C:\Users\some one\a repo").as_deref(),
+            Some(r#"--dir "C:\Users\some one\a repo""#)
+        );
+        assert_eq!(arguments_text(r"C:\").as_deref(), Some(r#"--dir "C:\\""#));
+        // A folder named like an option stays the value of `--dir`.
+        assert_eq!(arguments_text("--dir").as_deref(), Some(r#"--dir "--dir""#));
+    }
+
+    #[test]
+    fn the_text_for_explorer_refuses_what_the_plain_start_refuses() {
+        let terminal = Path::new(r"C:\apps\terminal.exe");
+        for folder in [
+            "",
+            "C:\\a\0b",
+            "C:\\a\nb",
+            "C:\\a\tb",
+            "C:\\a\u{1b}b",
+            r"C:\fine",
+            r"\\server\share",
+        ] {
+            assert_eq!(
+                arguments_text(folder).is_some(),
+                launch(terminal, folder).is_some(),
+                "{folder:?}"
+            );
+        }
+        assert!(arguments_text("").is_none());
+        assert!(arguments_text("C:\\a\0b").is_none());
+    }
+
+    #[test]
+    fn the_host_starts_the_terminal_only_when_explorer_does_not() {
+        use std::cell::RefCell;
+        let run = |explorer: bool, host: bool| {
+            let calls = RefCell::new(Vec::new());
+            let started = start_with(
+                || {
+                    calls.borrow_mut().push("explorer");
+                    explorer
+                },
+                || {
+                    calls.borrow_mut().push("host");
+                    host
+                },
+            );
+            (started, calls.into_inner())
+        };
+        assert_eq!(run(true, true), (true, vec!["explorer"]));
+        assert_eq!(run(true, false), (true, vec!["explorer"]));
+        assert_eq!(run(false, true), (true, vec!["explorer", "host"]));
+        assert_eq!(run(false, false), (false, vec!["explorer", "host"]));
+    }
+
+    /// The click goes to Explorer first, with the text form of the folder,
+    /// and to the host's own start second. No test clicks: a Terminal would
+    /// start.
+    #[test]
+    fn a_click_asks_explorer_first_and_the_host_second() {
+        let source = include_str!("lib.rs");
+        // The split text holds no line end of its own: a checkout can have
+        // either kind.
+        let code = source.split("\nmod tests {").next().unwrap();
+        let plain: String = code.split_whitespace().collect();
+        assert!(plain.contains(
+            "super::start_with(||{super::arguments_text(&folder).is_some_and(|text|start_through_explorer(&terminal,&text).is_ok())},||{super::launch(&terminal,&folder).is_some_and(|mutcommand|command.spawn().is_ok())},);"
+        ));
+        assert_eq!(plain.matches("start_through_explorer(").count(), 2);
+        assert_eq!(plain.matches(".spawn()").count(), 1);
+        assert_eq!(plain.matches("start_with(").count(), 2);
+        // The start names the Terminal's full path and no folder to run in.
+        assert!(plain.contains(
+            "shell.ShellExecute(&BSTR::from(terminal),&VARIANT::from(BSTR::from(arguments)),&no_folder,&open,&normal,)"
+        ));
     }
 }
