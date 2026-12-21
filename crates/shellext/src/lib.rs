@@ -2,14 +2,19 @@
 //!
 //! The Windows 11 right-click menu does not read registry entries. It shows a
 //! command only from an `IExplorerCommand` class that a package names. This
-//! DLL is that class. The Agent's package names it for a folder and for the
-//! background of an open folder.
+//! DLL holds two such classes. The Agent's package names one for a folder
+//! and for the background of an open folder, and the other for a Markdown
+//! file (`.md`, `.markdown`, `.mmd`).
 //!
-//! It does one thing: start `terminal.exe --dir <folder>`, with the
-//! `terminal.exe` that sits beside this DLL. The folder comes from Explorer
-//! and goes on as one argument. This DLL never opens, lists or reads it: the
-//! Terminal checks the folder as it checks every `--dir` (no network or
-//! device path), and shows its own message for one it refuses.
+//! The first starts `terminal.exe --dir <folder>`, with the `terminal.exe`
+//! that sits beside this DLL. The second starts
+//! `terminal.exe --dir <the file's folder> --md <file>`: a tab at the file's
+//! folder, with the file in the panel. The path comes from Explorer and goes
+//! on as one argument. This DLL never opens, lists or reads it, and finds a
+//! file's folder from the path's text alone: the Terminal checks the folder
+//! as it checks every `--dir` (no network or device path) and the file as it
+//! checks every `--md` (type, size, links), and shows its own message for
+//! one it refuses.
 //!
 //! The start goes through the running Explorer. This DLL's host process has
 //! the package's identity, and a program that the host starts from the
@@ -26,14 +31,29 @@ use std::process::Command;
 
 /// The words in the menu. The same words as the classic entry.
 pub const MENU_TEXT: &str = "Open in 626 Terminal";
-/// The class id. The package's manifest names the same id.
+/// The class id of the command for a folder. The package's manifest names
+/// the same id.
 pub const CLASS_ID: u128 = 0x49dc7eb6_1457_487b_a5e3_14715d455b89;
+/// The class id of the command for a Markdown file. The manifest names it
+/// for the three file types. Which class Explorer makes says what the item
+/// is, so this DLL never asks the disk whether a path is a file or a folder.
+pub const DOC_CLASS_ID: u128 = 0x88ddc919_7158_4254_b3c1_e8975ea7c7de;
 /// The program this command starts, beside this DLL.
 pub const TERMINAL_EXE: &str = "terminal.exe";
 
-/// The class id as the manifest writes it: `8-4-4-4-12`, lower case.
+/// The folder command's class id as the manifest writes it.
 pub fn class_id_text() -> String {
-    let hex = format!("{CLASS_ID:032x}");
+    id_text(CLASS_ID)
+}
+
+/// The file command's class id as the manifest writes it.
+pub fn doc_class_id_text() -> String {
+    id_text(DOC_CLASS_ID)
+}
+
+/// A class id in the manifest's form: `8-4-4-4-12`, lower case.
+fn id_text(id: u128) -> String {
+    let hex = format!("{id:032x}");
     format!(
         "{}-{}-{}-{}-{}",
         &hex[..8],
@@ -98,6 +118,46 @@ pub fn arguments_text(folder: &str) -> Option<String> {
     Some(format!("--dir {}", quoted(folder)))
 }
 
+/// The folder that holds `file`, from the path's text alone: all before the
+/// last backslash, and `C:\` for a file at the top of a drive. `None` when
+/// the text has no folder part or no name. Nothing on disk is asked.
+pub fn folder_of_file(file: &str) -> Option<String> {
+    let at = file.rfind('\\')?;
+    let (folder, name) = (&file[..at], &file[at + 1..]);
+    if folder.is_empty() || name.is_empty() {
+        return None;
+    }
+    Some(if folder.ends_with(':') {
+        format!("{folder}\\")
+    } else {
+        folder.to_owned()
+    })
+}
+
+/// The command for a file from Explorer:
+/// `<terminal> --dir <the file's folder> --md <file>`, each path as one
+/// argument. `None` for what [`launch`] refuses and for a path with no
+/// folder part. Every other check is the Terminal's.
+pub fn doc_launch(terminal: &Path, file: &str) -> Option<Command> {
+    // The folder part is checked in `launch`; the name is checked here.
+    if file.chars().any(char::is_control) {
+        return None;
+    }
+    let mut command = launch(terminal, &folder_of_file(file)?)?;
+    command.arg("--md").arg(file);
+    Some(command)
+}
+
+/// The arguments of [`doc_launch`] as one text, for a start through
+/// Explorer: `--dir "<folder>" --md "<file>"`.
+pub fn doc_arguments_text(file: &str) -> Option<String> {
+    if file.chars().any(char::is_control) {
+        return None;
+    }
+    let folder = arguments_text(&folder_of_file(file)?)?;
+    Some(format!("{folder} --md {}", quoted(file)))
+}
+
 /// Starts the Terminal through Explorer, and by the host itself only when
 /// that fails. Returns whether one of the two started it.
 pub fn start_with(through_explorer: impl FnOnce() -> bool, by_host: impl FnOnce() -> bool) -> bool {
@@ -120,6 +180,7 @@ mod com {
     use std::ffi::{c_void, OsString};
     use std::os::windows::ffi::OsStringExt;
     use std::path::{Path, PathBuf};
+    use std::process::Command;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use windows::core::{implement, Error, Interface, Ref, Result, BOOL, GUID, HRESULT, HSTRING};
@@ -146,6 +207,33 @@ mod com {
     };
 
     pub(crate) const CLSID: GUID = GUID::from_u128(super::CLASS_ID);
+    pub(crate) const DOC_CLSID: GUID = GUID::from_u128(super::DOC_CLASS_ID);
+
+    /// What a command opens. The class that Explorer asks for decides it.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Kind {
+        Folder,
+        Document,
+    }
+
+    impl Kind {
+        pub(crate) fn of(clsid: &GUID) -> Option<Kind> {
+            if *clsid == CLSID {
+                Some(Kind::Folder)
+            } else if *clsid == DOC_CLSID {
+                Some(Kind::Document)
+            } else {
+                None
+            }
+        }
+
+        pub(crate) fn clsid(self) -> GUID {
+            match self {
+                Kind::Folder => CLSID,
+                Kind::Document => DOC_CLSID,
+            }
+        }
+    }
 
     /// Command objects alive plus server locks. The host may unload the DLL
     /// only at zero.
@@ -193,9 +281,10 @@ mod com {
         }
     }
 
-    /// The folder Explorer selected: the first item. For a click on a
-    /// folder's background, Explorer passes that folder as the one item.
-    pub(crate) fn folder_of_items(items: Option<&IShellItemArray>) -> Option<String> {
+    /// What Explorer selected: the first item. For a click on a folder's
+    /// background, Explorer passes that folder as the one item. With several
+    /// files selected, the first one opens.
+    pub(crate) fn path_of_first(items: Option<&IShellItemArray>) -> Option<String> {
         let items = items?;
         // SAFETY: plain calls on a live interface.
         unsafe {
@@ -262,6 +351,16 @@ mod com {
         }
     }
 
+    /// Starts `terminal`: through Explorer with the arguments as text, and
+    /// by this host with the command only when that fails. Nothing to tell
+    /// Explorer when no start works.
+    fn start(terminal: &Path, text: Option<String>, command: Option<Command>) {
+        super::start_with(
+            || text.is_some_and(|text| start_through_explorer(terminal, &text).is_ok()),
+            || command.is_some_and(|mut command| command.spawn().is_ok()),
+        );
+    }
+
     /// Shown with a Terminal to start, hidden without one.
     fn state_with(terminal: bool) -> u32 {
         let state = if terminal { ECS_ENABLED } else { ECS_HIDDEN };
@@ -278,13 +377,15 @@ mod com {
     /// lock.
     #[implement(IExplorerCommand, IObjectWithSite)]
     struct OpenTerminal {
+        kind: Kind,
         site: RefCell<Option<IUnknown>>,
     }
 
     impl OpenTerminal {
-        fn new() -> Self {
+        fn new(kind: Kind) -> Self {
             IN_USE.fetch_add(1, Ordering::SeqCst);
             OpenTerminal {
+                kind,
                 site: RefCell::new(None),
             }
         }
@@ -313,7 +414,7 @@ mod com {
         }
 
         fn GetCanonicalName(&self) -> Result<GUID> {
-            Ok(CLSID)
+            Ok(self.kind.clsid())
         }
 
         /// No entry without a Terminal to start, so the menu never points at
@@ -326,21 +427,32 @@ mod com {
             // Take the site out first: the calls below can run a message
             // loop, and Explorer may set the site again meanwhile.
             let site = self.site.borrow().clone();
-            let folder = super::chosen_folder(folder_of_items(items.as_ref()), || {
-                site.and_then(|s| folder_of_site(&s).ok())
-            });
-            if let (Some(folder), Some(terminal)) = (folder, terminal()) {
-                // Nothing to tell Explorer when no start works.
-                super::start_with(
-                    || {
-                        super::arguments_text(&folder)
-                            .is_some_and(|text| start_through_explorer(&terminal, &text).is_ok())
-                    },
-                    || {
-                        super::launch(&terminal, &folder)
-                            .is_some_and(|mut command| command.spawn().is_ok())
-                    },
-                );
+            let Some(terminal) = terminal() else {
+                return Ok(());
+            };
+            match self.kind {
+                Kind::Folder => {
+                    let folder = super::chosen_folder(path_of_first(items.as_ref()), || {
+                        site.and_then(|s| folder_of_site(&s).ok())
+                    });
+                    if let Some(folder) = folder {
+                        start(
+                            &terminal,
+                            super::arguments_text(&folder),
+                            super::launch(&terminal, &folder),
+                        );
+                    }
+                }
+                // A file has no window to fall back on: no item, no start.
+                Kind::Document => {
+                    if let Some(file) = path_of_first(items.as_ref()) {
+                        start(
+                            &terminal,
+                            super::doc_arguments_text(&file),
+                            super::doc_launch(&terminal, &file),
+                        );
+                    }
+                }
             }
             Ok(())
         }
@@ -379,7 +491,9 @@ mod com {
     }
 
     #[implement(IClassFactory)]
-    struct Factory;
+    struct Factory {
+        kind: Kind,
+    }
 
     impl IClassFactory_Impl for Factory_Impl {
         fn CreateInstance(
@@ -397,7 +511,7 @@ mod com {
                 if outer.is_some() {
                     return Err(CLASS_E_NOAGGREGATION.into());
                 }
-                let command: IUnknown = OpenTerminal::new().into();
+                let command: IUnknown = OpenTerminal::new(self.kind).into();
                 command.query(iid, out).ok()
             }
         }
@@ -427,10 +541,10 @@ mod com {
             return E_POINTER;
         }
         *out = std::ptr::null_mut();
-        if *clsid != CLSID {
+        let Some(kind) = Kind::of(&*clsid) else {
             return CLASS_E_CLASSNOTAVAILABLE;
-        }
-        let factory: IClassFactory = Factory.into();
+        };
+        let factory: IClassFactory = Factory { kind }.into();
         factory.query(iid, out)
     }
 
@@ -453,11 +567,11 @@ mod com {
             SHCreateItemFromParsingName, SHCreateShellItemArrayFromShellItem,
         };
 
-        fn factory() -> IClassFactory {
+        fn factory(kind: Kind) -> IClassFactory {
             let mut out = std::ptr::null_mut();
             // SAFETY: valid pointers, and `out` takes one reference.
             unsafe {
-                let hr = DllGetClassObject(&CLSID, &IClassFactory::IID, &mut out);
+                let hr = DllGetClassObject(&kind.clsid(), &IClassFactory::IID, &mut out);
                 assert_eq!(hr, S_OK);
                 IClassFactory::from_raw(out)
             }
@@ -475,9 +589,15 @@ mod com {
         // One test for everything that makes a command object: the count of
         // live objects is one number for the whole DLL.
         #[test]
-        fn the_class_makes_a_command_that_explorer_can_use() {
+        fn each_class_makes_a_command_that_explorer_can_use() {
+            for kind in [Kind::Folder, Kind::Document] {
+                a_command_that_explorer_can_use(kind);
+            }
+        }
+
+        fn a_command_that_explorer_can_use(kind: Kind) {
             assert_eq!(DllCanUnloadNow(), S_OK);
-            let factory = factory();
+            let factory = factory(kind);
             // SAFETY: plain COM calls on objects made here.
             unsafe {
                 let command: IExplorerCommand = factory.CreateInstance(None).unwrap();
@@ -487,7 +607,7 @@ mod com {
                     taken(command.GetTitle(None).unwrap()),
                     super::super::MENU_TEXT
                 );
-                assert_eq!(command.GetCanonicalName().unwrap(), CLSID);
+                assert_eq!(command.GetCanonicalName().unwrap(), kind.clsid());
                 assert_eq!(command.GetFlags().unwrap(), ECF_DEFAULT.0 as u32);
                 assert_eq!(command.GetToolTip(None).unwrap_err().code(), E_NOTIMPL);
                 assert_eq!(command.EnumSubCommands().unwrap_err().code(), E_NOTIMPL);
@@ -505,7 +625,7 @@ mod com {
                     ),
                     None => assert_eq!(command.GetIcon(None).unwrap_err().code(), E_NOTIMPL),
                 }
-                // No folder: nothing starts, and Explorer gets no error.
+                // No item: nothing starts, and Explorer gets no error.
                 command.Invoke(None, None).unwrap();
 
                 let with_site: IObjectWithSite = command.cast().unwrap();
@@ -544,12 +664,28 @@ mod com {
 
         #[test]
         fn another_class_id_gets_no_factory() {
-            let other = GUID::from_u128(super::super::CLASS_ID ^ 1);
-            let mut out = std::ptr::dangling_mut::<c_void>();
-            // SAFETY: valid pointers.
-            let hr = unsafe { DllGetClassObject(&other, &IClassFactory::IID, &mut out) };
-            assert_eq!(hr, CLASS_E_CLASSNOTAVAILABLE);
-            assert!(out.is_null());
+            for id in [
+                super::super::CLASS_ID ^ 1,
+                super::super::DOC_CLASS_ID ^ 1,
+                0,
+            ] {
+                let other = GUID::from_u128(id);
+                assert_eq!(Kind::of(&other), None);
+                let mut out = std::ptr::dangling_mut::<c_void>();
+                // SAFETY: valid pointers.
+                let hr = unsafe { DllGetClassObject(&other, &IClassFactory::IID, &mut out) };
+                assert_eq!(hr, CLASS_E_CLASSNOTAVAILABLE);
+                assert!(out.is_null());
+            }
+        }
+
+        #[test]
+        fn the_class_id_says_what_the_item_is() {
+            assert_ne!(CLSID, DOC_CLSID);
+            assert_eq!(Kind::of(&CLSID), Some(Kind::Folder));
+            assert_eq!(Kind::of(&DOC_CLSID), Some(Kind::Document));
+            assert_eq!(Kind::Folder.clsid(), CLSID);
+            assert_eq!(Kind::Document.clsid(), DOC_CLSID);
         }
 
         #[test]
@@ -573,7 +709,7 @@ mod com {
         }
 
         #[test]
-        fn the_folder_is_the_first_item_explorer_passes() {
+        fn the_path_is_the_first_item_explorer_passes() {
             let folder = std::env::temp_dir().join(format!("shellext test {}", std::process::id()));
             std::fs::create_dir_all(&folder).unwrap();
             let folder = folder.canonicalize().unwrap();
@@ -583,17 +719,31 @@ mod com {
                 .unwrap()
                 .trim_start_matches(r"\\?\")
                 .to_owned();
-            // SAFETY: plain COM calls on objects made here.
-            let found = unsafe {
-                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-                let item: IShellItem =
-                    SHCreateItemFromParsingName(&HSTRING::from(text.as_str()), None).unwrap();
-                let items: IShellItemArray = SHCreateShellItemArrayFromShellItem(&item).unwrap();
-                folder_of_items(Some(&items))
+            // A file in it, as a click on a Markdown file passes one.
+            let file_text = format!(r"{text}\a plan.md");
+            std::fs::write(&file_text, "# Plan\n").unwrap();
+            let first = |path: &str| {
+                // SAFETY: plain COM calls on objects made here.
+                unsafe {
+                    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                    let item: IShellItem =
+                        SHCreateItemFromParsingName(&HSTRING::from(path), None).unwrap();
+                    let items: IShellItemArray =
+                        SHCreateShellItemArrayFromShellItem(&item).unwrap();
+                    path_of_first(Some(&items))
+                }
             };
+            let (found, found_file) = (first(&text), first(&file_text));
+            std::fs::remove_file(&file_text).unwrap();
             std::fs::remove_dir(&folder).unwrap();
             assert_eq!(found.as_deref(), Some(text.as_str()));
-            assert_eq!(folder_of_items(None), None);
+            assert_eq!(found_file.as_deref(), Some(file_text.as_str()));
+            // The file's folder, from the text alone, is the folder made here.
+            assert_eq!(
+                super::super::folder_of_file(&file_text).as_deref(),
+                Some(text.as_str())
+            );
+            assert_eq!(path_of_first(None), None);
         }
 
         #[test]
@@ -614,6 +764,88 @@ mod tests {
     #[test]
     fn the_class_id_text_is_the_manifest_form() {
         assert_eq!(class_id_text(), "49dc7eb6-1457-487b-a5e3-14715d455b89");
+    }
+
+    #[test]
+    fn the_file_commands_class_id_is_its_own() {
+        assert_eq!(doc_class_id_text(), "88ddc919-7158-4254-b3c1-e8975ea7c7de");
+        assert_ne!(CLASS_ID, DOC_CLASS_ID);
+    }
+
+    #[test]
+    fn a_files_folder_comes_from_the_paths_text() {
+        for (file, folder) in [
+            (
+                r"C:\Users\some one\docs\a plan.md",
+                Some(r"C:\Users\some one\docs"),
+            ),
+            // The top of a drive keeps its backslash: `C:` alone is the
+            // drive's current folder, not its top.
+            (r"C:\plan.md", Some(r"C:\")),
+            (r"D:\a\b.c\notes.markdown", Some(r"D:\a\b.c")),
+            // A network path goes on as it is: the Terminal refuses it.
+            (r"\\server\share\plan.md", Some(r"\\server\share")),
+            ("plan.md", None),
+            (r"\plan.md", None),
+            (r"C:\docs\", None),
+            ("", None),
+        ] {
+            assert_eq!(folder_of_file(file).as_deref(), folder, "{file:?}");
+        }
+    }
+
+    #[test]
+    fn a_file_goes_on_as_two_arguments_its_folder_and_itself() {
+        let terminal = Path::new(r"C:\apps\terminal.exe");
+        for (file, folder) in [
+            (
+                r"C:\Users\some one\docs\a plan.md",
+                r"C:\Users\some one\docs",
+            ),
+            (r"C:\plan.md", r"C:\"),
+            (r"D:\a&b ; c\100% %V.mmd", r"D:\a&b ; c"),
+            (r"C:\docs\--md", r"C:\docs"),
+        ] {
+            let command = doc_launch(terminal, file).unwrap();
+            assert_eq!(command.get_program(), terminal.as_os_str());
+            let args: Vec<&OsStr> = command.get_args().collect();
+            assert_eq!(
+                args,
+                [
+                    OsStr::new("--dir"),
+                    OsStr::new(folder),
+                    OsStr::new("--md"),
+                    OsStr::new(file)
+                ],
+                "{file:?}"
+            );
+        }
+        assert_eq!(
+            doc_arguments_text(r"C:\Users\some one\docs\a plan.md").as_deref(),
+            Some(r#"--dir "C:\Users\some one\docs" --md "C:\Users\some one\docs\a plan.md""#)
+        );
+        assert_eq!(
+            doc_arguments_text(r"C:\plan.md").as_deref(),
+            Some(r#"--dir "C:\\" --md "C:\plan.md""#)
+        );
+    }
+
+    #[test]
+    fn no_file_no_folder_part_or_a_control_character_starts_nothing() {
+        let terminal = Path::new(r"C:\apps\terminal.exe");
+        for bad in [
+            "",
+            "plan.md",
+            r"\plan.md",
+            r"C:\docs\",
+            "C:\\docs\\a\0b.md",
+            "C:\\do\ncs\\plan.md",
+            "C:\\docs\\pl\tan.md",
+            "C:\\docs\\plan\u{1b}.md",
+        ] {
+            assert!(doc_launch(terminal, bad).is_none(), "{bad:?}");
+            assert!(doc_arguments_text(bad).is_none(), "{bad:?}");
+        }
     }
 
     #[test]
@@ -757,6 +989,22 @@ mod tests {
                 "{line}"
             );
         }
+        // The two arguments of a file, as the Terminal gets them.
+        for file in [
+            r"C:\Users\some one\My Folder\a plan.md",
+            r"C:\plan.md",
+            r"D:\a&b ^c %TEMP% !x! (y)\100% real.mmd",
+            "C:\\\u{fc}n\u{ef}\\\u{65e5}\u{672c}\u{8a9e}.markdown",
+            r"C:\semi;colon,comma=eq 'single'\--md",
+        ] {
+            let line = format!("terminal.exe {}", doc_arguments_text(file).unwrap());
+            let folder = folder_of_file(file).unwrap();
+            assert_eq!(
+                split(&line),
+                ["terminal.exe", "--dir", folder.as_str(), "--md", file],
+                "{line}"
+            );
+        }
     }
 
     #[test]
@@ -826,11 +1074,23 @@ mod tests {
         let code = source.split("\nmod tests {").next().unwrap();
         let plain: String = code.split_whitespace().collect();
         assert!(plain.contains(
-            "super::start_with(||{super::arguments_text(&folder).is_some_and(|text|start_through_explorer(&terminal,&text).is_ok())},||{super::launch(&terminal,&folder).is_some_and(|mutcommand|command.spawn().is_ok())},);"
+            "super::start_with(||text.is_some_and(|text|start_through_explorer(terminal,&text).is_ok()),||command.is_some_and(|mutcommand|command.spawn().is_ok()),);"
         ));
         assert_eq!(plain.matches("start_through_explorer(").count(), 2);
         assert_eq!(plain.matches(".spawn()").count(), 1);
         assert_eq!(plain.matches("start_with(").count(), 2);
+        // A folder and a file each go to that one start, with their own
+        // arguments in both forms.
+        assert_eq!(plain.matches("start(&terminal,").count(), 2);
+        assert!(plain.contains(
+            "start(&terminal,super::arguments_text(&folder),super::launch(&terminal,&folder),);"
+        ));
+        assert!(plain.contains(
+            "start(&terminal,super::doc_arguments_text(&file),super::doc_launch(&terminal,&file),);"
+        ));
+        // Only a folder falls back on the window's folder.
+        assert_eq!(plain.matches("folder_of_site(").count(), 2);
+        assert!(plain.contains("Kind::Document=>{ifletSome(file)=path_of_first(items.as_ref()){"));
         // The start names the Terminal's full path and no folder to run in.
         assert!(plain.contains(
             "shell.ShellExecute(&BSTR::from(terminal),&VARIANT::from(BSTR::from(arguments)),&no_folder,&open,&normal,)"

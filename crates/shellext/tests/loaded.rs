@@ -16,9 +16,13 @@ use windows::Win32::System::Com::{CoTaskMemFree, IClassFactory};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::Shell::{IExplorerCommand, ECS_ENABLED, ECS_HIDDEN};
 
-/// The id the package's manifest names. Written out here, so a change to the
-/// id in the DLL alone fails this test.
-const CLSID: GUID = GUID::from_u128(0x49dc7eb6_1457_487b_a5e3_14715d455b89);
+/// The ids the package's manifest names: the command for a folder, and the
+/// command for a Markdown file. Written out here, so a change to an id in
+/// the DLL alone fails this test.
+const CLSIDS: [GUID; 2] = [
+    GUID::from_u128(0x49dc7eb6_1457_487b_a5e3_14715d455b89),
+    GUID::from_u128(0x88ddc919_7158_4254_b3c1_e8975ea7c7de),
+];
 
 type GetClassObject =
     unsafe extern "system" fn(*const GUID, *const GUID, *mut *mut c_void) -> HRESULT;
@@ -94,29 +98,33 @@ fn the_loaded_dll_uses_the_terminal_beside_itself() {
         let can_unload: CanUnloadNow =
             std::mem::transmute(GetProcAddress(module, s!("DllCanUnloadNow")).unwrap());
 
-        let mut out = std::ptr::null_mut();
-        assert_eq!(get(&CLSID, &IClassFactory::IID, &mut out), S_OK);
-        let factory = IClassFactory::from_raw(out);
-        let command: IExplorerCommand = factory.CreateInstance(None).unwrap();
+        for clsid in &CLSIDS {
+            std::fs::write(&terminal, b"not a program").unwrap();
+            let mut out = std::ptr::null_mut();
+            assert_eq!(get(clsid, &IClassFactory::IID, &mut out), S_OK);
+            let factory = IClassFactory::from_raw(out);
+            let command: IExplorerCommand = factory.CreateInstance(None).unwrap();
+            assert_eq!(command.GetCanonicalName().unwrap(), *clsid);
 
-        let icon = command.GetIcon(None).unwrap();
-        let icon_path = PathBuf::from(icon.to_string().unwrap());
-        CoTaskMemFree(Some(icon.0 as *const c_void));
-        assert_eq!(
-            icon_path.canonicalize().unwrap(),
-            terminal_full,
-            "the icon is the Terminal beside the DLL"
-        );
-        assert_eq!(command.GetState(None, false).unwrap(), ECS_ENABLED.0 as u32);
+            let icon = command.GetIcon(None).unwrap();
+            let icon_path = PathBuf::from(icon.to_string().unwrap());
+            CoTaskMemFree(Some(icon.0 as *const c_void));
+            assert_eq!(
+                icon_path.canonicalize().unwrap(),
+                terminal_full,
+                "the icon is the Terminal beside the DLL"
+            );
+            assert_eq!(command.GetState(None, false).unwrap(), ECS_ENABLED.0 as u32);
 
-        // Without the Terminal the entry hides.
-        std::fs::remove_file(&terminal).unwrap();
-        assert_eq!(command.GetState(None, false).unwrap(), ECS_HIDDEN.0 as u32);
-        assert_eq!(command.GetIcon(None).unwrap_err().code(), E_NOTIMPL);
+            // Without the Terminal the entry hides.
+            std::fs::remove_file(&terminal).unwrap();
+            assert_eq!(command.GetState(None, false).unwrap(), ECS_HIDDEN.0 as u32);
+            assert_eq!(command.GetIcon(None).unwrap_err().code(), E_NOTIMPL);
 
-        drop(command);
-        drop(factory);
-        assert_eq!(can_unload(), S_OK, "nothing holds the DLL any more");
+            drop(command);
+            drop(factory);
+            assert_eq!(can_unload(), S_OK, "nothing holds the DLL any more");
+        }
         FreeLibrary(module).unwrap();
     }
     std::fs::remove_dir_all(&folder).unwrap();

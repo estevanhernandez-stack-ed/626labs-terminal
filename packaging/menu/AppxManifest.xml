@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  The package that names the "Open in 626 Terminal" command for the Windows 11
-  right-click menu. It holds this manifest and two logos, nothing else: the
+  The package that names the "Open in 626 Terminal" commands for the Windows 11
+  right-click menu: one for a folder, one for a Markdown file. It holds this manifest and two logos, nothing else: the
   files it names (shellext.dll, terminal.exe) are the ones the installer put
   on disk, in the folder the Agent gives at registration.
 
@@ -52,7 +52,7 @@
       <uap:VisualElements
         AppListEntry="none"
         DisplayName="626 Labs Terminal"
-        Description="Open a folder in the 626 Labs Terminal"
+        Description="Open a folder or a Markdown file in the 626 Labs Terminal"
         BackgroundColor="transparent"
         Square150x150Logo="Assets\logo150.png"
         Square44x44Logo="Assets\logo44.png">
@@ -68,6 +68,18 @@
             <desktop5:ItemType Type="Directory\Background">
               <desktop5:Verb Id="Open626Terminal" Clsid="49dc7eb6-1457-487b-a5e3-14715d455b89" />
             </desktop5:ItemType>
+            <!-- A Markdown file: the three types the Terminal's panel opens.
+                 A class of its own, so the class says that the item is a
+                 file and the DLL asks the disk nothing. -->
+            <desktop5:ItemType Type=".md">
+              <desktop5:Verb Id="Open626TerminalFile" Clsid="88ddc919-7158-4254-b3c1-e8975ea7c7de" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".markdown">
+              <desktop5:Verb Id="Open626TerminalFile" Clsid="88ddc919-7158-4254-b3c1-e8975ea7c7de" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".mmd">
+              <desktop5:Verb Id="Open626TerminalFile" Clsid="88ddc919-7158-4254-b3c1-e8975ea7c7de" />
+            </desktop5:ItemType>
           </desktop4:FileExplorerContextMenus>
         </desktop4:Extension>
         <!-- A surrogate server: Windows loads the DLL in a host process of
@@ -76,6 +88,7 @@
           <com:ComServer>
             <com:SurrogateServer DisplayName="626 Labs Terminal">
               <com:Class Id="49dc7eb6-1457-487b-a5e3-14715d455b89" Path="shellext.dll" ThreadingModel="STA" />
+              <com:Class Id="88ddc919-7158-4254-b3c1-e8975ea7c7de" Path="shellext.dll" ThreadingModel="STA" />
             </com:SurrogateServer>
           </com:ComServer>
         </com:Extension>

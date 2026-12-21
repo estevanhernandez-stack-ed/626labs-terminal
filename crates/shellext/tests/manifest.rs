@@ -41,24 +41,77 @@ fn values(attribute: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_manifest_names_the_dlls_class() {
-    let id = shellext::class_id_text();
+fn the_manifest_names_the_dlls_classes() {
+    let (folder, file) = (shellext::class_id_text(), shellext::doc_class_id_text());
+    assert_ne!(folder, file);
     assert_eq!(
         values("Clsid"),
-        [id.clone(), id.clone()],
-        "the two menu entries"
+        [
+            folder.as_str(),
+            folder.as_str(),
+            file.as_str(),
+            file.as_str(),
+            file.as_str()
+        ],
+        "two entries for a folder, then three for a file"
     );
-    assert!(
-        manifest().contains(&format!(
-            r#"<com:Class Id="{id}" Path="shellext.dll" ThreadingModel="STA" />"#
-        )),
-        "the class is this DLL, called on one thread"
-    );
+    let text = manifest();
+    assert_eq!(text.matches("<com:Class ").count(), 2);
+    for id in [&folder, &file] {
+        assert!(
+            text.contains(&format!(
+                r#"<com:Class Id="{id}" Path="shellext.dll" ThreadingModel="STA" />"#
+            )),
+            "the class is this DLL, called on one thread"
+        );
+    }
 }
 
+/// The entry types, each with the class its verb names. The type decides
+/// the class, and the class decides what the DLL takes the item for: a file
+/// type with the folder's class would open a file as a folder.
 #[test]
-fn the_entry_is_for_a_folder_and_a_folders_background_only() {
-    assert_eq!(values("Type"), ["Directory", r"Directory\Background"]);
+fn a_folder_gets_the_folder_class_and_a_markdown_file_the_file_class() {
+    assert_eq!(
+        values("Type"),
+        [
+            "Directory",
+            r"Directory\Background",
+            ".md",
+            ".markdown",
+            ".mmd"
+        ]
+    );
+    let (folder, file) = (shellext::class_id_text(), shellext::doc_class_id_text());
+    let text: String = manifest().split_whitespace().collect();
+    for (kind, verb, id) in [
+        ("Directory", "Open626Terminal", &folder),
+        (r"Directory\Background", "Open626Terminal", &folder),
+        (".md", "Open626TerminalFile", &file),
+        (".markdown", "Open626TerminalFile", &file),
+        (".mmd", "Open626TerminalFile", &file),
+    ] {
+        let entry = format!(
+            r#"<desktop5:ItemTypeType="{kind}"><desktop5:VerbId="{verb}"Clsid="{id}"/></desktop5:ItemType>"#
+        );
+        assert_eq!(text.matches(&entry).count(), 1, "{kind}");
+    }
+    assert_eq!(text.matches("<desktop5:ItemType").count(), 5);
+    assert_eq!(text.matches("<desktop5:Verb").count(), 5);
+}
+
+/// The file types in the menu are the ones the Terminal's panel opens, no
+/// more and no fewer.
+#[test]
+fn the_file_types_are_the_terminals() {
+    let terminal: String = include_str!("../../../apps/terminal/src/doc.rs")
+        .split_whitespace()
+        .collect();
+    assert!(terminal.contains(
+        r#"constTYPES:[(&str,Kind);3]=[(".md",Kind::Markdown),(".markdown",Kind::Markdown),(".mmd",Kind::Diagram),];"#
+    ));
+    let types = values("Type");
+    assert_eq!(types[2..], [".md", ".markdown", ".mmd"]);
 }
 
 #[test]
