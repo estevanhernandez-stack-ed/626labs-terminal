@@ -304,6 +304,30 @@
     );
   }
 
+  // Ctrl+Shift+C. Ctrl+C alone stays the shell's interrupt.
+  function isCopyKey(e) {
+    return (
+      e.type === "keydown" &&
+      e.ctrlKey &&
+      e.shiftKey &&
+      !e.altKey &&
+      !e.metaKey &&
+      e.key.toLowerCase() === "c"
+    );
+  }
+
+  // Copies the selected text of a tab. xterm answers the page's own copy
+  // event with its selection; the clipboard call is for a web view that
+  // refuses that command. With nothing selected the clipboard stays as it
+  // is.
+  function copySelection(term) {
+    if (!term.hasSelection()) return;
+    if (document.execCommand("copy")) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(term.getSelection()).catch(function () {});
+    }
+  }
+
   function runKey(which) {
     if (which === "new") newTab(null);
     else if (which === "close") {
@@ -424,6 +448,13 @@
         if (tab.id !== null && !tab.exited) {
           invoke("pty_paste_key", { id: tab.id });
         }
+        return false;
+      }
+      // Copy is not typing: nothing goes to the shell, and the tab's marks
+      // stay as they are.
+      if (isCopyKey(e)) {
+        e.preventDefault();
+        copySelection(term);
         return false;
       }
       return isTabKey(e) === null;
