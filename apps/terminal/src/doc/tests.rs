@@ -575,7 +575,10 @@ fn html_enters_the_page_in_two_places_only() {
     let clip = packed(include_str!("../../ui/clip.js"));
     assert_eq!(clip.matches("innerHTML").count(), 1);
     assert!(clip.contains("functionmade(holder,text){return{html:holder.innerHTML,text:text};}"));
-    for js in [&doc, &diagram, &main, &paths, &clip] {
+    // quote.js shows a quote as text and makes no HTML.
+    let quote = packed(include_str!("../../ui/quote.js"));
+    assert_eq!(quote.matches("innerHTML").count(), 0);
+    for js in [&doc, &diagram, &main, &paths, &clip, &quote] {
         for word in [
             "insertAdjacentHTML",
             "outerHTML",
@@ -646,7 +649,7 @@ fn diagrams_are_drawn_in_strict_mode_from_the_bundled_file_only() {
     let page = packed(include_str!("../../ui/index.html"));
     assert!(!page.contains("mermaid"));
     assert!(page.contains(
-        "<scriptsrc=\"diagram.js\"></script><scriptsrc=\"clip.js\"></script><scriptsrc=\"doc.js\"></script><scriptsrc=\"paths.js\"></script><scriptsrc=\"main.js\"></script>"
+        "<scriptsrc=\"diagram.js\"></script><scriptsrc=\"clip.js\"></script><scriptsrc=\"quote.js\"></script><scriptsrc=\"doc.js\"></script><scriptsrc=\"paths.js\"></script><scriptsrc=\"main.js\"></script>"
     ));
     let conf = include_str!("../../tauri.conf.json");
     assert!(conf.contains(
@@ -693,7 +696,7 @@ fn the_panel_asks_rust_for_every_file() {
     // The three commands exist under those names.
     let main = packed(include_str!("../main.rs"));
     assert!(main.contains(
-        "startup_info,doc_open,doc_link,doc_stamp,doc_paths,doc_pick,doc_web,doc_web_open,doc_list,doc_source,"
+        "startup_info,doc_open,doc_link,doc_stamp,doc_paths,doc_pick,doc_web,doc_web_open,doc_list,doc_source,doc_quote,"
     ));
     assert!(main.contains("fndoc_open(path:String,base:Option<String>)->Result<doc::View,String>"));
     assert!(main.contains(
@@ -994,4 +997,100 @@ fn a_tab_is_told_its_number_before_its_shell_starts() {
     assert!(mdv.contains("constFOLDER:[&str;3]=[\".626labs\",\"terminal\",\"bin\"];"));
     assert!(mdv.contains("ifreal!=want{returnNone;}"));
     assert!(mdv.contains("if!parts.iter().any(|p|p==folder){parts.push(folder.to_path_buf());}"));
+}
+
+#[test]
+fn a_quote_reaches_the_shell_through_rust_only() {
+    let raw = include_str!("../../ui/quote.js");
+    let js = packed(raw);
+    // One call to Rust, with the pieces. The tab's own number, the folder
+    // it started in, and what the terminal says about paste mode.
+    assert_eq!(raw.matches("invoke(").count(), 1);
+    assert_eq!(raw.matches("\"doc_").count(), 1);
+    assert!(js.contains(
+        "parts.invoke(\"doc_quote\",{id:tab.id,folder:tab.folder||null,bracketed:parts.bracketed(tab),quotes:pieces,}).then("
+    ));
+    assert!(
+        js.contains("return{path:q.path,first:q.first,last:q.last,text:q.text,comment:q.comment};")
+    );
+    // The script writes to no shell and holds no key of its own: no paste
+    // mark, no line end, no escape.
+    for word in [
+        "pty_write",
+        "pty_paste",
+        "term.",
+        ".paste(",
+        ".input(",
+        "onData",
+        "\\r",
+        "\\n",
+        "\\x",
+        "\\u001",
+        "\\t",
+        "[200~",
+        "[201~",
+    ] {
+        assert!(!raw.contains(word), "{word}");
+    }
+    // A piece is the plain text of a selection inside the file's text, and
+    // it shows as text.
+    assert!(js.contains(
+        "vardata=window.DocClip.selection(parts.body);vartext=data?String(data.text):\"\";if(!text.trim())returnparts.say("
+    ));
+    assert!(js.contains("row.appendChild(el(\"div\",\"doc-quote-text\",q.text));"));
+    assert!(js.contains("if(text!==undefined)e.textContent=text;"));
+    // The one attribute it reads is the line that Rust wrote on a block.
+    assert_eq!(js.matches("getAttribute(").count(), 1);
+    assert!(js.contains("varn=parseInt(mark.getAttribute(\"data-line\"),10);if(!(n>=1))continue;"));
+    // The limits are the ones Rust holds.
+    assert!(js.contains("varMAX_QUOTES=20;varMAX_TEXT=2000;varMAX_COMMENT=500;"));
+    assert_eq!(
+        (
+            crate::quote::MAX_QUOTES,
+            crate::quote::MAX_TEXT,
+            crate::quote::MAX_COMMENT
+        ),
+        (20, 2000, 500)
+    );
+    assert!(js.contains("comment.maxLength=MAX_COMMENT;"));
+    // After the text is in, the list is empty and the keys go to the tab.
+    assert!(js.contains("quotes=[];draw();parts.say("));
+    assert!(js.contains(
+        "form===\"line\"?\"Inthetab,asoneline.NothingissentuntilyoupressEnter.\":\"Inthetab.NothingissentuntilyoupressEnter.\",true);parts.focusShell(tab);"
+    ));
+
+    // The panel makes one list for a tab and gives it the selection of the
+    // file on show. It names no command for it and writes to no shell.
+    let doc = include_str!("../../ui/doc.js");
+    assert!(!doc.contains("doc_quote") && !doc.contains("term.") && !doc.contains("pty_"));
+    let doc = packed(doc);
+    assert_eq!(doc.matches("window.DocQuote.make(").count(), 1);
+    assert!(doc.contains(
+        "varquotes=window.DocQuote.make(tab,{body:body,invoke:hooks.invoke,bracketed:hooks.bracketed,focusShell:hooks.focusShell,say:function(text,ok){if(ok)note(doc,text);elsesetStatus(doc,text);},});panel.appendChild(quotes.el);"
+    ));
+    assert_eq!(doc.matches("quotes.add(").count(), 1);
+    assert!(doc.contains(
+        "quoteBtn.addEventListener(\"click\",function(){hideCopy(doc);hideList(doc);quotes.add(doc.view);});"
+    ));
+    assert!(doc.contains("doc.quoteBtn.disabled=!view;"));
+    // Paste mode comes from the terminal's own state, as true or false.
+    let main = include_str!("../../ui/main.js");
+    assert!(!main.contains("doc_quote"));
+    let main = packed(main);
+    assert!(
+        main.contains("bracketed:function(tab){returntab.term.modes.bracketedPasteMode===true;},")
+    );
+    // The list is under the text, and gives way to the file list.
+    let css = packed(include_str!("../../ui/style.css"));
+    assert!(css.contains(".doc-quotes[hidden],.doc-list:not([hidden])~.doc-quotes{display:none;}"));
+
+    // Rust: the text is built first, the tab is marked as typed in, and
+    // then the bytes go to the shell. Two places write what the window
+    // asks for: the keys, and this.
+    let rust = packed(include_str!("../main.rs"));
+    assert!(rust.contains(
+        "fndoc_quote(sessions:State<'_,Sessions>,approvals:State<'_,approval::Approvals>,id:u32,folder:Option<String>,bracketed:bool,quotes:Vec<quote::Quote>,)->Result<quote::Form,String>{letmade=quote::build(folder.as_deref(),&quotes,bracketed).map_err(|r|r.message().to_owned())?;approvals.0.lock().map_err(|_|\"approvalsareunavailable\")?.on_typed(id);sessions.write(id,made.text.as_bytes()).map_err(|_|\"Thattabhasnoshell.\".to_owned())?;Ok(made.form)}"
+    ));
+    assert_eq!(rust.matches("sessions.write(").count(), 3);
+    assert_eq!(rust.matches("quote::build(").count(), 1);
 }

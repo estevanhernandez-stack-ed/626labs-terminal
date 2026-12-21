@@ -31,7 +31,7 @@
   var NOTE_MS = 2000;
   var panels = 0;
 
-  var hooks = null; // { invoke, refit, active, focusShell }
+  var hooks = null; // { invoke, refit, active, focusShell, bracketed }
   var width = WIDTH_DEFAULT;
 
   function readWidth() {
@@ -101,6 +101,7 @@
     doc.name.textContent = view ? view.name : "Markdown";
     doc.name.title = view ? view.path : "";
     doc.copyBtn.disabled = !view;
+    doc.quoteBtn.disabled = !view;
     doc.back.disabled = doc.index <= 0;
     doc.forward.disabled = doc.index >= doc.history.length - 1;
   }
@@ -594,7 +595,10 @@
     var copyBtn = button("doc-copy", "Copy this file's text", "Copy");
     copyBtn.setAttribute("aria-expanded", "false");
     copyBtn.disabled = true;
+    var quoteBtn = button("doc-quote-add", "Quote the selected text for this tab", "Quote");
+    quoteBtn.disabled = true;
     head.appendChild(name);
+    head.appendChild(quoteBtn);
     head.appendChild(copyBtn);
     head.appendChild(listBtn);
     var copyBar = el("div", "doc-copybar");
@@ -680,6 +684,20 @@
     panel.appendChild(status);
     panel.appendChild(confirm);
     panel.appendChild(body);
+    // The quotes for the tab: a list under the text, made by quote.js. It
+    // stays when another file shows, so one message can hold a review of
+    // several files.
+    var quotes = window.DocQuote.make(tab, {
+      body: body,
+      invoke: hooks.invoke,
+      bracketed: hooks.bracketed,
+      focusShell: hooks.focusShell,
+      say: function (text, ok) {
+        if (ok) note(doc, text);
+        else setStatus(doc, text);
+      },
+    });
+    panel.appendChild(quotes.el);
     tab.pane.appendChild(divider);
     tab.pane.appendChild(panel);
 
@@ -714,6 +732,7 @@
       count: count,
       rows: rows,
       copyBtn: copyBtn,
+      quoteBtn: quoteBtn,
       copyBar: copyBar,
       copyFormatted: copyFormattedBtn,
       copySource: copySourceBtn,
@@ -759,6 +778,13 @@
     });
     copyFormattedBtn.addEventListener("click", function () {
       copyFormatted(tab);
+    });
+    // The selection in the text goes into the list of quotes. The list is
+    // under the text, so the two bars at the top close first.
+    quoteBtn.addEventListener("click", function () {
+      hideCopy(doc);
+      hideList(doc);
+      quotes.add(doc.view);
     });
     copySourceBtn.addEventListener("click", function () {
       copySource(tab);
