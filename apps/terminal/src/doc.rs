@@ -11,7 +11,9 @@
 //! A link inside a file has one more rule: it must stay under the folder
 //! the file belongs to (see [`link_scope`]).
 //!
-//! Opening shows the file. Nothing in it runs, and nothing is written.
+//! Opening shows the file. Nothing in it runs, and nothing is written. The
+//! one place that writes a file is the editor's save (`edit.rs`), and it
+//! reads the file through the same checks first.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -190,7 +192,7 @@ pub struct Stamp {
     pub len: u64,
 }
 
-fn stamp_of(meta: &std::fs::Metadata) -> Stamp {
+pub(crate) fn stamp_of(meta: &std::fs::Metadata) -> Stamp {
     let modified_ms = meta
         .modified()
         .ok()
@@ -213,9 +215,31 @@ pub struct Loaded {
     pub stamp: Stamp,
 }
 
+/// A file that passed every check, as its bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Raw {
+    /// The real path, links resolved.
+    pub path: PathBuf,
+    pub kind: Kind,
+    pub bytes: Vec<u8>,
+    pub stamp: Stamp,
+    pub read_only: bool,
+}
+
 /// Opens a file for the panel. `base` is the folder a path with no drive is
 /// read from. With `root`, the real file must be below that folder.
 pub fn open(base: Option<&str>, raw: &str, root: Option<&str>) -> Result<Loaded, Refusal> {
+    let raw = read(base, raw, root)?;
+    Ok(Loaded {
+        path: raw.path,
+        kind: raw.kind,
+        text: text_of(raw.bytes)?,
+        stamp: raw.stamp,
+    })
+}
+
+/// Every check of [`open`], and the file's bytes as they are on disk.
+pub(crate) fn read(base: Option<&str>, raw: &str, root: Option<&str>) -> Result<Raw, Refusal> {
     let asked = check_text(base, raw)?;
     // Only now touch the disk.
     let path = real(&asked)?;
@@ -242,23 +266,29 @@ pub fn open(base: Option<&str>, raw: &str, root: Option<&str>) -> Result<Loaded,
     if bytes.len() as u64 > MAX_BYTES {
         return Err(Refusal::TooLarge);
     }
-    Ok(Loaded {
+    Ok(Raw {
         path,
         kind,
-        text: text_of(bytes)?,
+        bytes,
         stamp: stamp_of(&meta),
+        read_only: meta.permissions().readonly(),
     })
 }
 
 /// UTF-8 text, with a byte order mark cut off. Anything else is not text.
 fn text_of(bytes: Vec<u8>) -> Result<String, Refusal> {
+    decode(bytes).map(|(_, text)| text)
+}
+
+/// As [`text_of`], and whether the file started with a byte order mark.
+pub(crate) fn decode(bytes: Vec<u8>) -> Result<(bool, String), Refusal> {
     let text = String::from_utf8(bytes).map_err(|_| Refusal::NotText)?;
     if text.contains('\0') {
         return Err(Refusal::NotText);
     }
     Ok(match text.strip_prefix('\u{feff}') {
-        Some(rest) => rest.to_owned(),
-        None => text,
+        Some(rest) => (true, rest.to_owned()),
+        None => (false, text),
     })
 }
 

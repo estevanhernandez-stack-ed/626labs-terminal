@@ -578,7 +578,10 @@ fn html_enters_the_page_in_two_places_only() {
     // quote.js shows a quote as text and makes no HTML.
     let quote = packed(include_str!("../../ui/quote.js"));
     assert_eq!(quote.matches("innerHTML").count(), 0);
-    for js in [&doc, &diagram, &main, &paths, &clip, &quote] {
+    // edit.js holds a file's text in a text box, as its value.
+    let edit = packed(include_str!("../../ui/edit.js"));
+    assert_eq!(edit.matches("innerHTML").count(), 0);
+    for js in [&doc, &diagram, &main, &paths, &clip, &quote, &edit] {
         for word in [
             "insertAdjacentHTML",
             "outerHTML",
@@ -649,7 +652,7 @@ fn diagrams_are_drawn_in_strict_mode_from_the_bundled_file_only() {
     let page = packed(include_str!("../../ui/index.html"));
     assert!(!page.contains("mermaid"));
     assert!(page.contains(
-        "<scriptsrc=\"diagram.js\"></script><scriptsrc=\"clip.js\"></script><scriptsrc=\"quote.js\"></script><scriptsrc=\"doc.js\"></script><scriptsrc=\"paths.js\"></script><scriptsrc=\"main.js\"></script>"
+        "<scriptsrc=\"diagram.js\"></script><scriptsrc=\"clip.js\"></script><scriptsrc=\"quote.js\"></script><scriptsrc=\"edit.js\"></script><scriptsrc=\"doc.js\"></script><scriptsrc=\"paths.js\"></script><scriptsrc=\"main.js\"></script>"
     ));
     let conf = include_str!("../../tauri.conf.json");
     assert!(conf.contains(
@@ -696,7 +699,7 @@ fn the_panel_asks_rust_for_every_file() {
     // The three commands exist under those names.
     let main = packed(include_str!("../main.rs"));
     assert!(main.contains(
-        "startup_info,doc_open,doc_link,doc_stamp,doc_paths,doc_pick,doc_web,doc_web_open,doc_list,doc_source,doc_quote,"
+        "startup_info,doc_open,doc_link,doc_stamp,doc_paths,doc_pick,doc_web,doc_web_open,doc_list,doc_source,doc_quote,doc_edit_start,doc_edit_save,doc_edit_both,doc_unsaved,"
     ));
     assert!(main.contains("fndoc_open(path:String,base:Option<String>)->Result<doc::View,String>"));
     assert!(main.contains(
@@ -1072,7 +1075,7 @@ fn a_quote_reaches_the_shell_through_rust_only() {
     assert!(doc.contains(
         "quoteBtn.addEventListener(\"click\",function(){hideCopy(doc);hideList(doc);quotes.add(doc.view);});"
     ));
-    assert!(doc.contains("doc.quoteBtn.disabled=!view;"));
+    assert!(doc.contains("doc.quoteBtn.disabled=!view||doc.editing;"));
     // Paste mode comes from the terminal's own state, as true or false.
     let main = include_str!("../../ui/main.js");
     assert!(!main.contains("doc_quote"));

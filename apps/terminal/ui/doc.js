@@ -31,7 +31,7 @@
   var NOTE_MS = 2000;
   var panels = 0;
 
-  var hooks = null; // { invoke, refit, active, focusShell, bracketed }
+  var hooks = null; // { invoke, refit, active, focusShell, bracketed, unsaved }
   var width = WIDTH_DEFAULT;
 
   function readWidth() {
@@ -100,8 +100,12 @@
     var view = doc.view;
     doc.name.textContent = view ? view.name : "Markdown";
     doc.name.title = view ? view.path : "";
-    doc.copyBtn.disabled = !view;
-    doc.quoteBtn.disabled = !view;
+    // The Copy and Quote buttons work on the formatted text. The editor
+    // shows the source in its place.
+    doc.copyBtn.disabled = !view || doc.editing;
+    doc.quoteBtn.disabled = !view || doc.editing;
+    doc.editBtn.disabled = !view;
+    doc.editBtn.setAttribute("aria-pressed", doc.editing ? "true" : "false");
     doc.back.disabled = doc.index <= 0;
     doc.forward.disabled = doc.index >= doc.history.length - 1;
   }
@@ -212,9 +216,28 @@
     setShown(tab, true);
   }
 
+  // Another file is about to take the panel, or the tab is to close.
+  // Unsaved text in the editor asks first: `then` runs when the edit is
+  // over, `stay` when the person keeps it.
+  function leave(tab, then, stay) {
+    var doc = tab.doc;
+    if (!doc.edit.active()) {
+      then();
+      return;
+    }
+    setShown(tab, true);
+    doc.edit.leave(then, stay);
+  }
+
+  function unsaved(tab) {
+    return !!tab.doc && tab.doc.edit.unsaved();
+  }
+
   function open(tab, path, base) {
-    ask(tab, "doc_open", { path: String(path), base: base || null }, function (view) {
-      arrive(tab, view);
+    leave(tab, function () {
+      ask(tab, "doc_open", { path: String(path), base: base || null }, function (view) {
+        arrive(tab, view);
+      });
     });
   }
 
@@ -498,6 +521,14 @@
   function pick(tab) {
     var doc = tab.doc;
     if (doc.picking) return;
+    leave(tab, function () {
+      picked(tab);
+    });
+  }
+
+  function picked(tab) {
+    var doc = tab.doc;
+    if (doc.picking) return;
     doc.picking = true;
     hooks.invoke("doc_pick", { folder: tab.folder || null }).then(
       function (view) {
@@ -525,11 +556,13 @@
     var doc = tab.doc;
     var to = doc.index + delta;
     if (to < 0 || to >= doc.history.length) return;
-    keepScroll(doc);
-    var entry = doc.history[to];
-    ask(tab, "doc_open", { path: entry.path, base: null }, function (view) {
-      doc.index = to;
-      draw(doc, view, entry.scroll);
+    leave(tab, function () {
+      keepScroll(doc);
+      var entry = doc.history[to];
+      ask(tab, "doc_open", { path: entry.path, base: null }, function (view) {
+        doc.index = to;
+        draw(doc, view, entry.scroll);
+      });
     });
   }
 
@@ -587,6 +620,11 @@
     var back = button("doc-back", "Back (Alt+Left)", "\u2039");
     var forward = button("doc-forward", "Forward (Alt+Right)", "\u203a");
     var name = el("span", "doc-name", "Markdown");
+    var dot = el("span", "doc-dot", "\u25cf");
+    dot.hidden = true;
+    dot.title = "Unsaved text";
+    dot.setAttribute("role", "img");
+    dot.setAttribute("aria-label", "Unsaved text");
     var close = button("doc-close", "Hide the panel (Ctrl+Shift+M)", "\u00d7");
     head.appendChild(back);
     head.appendChild(forward);
@@ -597,7 +635,12 @@
     copyBtn.disabled = true;
     var quoteBtn = button("doc-quote-add", "Quote the selected text for this tab", "Quote");
     quoteBtn.disabled = true;
+    var editBtn = button("doc-edit-on", "Edit this file's text", "Edit");
+    editBtn.setAttribute("aria-pressed", "false");
+    editBtn.disabled = true;
+    head.appendChild(dot);
     head.appendChild(name);
+    head.appendChild(editBtn);
     head.appendChild(quoteBtn);
     head.appendChild(copyBtn);
     head.appendChild(listBtn);
@@ -698,6 +741,37 @@
       },
     });
     panel.appendChild(quotes.el);
+    // The editor: a text box in the place of the formatted text, made by
+    // edit.js. Rust reads and writes the file.
+    function done() {
+      if (doc.view) reload(tab);
+      doc.body.focus();
+    }
+    var edit = window.DocEdit.make(tab, {
+      invoke: hooks.invoke,
+      mode: function (on) {
+        doc.editing = on;
+        panel.classList.toggle("editing", on);
+        if (on) {
+          closeWeb(doc);
+          hideList(doc);
+          hideCopy(doc);
+        }
+        drawHead(doc);
+      },
+      changed: function (on) {
+        dot.hidden = !on;
+        hooks.unsaved(tab, on);
+      },
+      done: done,
+      say: function (text) {
+        setStatus(doc, text);
+      },
+      focus: function () {
+        doc.body.focus();
+      },
+    });
+    panel.insertBefore(edit.el, quotes.el);
     tab.pane.appendChild(divider);
     tab.pane.appendChild(panel);
 
@@ -733,6 +807,9 @@
       rows: rows,
       copyBtn: copyBtn,
       quoteBtn: quoteBtn,
+      editBtn: editBtn,
+      edit: edit,
+      editing: false,
       copyBar: copyBar,
       copyFormatted: copyFormattedBtn,
       copySource: copySourceBtn,
@@ -788,6 +865,12 @@
     });
     copySourceBtn.addEventListener("click", function () {
       copySource(tab);
+    });
+    // Edit is a switch: on, the box shows; off, the formatted text is back
+    // (after the ask, when there is unsaved text).
+    editBtn.addEventListener("click", function () {
+      if (edit.active()) edit.leave(done);
+      else edit.start(doc.view);
     });
     // Ctrl+C on a selection in the text: the clean forms, not the web
     // view's own. With no selection in the text, nothing changes.
@@ -942,5 +1025,13 @@
     setInterval(check, CHECK_MS);
   }
 
-  window.DocPanel = { init: init, attach: attach, open: open, pick: pick, toggle: toggle };
+  window.DocPanel = {
+    init: init,
+    attach: attach,
+    open: open,
+    pick: pick,
+    toggle: toggle,
+    unsaved: unsaved,
+    leave: leave,
+  };
 })();
