@@ -1,0 +1,170 @@
+//! Ctrl+V in a tab, with a screenshot on the clipboard.
+//!
+//! The Terminal has no paste of its own: Ctrl+V goes to the program in the
+//! tab as the Ctrl+V key, and the program pastes (PowerShell reads the
+//! clipboard itself). Claude Code takes an image from the clipboard on
+//! another key on Windows, Alt+V, which nobody finds by chance.
+//!
+//! So when the clipboard holds an image and no text, Ctrl+V goes on as
+//! Alt+V. The program reads the clipboard itself; the Terminal never reads
+//! the image, keeps no copy of it and writes no file. With text on the
+//! clipboard, or with nothing, Ctrl+V goes on as before.
+
+/// What Ctrl+V has always sent: the Ctrl+V key.
+pub const CTRL_V: &str = "\x16";
+/// The Alt+V key, as xterm.js sends it: Escape, then `v`. Claude Code's
+/// key for "paste image from clipboard" on Windows.
+pub const IMAGE_KEY: &str = "\x1bv";
+
+/// Clipboard formats, by their Windows numbers.
+const CF_TEXT: u32 = 1;
+const CF_BITMAP: u32 = 2;
+const CF_DIB: u32 = 8;
+const CF_UNICODETEXT: u32 = 13;
+/// A screenshot has one of these. Windows makes each from the other.
+pub const IMAGE_FORMATS: [u32; 2] = [CF_BITMAP, CF_DIB];
+pub const TEXT_FORMATS: [u32; 2] = [CF_TEXT, CF_UNICODETEXT];
+
+/// What kinds of content the clipboard holds now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Held {
+    pub image: bool,
+    pub text: bool,
+}
+
+/// The key to send for Ctrl+V. The image key only for an image alone: a
+/// copy from a document can hold a picture beside its text, and the text is
+/// what the person means then.
+pub fn key_for(held: Held) -> &'static str {
+    if held.image && !held.text {
+        IMAGE_KEY
+    } else {
+        CTRL_V
+    }
+}
+
+/// What the clipboard holds, from a question that `has` answers for each
+/// format.
+pub fn held_with(has: impl Fn(u32) -> bool) -> Held {
+    Held {
+        image: IMAGE_FORMATS.iter().any(|f| has(*f)),
+        text: TEXT_FORMATS.iter().any(|f| has(*f)),
+    }
+}
+
+/// What the clipboard holds now. It asks Windows which formats are there
+/// and never opens the clipboard or reads its content.
+#[cfg(windows)]
+pub fn held() -> Held {
+    #[link(name = "user32")]
+    extern "system" {
+        fn IsClipboardFormatAvailable(format: u32) -> i32;
+    }
+    // SAFETY: the call takes a number and gives a number back.
+    held_with(|format| unsafe { IsClipboardFormatAvailable(format) } != 0)
+}
+
+#[cfg(not(windows))]
+pub fn held() -> Held {
+    Held {
+        image: false,
+        text: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_image_alone_gets_the_image_key() {
+        let key = |image, text| key_for(Held { image, text });
+        assert_eq!(key(true, false), IMAGE_KEY);
+        assert_eq!(key(true, true), CTRL_V);
+        assert_eq!(key(false, true), CTRL_V);
+        assert_eq!(key(false, false), CTRL_V);
+    }
+
+    #[test]
+    fn the_keys_are_ctrl_v_and_alt_v() {
+        assert_eq!(CTRL_V.as_bytes(), [0x16]);
+        assert_eq!(IMAGE_KEY.as_bytes(), [0x1b, b'v']);
+    }
+
+    #[test]
+    fn the_formats_are_the_windows_numbers() {
+        // CF_BITMAP and CF_DIB; CF_TEXT and CF_UNICODETEXT.
+        assert_eq!(IMAGE_FORMATS, [2, 8]);
+        assert_eq!(TEXT_FORMATS, [1, 13]);
+    }
+
+    #[test]
+    fn each_format_counts_for_its_kind_and_no_other() {
+        let with = |there: &[u32]| held_with(|f| there.contains(&f));
+        let (none, image, text, both) = (
+            Held {
+                image: false,
+                text: false,
+            },
+            Held {
+                image: true,
+                text: false,
+            },
+            Held {
+                image: false,
+                text: true,
+            },
+            Held {
+                image: true,
+                text: true,
+            },
+        );
+        assert_eq!(with(&[]), none);
+        assert_eq!(with(&[2]), image);
+        assert_eq!(with(&[8]), image);
+        assert_eq!(with(&[1]), text);
+        assert_eq!(with(&[13]), text);
+        assert_eq!(with(&[8, 13]), both);
+        // Files, HTML and other formats are neither.
+        assert_eq!(with(&[15, 49_000]), none);
+    }
+
+    /// Reads this machine's clipboard formats. It changes nothing.
+    #[cfg(windows)]
+    #[test]
+    fn asking_windows_about_the_clipboard_works() {
+        let now = held();
+        assert_eq!(
+            now,
+            held_with(|f| {
+                (IMAGE_FORMATS.contains(&f) && now.image) || (TEXT_FORMATS.contains(&f) && now.text)
+            })
+        );
+    }
+
+    /// The window sends Ctrl+V to Rust and to nothing else: no paste by
+    /// the web view (the text would arrive twice), and the tab counts as
+    /// touched as for any key.
+    #[test]
+    fn the_window_hands_ctrl_v_to_rust() {
+        let js: String = include_str!("../ui/main.js").split_whitespace().collect();
+        assert!(js.contains(
+            "functionisPasteKey(e){return(e.type===\"keydown\"&&e.ctrlKey&&!e.altKey&&!e.shiftKey&&!e.metaKey&&e.key.toLowerCase()===\"v\");}"
+        ));
+        assert!(js.contains(
+            "if(isPasteKey(e)){e.preventDefault();attention(tab,\"touched\");touch(tab);if(tab.id!==null&&!tab.exited){invoke(\"pty_paste_key\",{id:tab.id});}returnfalse;}"
+        ));
+        assert_eq!(js.matches("pty_paste_key").count(), 1);
+    }
+
+    /// The command goes through `pty_write`, so the key counts as typing
+    /// for an approval tab, and it is registered.
+    #[test]
+    fn the_command_writes_the_key_as_typing() {
+        let main: String = include_str!("main.rs").split_whitespace().collect();
+        assert!(main.contains(
+            "fnpty_paste_key(sessions:State<'_,Sessions>,approvals:State<'_,approval::Approvals>,id:u32,)->Result<(),String>{pty_write(sessions,approvals,id,paste::key_for(paste::held()).to_owned(),)}"
+        ));
+        assert!(main.contains("pty_write,pty_paste_key,pty_resize,"));
+    }
+}

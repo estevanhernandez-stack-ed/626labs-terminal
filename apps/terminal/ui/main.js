@@ -292,6 +292,18 @@
     return null;
   }
 
+  // Ctrl+V alone. Rust picks what the shell gets for it (paste.rs).
+  function isPasteKey(e) {
+    return (
+      e.type === "keydown" &&
+      e.ctrlKey &&
+      !e.altKey &&
+      !e.shiftKey &&
+      !e.metaKey &&
+      e.key.toLowerCase() === "v"
+    );
+  }
+
   function runKey(which) {
     if (which === "new") newTab(null);
     else if (which === "close") {
@@ -402,6 +414,18 @@
 
     // Let the tab shortcuts through to the window instead of the shell.
     term.attachCustomKeyEventHandler(function (e) {
+      // Ctrl+V goes to Rust, which sends the shell Ctrl+V as always, or
+      // the image key when the clipboard holds a screenshot. The web view
+      // must not paste by itself: the text would arrive twice.
+      if (isPasteKey(e)) {
+        e.preventDefault();
+        attention(tab, "touched");
+        touch(tab);
+        if (tab.id !== null && !tab.exited) {
+          invoke("pty_paste_key", { id: tab.id });
+        }
+        return false;
+      }
       return isTabKey(e) === null;
     });
     // The person typed into this shell: never auto-close it.
