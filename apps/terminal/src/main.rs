@@ -19,6 +19,7 @@ mod shell_report;
 mod title;
 mod vendor;
 mod web;
+mod width;
 
 use pty::{Sessions, ShellInfo, Spawned};
 use serde::Serialize;

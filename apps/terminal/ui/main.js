@@ -99,6 +99,19 @@
     return null;
   }
 
+  // An emoji is two cells wide (the Unicode 11 widths), as the Windows
+  // console host counts it. xterm.js alone counts by Unicode 6: one cell,
+  // so the picture was cut and the text after it stood one cell to the
+  // left of where the program put it. A tab works with the old widths.
+  function wideEmoji(term) {
+    try {
+      term.loadAddon(new window.Unicode11Addon.Unicode11Addon());
+      term.unicode.activeVersion = "11";
+    } catch (e) {
+      /* the old widths stay */
+    }
+  }
+
   function refit(tab) {
     if (!tab || tab.closed) return;
     try {
@@ -374,6 +387,8 @@
       fontFamily: '"JetBrains Mono", "Cascadia Mono", Consolas, monospace',
       fontSize: 14,
       cursorBlink: true,
+      // For `term.unicode` alone (wideEmoji).
+      allowProposedApi: true,
       theme: {
         background: "#0f1f31",
         foreground: "#ffffff",
@@ -384,6 +399,7 @@
     });
     var fit = new window.FitAddon.FitAddon();
     term.loadAddon(fit);
+    wideEmoji(term);
 
     var tabEl = document.createElement("div");
     tabEl.className = "tab";

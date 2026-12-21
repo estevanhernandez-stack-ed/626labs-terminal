@@ -6,7 +6,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    const PINS: [(&str, &str); 7] = [
+    const PINS: [(&str, &str); 8] = [
         (
             "xterm.js",
             "1f991ac3b4b283ebf96e60ae23a00a52765dd3a2e46fa6fdda9f1aab032f7495",
@@ -23,6 +23,11 @@ mod tests {
         (
             "addon-webgl.js",
             "9ffa9ac3ff6d47d4e6216ed1972ca8e0b5336cef744f50ebdc3f67b0ed727cdb",
+        ),
+        // The Unicode 11 widths of a tab (main.js): @xterm/addon-unicode11 0.8.0.
+        (
+            "addon-unicode11.js",
+            "b0c3be540a9984713aea996966c24ed1a639d11f60d44986b22661e3a8a148d0",
         ),
         // The code editor of the Markdown panel (code.js): CodeMirror 5.65.21.
         (
