@@ -18,6 +18,8 @@ portable-pty = "0.9"
 getrandom = "0.2"
 tauri-plugin-single-instance = "2"
 pipe = { path = "../../crates/pipe" }
+# The Markdown render and its allowlist, shared with the Agent.
+mdrender = { path = "../../crates/mdrender" }
 
 [dev-dependencies]
 sha2 = "0.10"

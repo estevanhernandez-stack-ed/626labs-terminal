@@ -3,6 +3,7 @@
 mod agent_link;
 mod approval;
 mod attention;
+mod doc;
 mod folder;
 mod paste;
 mod pty;
@@ -15,10 +16,12 @@ use pty::{Sessions, ShellInfo, Spawned};
 use serde::Serialize;
 use tauri::{Emitter, Manager, RunEvent, State};
 
-/// What the first launch asked for: a checked folder, or a message.
+/// What a launch asked for: a checked folder, a Markdown file for the
+/// panel, or a message.
 #[derive(Clone, Serialize, Default)]
 struct Startup {
     folder: Option<String>,
+    doc: Option<doc::Asked>,
     message: Option<String>,
 }
 
@@ -36,6 +39,7 @@ struct Notice {
 #[derive(Debug, PartialEq)]
 enum Held {
     OpenTab(String),
+    OpenDoc(doc::Asked),
     Notice(String),
 }
 
@@ -77,6 +81,9 @@ fn emit_held(app: &tauri::AppHandle, item: Held) {
         Held::OpenTab(folder) => {
             let _ = app.emit("open-tab", OpenTab { folder });
         }
+        Held::OpenDoc(asked) => {
+            let _ = app.emit("open-doc", asked);
+        }
         Held::Notice(message) => {
             let _ = app.emit("terminal-notice", Notice { message });
         }
@@ -116,23 +123,78 @@ fn ui_ready(app: tauri::AppHandle) {
     start_link_once(&app);
 }
 
-fn startup_from(args: &[String]) -> Startup {
-    match folder::resolve(&folder::parse_args(args)) {
-        Ok(Some(p)) => Startup {
-            folder: Some(p.to_string_lossy().into_owned()),
+/// Reads `--dir` and `--md`. `cwd` is the folder the launch came from: a
+/// `--md` path with no drive is read from there. A refused folder says so
+/// and opens nothing else.
+fn startup_from(args: &[String], cwd: Option<&str>) -> Startup {
+    let folder = match folder::resolve(&folder::parse_args(args)) {
+        Ok(p) => p.map(|p| p.to_string_lossy().into_owned()),
+        Err(r) => {
+            return Startup {
+                message: Some(r.message().to_owned()),
+                ..Startup::default()
+            }
+        }
+    };
+    match doc::asked(&doc::parse_args(args), cwd) {
+        Ok(doc) => Startup {
+            folder,
+            doc,
             message: None,
         },
-        Ok(None) => Startup::default(),
         Err(r) => Startup {
-            folder: None,
+            folder,
+            doc: None,
             message: Some(r.message().to_owned()),
         },
     }
 }
 
+/// What a launch leads to, in order: the tab, the file, the message.
+fn held_from(s: Startup) -> Vec<Held> {
+    let mut items = Vec::new();
+    if let Some(folder) = s.folder {
+        items.push(Held::OpenTab(folder));
+    }
+    if let Some(asked) = s.doc {
+        items.push(Held::OpenDoc(asked));
+    }
+    if let Some(message) = s.message {
+        items.push(Held::Notice(message));
+    }
+    items
+}
+
 #[tauri::command]
 fn startup_info(startup: State<'_, Startup>) -> Startup {
     startup.inner().clone()
+}
+
+/// Opens a Markdown file for the panel. `base` is the tab's folder, for a
+/// path with no drive (a path printed in the tab). See `doc.rs` for the
+/// checks. The error is plain text and never holds the path.
+#[tauri::command(async)]
+fn doc_open(path: String, base: Option<String>) -> Result<doc::View, String> {
+    doc::open(base.as_deref(), &path, None)
+        .map(doc::view)
+        .map_err(|r| r.message().to_owned())
+}
+
+/// Opens the file that a link in the open file `from` names. It must stay
+/// under the tab's folder, or under the file's own folder when the file is
+/// not in the tab's folder.
+#[tauri::command(async)]
+fn doc_link(from: String, target: String, folder: Option<String>) -> Result<doc::View, String> {
+    doc::open_link(&from, &target, folder.as_deref())
+        .map(doc::view)
+        .map_err(|r| r.message().to_owned())
+}
+
+/// When the open file last changed and its length, or nothing when it is
+/// gone. The window asks once a second, to load the file again.
+#[tauri::command]
+fn doc_stamp(path: String) -> Option<doc::Stamp> {
+    doc::stamp(&path)
 }
 
 #[tauri::command]
@@ -415,26 +477,22 @@ fn approval_decide_inner(
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let cwd = std::env::current_dir()
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned());
     let app = tauri::Builder::default()
         // A second launch exits and brings this window forward; with --dir it
-        // opens a tab there, after the same checks.
-        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        // opens a tab there and with --md a file in the panel, after the
+        // same checks.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.unminimize();
                 let _ = w.show();
                 let _ = w.set_focus();
             }
             let args: Vec<String> = argv.into_iter().skip(1).collect();
-            let s = startup_from(&args);
-            let item = match (s.folder, s.message) {
-                (Some(folder), _) => Some(Held::OpenTab(folder)),
-                (None, Some(message)) => Some(Held::Notice(message)),
-                _ => None,
-            };
-            if let Some(item) = item {
-                if let Some(item) = app.state::<UiGate>().emit_or_hold(item) {
-                    emit_held(app, item);
-                }
+            for item in held_from(startup_from(&args, Some(&cwd))) {
+                deliver(app, item);
             }
         }))
         .manage(Sessions::default())
@@ -452,7 +510,7 @@ fn main() {
             agent_link::start_ticker(app.handle().clone());
             Ok(())
         })
-        .manage(startup_from(&args))
+        .manage(startup_from(&args, cwd.as_deref()))
         .invoke_handler(tauri::generate_handler![
             pty_spawn,
             pty_write,
@@ -461,6 +519,9 @@ fn main() {
             pty_kill,
             pty_shells,
             startup_info,
+            doc_open,
+            doc_link,
+            doc_stamp,
             ui_ready,
             agent_link_status,
             approval_decide,
@@ -531,14 +592,81 @@ mod tests {
 
     #[test]
     fn startup_from_args() {
-        let none = startup_from(&[]);
-        assert!(none.folder.is_none() && none.message.is_none());
-        let missing = startup_from(&["--dir".to_owned()]);
+        let none = startup_from(&[], None);
+        assert!(none.folder.is_none() && none.message.is_none() && none.doc.is_none());
+        let missing = startup_from(&["--dir".to_owned()], None);
         assert!(missing.folder.is_none() && missing.message.is_some());
-        let bad = startup_from(&["--dir".to_owned(), r"\\h\s".to_owned()]);
+        let bad = startup_from(&["--dir".to_owned(), r"\\h\s".to_owned()], None);
         assert!(bad.folder.is_none() && bad.message.is_some());
         let tmp = std::env::temp_dir();
-        let ok = startup_from(&["--dir".to_owned(), tmp.to_string_lossy().into_owned()]);
+        let ok = startup_from(
+            &["--dir".to_owned(), tmp.to_string_lossy().into_owned()],
+            None,
+        );
         assert_eq!(ok.folder.as_deref(), tmp.to_str());
+        assert!(ok.doc.is_none() && ok.message.is_none());
+    }
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_launch_with_md_asks_for_the_file() {
+        // A full path: no folder needed. The file need not exist yet; the
+        // window's `doc_open` finds that out.
+        let s = startup_from(
+            &args(&["--md", r"C:\Projects\app\plan.md", "--tab", "7"]),
+            None,
+        );
+        assert_eq!(
+            s.doc,
+            Some(doc::Asked {
+                path: r"C:\Projects\app\plan.md".into(),
+                tab: Some(7)
+            })
+        );
+        assert!(s.folder.is_none() && s.message.is_none());
+        // A path with no drive is read from the folder of the launch.
+        let s = startup_from(
+            &args(&["--md", r"docs\..\plan.md"]),
+            Some(r"C:\Projects\app"),
+        );
+        assert_eq!(s.doc.unwrap().path, r"C:\Projects\app\plan.md");
+        // Refused: a message, and no file.
+        for bad in [
+            &["--md"][..],
+            &["--md", "plan.md"],
+            &["--md", r"C:\Projects\notes.txt"],
+            &["--md", r"\\host\share\plan.md"],
+            &["--md", r"\\?\C:\plan.md"],
+            &["--md", r"C:\Projects\plan.md:stream"],
+        ] {
+            let s = startup_from(&args(bad), None);
+            assert!(s.doc.is_none() && s.message.is_some(), "{bad:?}");
+        }
+        // A refused folder opens nothing.
+        let s = startup_from(&args(&["--dir", r"\\h\s", "--md", r"C:\a\plan.md"]), None);
+        assert!(s.folder.is_none() && s.doc.is_none() && s.message.is_some());
+    }
+
+    #[test]
+    fn a_launch_leads_to_the_tab_then_the_file_then_the_message() {
+        let tmp = std::env::temp_dir().to_string_lossy().into_owned();
+        let s = startup_from(&args(&["--md", r"C:\a\plan.md", "--dir", &tmp]), None);
+        let asked = doc::Asked {
+            path: r"C:\a\plan.md".into(),
+            tab: None,
+        };
+        assert_eq!(
+            held_from(s),
+            vec![Held::OpenTab(tmp.clone()), Held::OpenDoc(asked)]
+        );
+        let s = startup_from(&args(&["--dir", &tmp, "--md", "x.txt"]), Some(&tmp));
+        let held = held_from(s);
+        assert_eq!(held.len(), 2);
+        assert_eq!(held[0], Held::OpenTab(tmp));
+        assert!(matches!(held[1], Held::Notice(_)));
+        assert!(held_from(startup_from(&[], None)).is_empty());
     }
 }

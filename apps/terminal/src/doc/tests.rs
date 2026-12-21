@@ -1,0 +1,528 @@
+use super::*;
+use std::fs;
+
+/// A new empty folder for one test, by its real path.
+fn temp(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("terminal-doc-{}-{tag}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    PathBuf::from(plain(&fs::canonicalize(&dir).unwrap()).unwrap())
+}
+
+fn text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+/// A junction needs no admin rights, unlike a symlink. False when the
+/// machine refuses to make one.
+fn junction(link: &Path, target: &Path) -> bool {
+    std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+const NOT_FOUND: Refusal = Refusal::Path(folder::Refusal::NotFound);
+
+#[test]
+fn the_kind_comes_from_the_end_of_the_name() {
+    for (path, want) in [
+        ("plan.md", Some(Kind::Markdown)),
+        ("PLAN.MD", Some(Kind::Markdown)),
+        (r"C:\a\b.markdown", Some(Kind::Markdown)),
+        ("docs/flow.mmd", Some(Kind::Diagram)),
+        ("a.b.Mmd", Some(Kind::Diagram)),
+        ("plan.md.txt", None),
+        ("plan.mdx", None),
+        ("plan", None),
+        (".md", None),
+        (r"C:\a\.mmd", None),
+        (r"C:\a.md\b", None),
+        ("", None),
+    ] {
+        assert_eq!(kind_of(path), want, "{path}");
+    }
+}
+
+#[test]
+fn a_path_is_made_whole_on_its_text() {
+    let base = Some(r"C:\Projects\app");
+    for (raw, want) in [
+        (r"C:\Projects\app\plan.md", r"C:\Projects\app\plan.md"),
+        ("C:/Projects/app/plan.md", r"C:\Projects\app\plan.md"),
+        ("plan.md", r"C:\Projects\app\plan.md"),
+        (r".\docs\plan.md", r"C:\Projects\app\docs\plan.md"),
+        ("docs/sub/../plan.md", r"C:\Projects\app\docs\plan.md"),
+        (r"..\other\plan.md", r"C:\Projects\other\plan.md"),
+        (r"..\..\plan.md", r"C:\plan.md"),
+        (r"D:\x\.\y\..\plan.mmd", r"D:\x\plan.mmd"),
+        (r"docs\\plan.md", r"C:\Projects\app\docs\plan.md"),
+    ] {
+        assert_eq!(check_text(base, raw), Ok(PathBuf::from(want)), "{raw}");
+    }
+    // The base may use either slash.
+    assert_eq!(
+        check_text(Some("C:/Projects/app"), "plan.md"),
+        Ok(PathBuf::from(r"C:\Projects\app\plan.md"))
+    );
+}
+
+#[test]
+fn the_text_is_refused_before_the_disk() {
+    use folder::Refusal as F;
+    let base = Some(r"C:\Projects\app");
+    for (raw, want) in [
+        ("", Refusal::Path(F::EmptyPath)),
+        ("   ", Refusal::Path(F::EmptyPath)),
+        ("plan\n.md", Refusal::Path(F::ControlCharacters)),
+        ("plan\u{0}.md", Refusal::Path(F::ControlCharacters)),
+        (r"\\host\share\plan.md", Refusal::Path(F::NetworkPath)),
+        ("//host/share/plan.md", Refusal::Path(F::NetworkPath)),
+        (r"\\?\C:\Projects\plan.md", Refusal::Path(F::DevicePath)),
+        (r"\\.\C:\Projects\plan.md", Refusal::Path(F::DevicePath)),
+        (r"\\?\UNC\host\share\plan.md", Refusal::Path(F::DevicePath)),
+        (r"\??\C:\plan.md", Refusal::Path(F::DevicePath)),
+        (r"\plan.md", Refusal::Path(F::NotAbsolute)),
+        (r"..\..\..\plan.md", Refusal::Path(F::ParentReference)),
+        (r"C:\..\plan.md", Refusal::Path(F::ParentReference)),
+        (
+            r"C:\Projects\plan.md:secret",
+            Refusal::Path(F::AlternateStream),
+        ),
+        ("plan.md:secret.md", Refusal::Path(F::AlternateStream)),
+        ("C:plan.md", Refusal::Path(F::AlternateStream)),
+        (r"docs\CON\plan.md", Refusal::Path(F::ReservedName)),
+        ("nul.md", Refusal::Path(F::ReservedName)),
+        (r"C:\Projects\COM1.md", Refusal::Path(F::ReservedName)),
+        ("plan.md.", Refusal::TrailingDot),
+        ("plan.md ", Refusal::TrailingDot),
+        (r"docs.\plan.md", Refusal::TrailingDot),
+        (r"docs \plan.md", Refusal::TrailingDot),
+        ("plan.txt", Refusal::NotMarkdown),
+        ("plan.md.exe", Refusal::NotMarkdown),
+        (r"C:\Windows\System32\cmd.exe", Refusal::NotMarkdown),
+        ("plan", Refusal::NotMarkdown),
+        (".md", Refusal::NotMarkdown),
+        (r"C:\Projects\app", Refusal::NotMarkdown),
+    ] {
+        assert_eq!(check_text(base, raw), Err(want), "{raw:?}");
+    }
+    // With no folder to read from, a path needs its drive.
+    assert_eq!(
+        check_text(None, "plan.md"),
+        Err(Refusal::Path(F::NotAbsolute))
+    );
+    assert_eq!(
+        check_text(None, r"docs\plan.md"),
+        Err(Refusal::Path(F::NotAbsolute))
+    );
+    let long = format!(r"C:\{}.md", "a".repeat(1100));
+    assert_eq!(check_text(None, &long), Err(Refusal::Path(F::PathTooLong)));
+}
+
+#[test]
+fn opens_a_file_and_reads_it_whole() {
+    let dir = temp("open");
+    fs::create_dir_all(dir.join("docs")).unwrap();
+    fs::write(
+        dir.join("docs").join("Plan.md"),
+        "# Plan\r\n\r\ntext \u{e9}\r\n",
+    )
+    .unwrap();
+    fs::write(dir.join("flow.mmd"), "graph TD; a-->b;").unwrap();
+
+    let got = open(Some(&text(&dir)), r"docs\Plan.md", None).unwrap();
+    assert_eq!(got.path, dir.join("docs").join("Plan.md"));
+    assert_eq!(got.kind, Kind::Markdown);
+    assert_eq!(got.text, "# Plan\r\n\r\ntext \u{e9}\r\n");
+    assert_eq!(got.stamp.len, 19);
+    assert!(got.stamp.modified_ms > 1_600_000_000_000);
+
+    // The name on disk wins over the case that was typed.
+    let got = open(Some(&text(&dir)), "DOCS/plan.MD", None).unwrap();
+    assert_eq!(got.path, dir.join("docs").join("Plan.md"));
+
+    let got = open(None, &text(&dir.join("flow.mmd")), None).unwrap();
+    assert_eq!(got.kind, Kind::Diagram);
+
+    assert_eq!(open(Some(&text(&dir)), "gone.md", None), Err(NOT_FOUND));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn refuses_what_is_not_a_small_text_file() {
+    let dir = temp("limits");
+    let at = |name: &str| text(&dir.join(name));
+
+    // A folder with a file's name.
+    fs::create_dir_all(dir.join("folder.md")).unwrap();
+    assert_eq!(open(None, &at("folder.md"), None), Err(Refusal::NotAFile));
+
+    // The limit is the last size that opens.
+    fs::write(dir.join("most.md"), vec![b'a'; MAX_BYTES as usize]).unwrap();
+    assert_eq!(
+        open(None, &at("most.md"), None).unwrap().text.len() as u64,
+        MAX_BYTES
+    );
+    fs::write(dir.join("over.md"), vec![b'a'; MAX_BYTES as usize + 1]).unwrap();
+    assert_eq!(open(None, &at("over.md"), None), Err(Refusal::TooLarge));
+
+    // Not UTF-8: Latin-1, UTF-16 with its mark, a zero byte.
+    fs::write(dir.join("latin.md"), [b'c', b'a', b'f', 0xE9]).unwrap();
+    assert_eq!(open(None, &at("latin.md"), None), Err(Refusal::NotText));
+    fs::write(dir.join("wide.md"), [0xFF, 0xFE, b'a', 0, b'b', 0]).unwrap();
+    assert_eq!(open(None, &at("wide.md"), None), Err(Refusal::NotText));
+    fs::write(dir.join("zero.md"), b"a\0b").unwrap();
+    assert_eq!(open(None, &at("zero.md"), None), Err(Refusal::NotText));
+
+    // A byte order mark is cut; the length on disk still counts it.
+    fs::write(dir.join("bom.md"), b"\xEF\xBB\xBF# Title\n").unwrap();
+    let got = open(None, &at("bom.md"), None).unwrap();
+    assert_eq!(got.text, "# Title\n");
+    assert_eq!(got.stamp.len, 11);
+
+    // An empty file is a file.
+    fs::write(dir.join("empty.md"), b"").unwrap();
+    assert_eq!(open(None, &at("empty.md"), None).unwrap().text, "");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_link_on_disk_is_followed_and_the_real_file_is_checked() {
+    let base = temp("links");
+    let root = base.join("root");
+    let outside = base.join("outside");
+    fs::create_dir_all(root.join("docs")).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(root.join("docs").join("in.md"), "in").unwrap();
+    fs::write(outside.join("secret.md"), "out").unwrap();
+    fs::write(outside.join("notes.txt"), "text").unwrap();
+    let root_text = text(&root);
+
+    if junction(&root.join("escape"), &outside) {
+        // With no root the real file opens, under its real path.
+        let got = open(Some(&root_text), r"escape\secret.md", None).unwrap();
+        assert_eq!(got.path, outside.join("secret.md"));
+        // With a root, a path that leaves it through a link is refused.
+        assert_eq!(
+            open(Some(&root_text), r"escape\secret.md", Some(&root_text)),
+            Err(Refusal::OutsideRoot)
+        );
+    }
+    if junction(&root.join("same"), &root.join("docs")) {
+        // A link that stays inside is fine.
+        let got = open(Some(&root_text), r"same\in.md", Some(&root_text)).unwrap();
+        assert_eq!(got.path, root.join("docs").join("in.md"));
+    }
+    // A file link needs rights that a test machine may not have.
+    if std::os::windows::fs::symlink_file(outside.join("notes.txt"), root.join("fake.md")).is_ok() {
+        assert_eq!(
+            open(Some(&root_text), "fake.md", None),
+            Err(Refusal::NotMarkdown)
+        );
+    }
+    if std::os::windows::fs::symlink_file(outside.join("secret.md"), root.join("alias.md")).is_ok()
+    {
+        assert_eq!(
+            open(Some(&root_text), "alias.md", Some(&root_text)),
+            Err(Refusal::OutsideRoot)
+        );
+    }
+
+    // Without any link: `..` above the root, and the root itself.
+    assert_eq!(
+        open(Some(&root_text), r"..\outside\secret.md", Some(&root_text)),
+        Err(Refusal::OutsideRoot)
+    );
+    assert!(open(Some(&root_text), r"docs\..\docs\in.md", Some(&root_text)).is_ok());
+    // A root that is gone refuses; it does not open.
+    assert_eq!(
+        open(
+            Some(&root_text),
+            r"docs\in.md",
+            Some(&text(&base.join("gone")))
+        ),
+        Err(NOT_FOUND)
+    );
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn a_real_path_on_a_network_share_is_refused() {
+    use folder::Refusal as F;
+    assert_eq!(
+        plain(Path::new(r"\\?\UNC\host\share\plan.md")),
+        Err(Refusal::Path(F::NetworkPath))
+    );
+    assert_eq!(
+        plain(Path::new(r"\\?\unc\host\share\plan.md")),
+        Err(Refusal::Path(F::NetworkPath))
+    );
+    assert_eq!(
+        plain(Path::new(r"\\?\C:\a\plan.md")),
+        Ok(r"C:\a\plan.md".to_owned())
+    );
+    assert_eq!(
+        plain(Path::new(r"C:\a\plan.md")),
+        Ok(r"C:\a\plan.md".to_owned())
+    );
+}
+
+#[test]
+fn within_means_below_and_not_beside() {
+    let yes = [
+        (r"C:\a\b\c.md", r"C:\a\b"),
+        (r"C:\a\b\c\d.md", r"C:\a\b"),
+        (r"C:\A\B\c.md", r"c:\a\b"),
+        (r"C:\a.md", r"C:\"),
+    ];
+    for (path, root) in yes {
+        assert!(within(Path::new(path), Path::new(root)), "{path} {root}");
+    }
+    let no = [
+        (r"C:\a\bc\d.md", r"C:\a\b"),
+        (r"C:\a\b", r"C:\a\b"),
+        (r"C:\a\c.md", r"C:\a\b"),
+        (r"D:\a\b\c.md", r"C:\a\b"),
+        (r"C:\a", r"C:\a\b"),
+    ];
+    for (path, root) in no {
+        assert!(!within(Path::new(path), Path::new(root)), "{path} {root}");
+    }
+}
+
+#[test]
+fn a_link_in_a_file_stays_under_its_folder() {
+    // In the tab's folder: read from the file's folder, kept under the tab's.
+    assert_eq!(
+        link_scope(r"C:\repo\docs\plan.md", Some(r"C:\repo")),
+        Ok((r"C:\repo\docs".to_owned(), r"C:\repo".to_owned()))
+    );
+    // Elsewhere, or with no tab folder: kept under the file's own folder.
+    for tab in [
+        Some(r"C:\other"),
+        Some(r"C:\repo\docs\deeper"),
+        None,
+        Some("bad"),
+    ] {
+        assert_eq!(
+            link_scope(r"C:\repo\docs\plan.md", tab),
+            Ok((r"C:\repo\docs".to_owned(), r"C:\repo\docs".to_owned())),
+            "{tab:?}"
+        );
+    }
+    assert!(link_scope("plan.md", Some(r"C:\repo")).is_err());
+    assert!(link_scope(r"C:\repo\notes.txt", Some(r"C:\repo")).is_err());
+
+    let base = temp("scope");
+    let repo = base.join("repo");
+    fs::create_dir_all(repo.join("docs")).unwrap();
+    fs::write(repo.join("README.md"), "top").unwrap();
+    fs::write(repo.join("docs").join("plan.md"), "plan").unwrap();
+    fs::write(repo.join("docs").join("flow.mmd"), "graph").unwrap();
+    fs::write(base.join("above.md"), "above").unwrap();
+    let from = text(&repo.join("docs").join("plan.md"));
+    let tab = text(&repo);
+
+    let got = open_link(&from, "flow.mmd", Some(&tab)).unwrap();
+    assert_eq!(got.path, repo.join("docs").join("flow.mmd"));
+    let got = open_link(&from, "../README.md#top", Some(&tab)).unwrap();
+    assert_eq!(got.path, repo.join("README.md"));
+    assert_eq!(
+        open_link(&from, "../../above.md", Some(&tab)),
+        Err(Refusal::OutsideRoot)
+    );
+    // With no tab folder the file's own folder is the limit.
+    assert_eq!(
+        open_link(&from, "../README.md", None),
+        Err(Refusal::OutsideRoot)
+    );
+    // What is not a link to a file by the render's rule never reaches the disk.
+    for bad in [
+        r"C:\Windows\win.ini",
+        "C:/repo/README.md",
+        "/README.md",
+        r"..\README.md",
+        "https://example.com/a.md",
+        "file:///c:/repo/README.md",
+        "README.txt",
+        "",
+    ] {
+        assert_eq!(
+            open_link(&from, bad, Some(&tab)),
+            Err(Refusal::NotMarkdown),
+            "{bad}"
+        );
+    }
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn the_view_is_rendered_and_holds_no_file_text_as_markup() {
+    let dir = temp("view");
+    fs::write(
+        dir.join("page.md"),
+        "# Title\n\n<script>alert(1)</script>\n\n[next](other.md) [site](https://example.com)\n",
+    )
+    .unwrap();
+    fs::write(dir.join("flow.mmd"), "graph TD; a--><b>x</b>;").unwrap();
+
+    let page = view(open(None, &text(&dir.join("page.md")), None).unwrap());
+    assert_eq!(page.name, "page.md");
+    assert_eq!(page.path, text(&dir.join("page.md")));
+    assert_eq!(page.kind, Kind::Markdown);
+    assert!(
+        page.html.contains("<h1 data-line=\"1\">Title</h1>"),
+        "{}",
+        page.html
+    );
+    assert!(page.html.contains("data-file=\"other.md\""));
+    assert!(!page.html.contains("<script") && !page.html.contains("href"));
+
+    let flow = view(open(None, &text(&dir.join("flow.mmd")), None).unwrap());
+    assert_eq!(flow.kind, Kind::Diagram);
+    assert_eq!(
+        flow.html,
+        "<pre class=\"mermaid\">graph TD; a--&gt;&lt;b&gt;x&lt;/b&gt;;</pre>"
+    );
+
+    let json = serde_json::to_value(&page).unwrap();
+    assert_eq!(json["kind"], "markdown");
+    assert!(json["stamp"]["modifiedMs"].is_u64() && json["stamp"]["len"].is_u64());
+    assert_eq!(serde_json::to_value(Kind::Diagram).unwrap(), "diagram");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_stamp_follows_the_file() {
+    let dir = temp("stamp");
+    let file = dir.join("live.md");
+    assert_eq!(stamp(&text(&file)), None);
+    fs::write(&file, "one").unwrap();
+    let first = stamp(&text(&file)).unwrap();
+    assert_eq!(first.len, 3);
+    fs::write(&file, "one two").unwrap();
+    assert_eq!(stamp(&text(&file)).unwrap().len, 7);
+    // Only a path that the panel could have opened is looked at.
+    fs::write(dir.join("notes.txt"), "x").unwrap();
+    assert_eq!(stamp(&text(&dir.join("notes.txt"))), None);
+    assert_eq!(stamp("live.md"), None);
+    assert_eq!(stamp(r"\\host\share\live.md"), None);
+    fs::create_dir_all(dir.join("folder.md")).unwrap();
+    assert_eq!(stamp(&text(&dir.join("folder.md"))), None);
+    fs::remove_file(&file).unwrap();
+    assert_eq!(stamp(&text(&file)), None);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reads_md_and_tab_from_the_arguments() {
+    assert_eq!(parse_args::<&str>(&[]), DocArg::None);
+    assert_eq!(parse_args(&["--dir", r"C:\a"]), DocArg::None);
+    assert_eq!(parse_args(&["--md"]), DocArg::MissingValue);
+    assert_eq!(
+        parse_args(&["--md", "plan.md"]),
+        DocArg::Value {
+            path: "plan.md".into(),
+            tab: None
+        }
+    );
+    assert_eq!(
+        parse_args(&["--tab", "12", "--dir", r"C:\a", "--md", "a.md", "--md", "b.md"]),
+        DocArg::Value {
+            path: "b.md".into(),
+            tab: Some(12)
+        }
+    );
+    // A tab that is not a number is no tab.
+    for bad in ["x", "-1", "1.5", "", "99999999999"] {
+        assert_eq!(
+            parse_args(&["--md", "a.md", "--tab", bad]),
+            DocArg::Value {
+                path: "a.md".into(),
+                tab: None
+            },
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        parse_args(&["--md", "a.md", "--tab"]),
+        DocArg::Value {
+            path: "a.md".into(),
+            tab: None
+        }
+    );
+    // A tab with no number does not take the next argument.
+    assert_eq!(
+        parse_args(&["--tab", "--md", "a.md"]),
+        DocArg::Value {
+            path: "a.md".into(),
+            tab: None
+        }
+    );
+    // A tab alone opens nothing.
+    assert_eq!(parse_args(&["--tab", "3"]), DocArg::None);
+}
+
+#[test]
+fn asked_checks_the_text_only() {
+    assert_eq!(asked(&DocArg::None, None), Ok(None));
+    assert_eq!(
+        asked(&DocArg::MissingValue, None),
+        Err(Refusal::MissingValue)
+    );
+    let arg = DocArg::Value {
+        path: "docs/plan.md".into(),
+        tab: Some(4),
+    };
+    assert_eq!(
+        asked(&arg, Some(r"C:\no\such\folder")),
+        Ok(Some(Asked {
+            path: r"C:\no\such\folder\docs\plan.md".into(),
+            tab: Some(4)
+        }))
+    );
+    assert_eq!(
+        asked(&arg, None),
+        Err(Refusal::Path(folder::Refusal::NotAbsolute))
+    );
+    let json = serde_json::to_value(asked(&arg, Some(r"C:\a")).unwrap().unwrap()).unwrap();
+    assert_eq!(json["path"], r"C:\a\docs\plan.md");
+    assert_eq!(json["tab"], 4);
+}
+
+#[test]
+fn every_refusal_has_its_own_plain_message() {
+    use folder::Refusal as F;
+    let all = [
+        Refusal::Path(F::EmptyPath),
+        Refusal::Path(F::PathTooLong),
+        Refusal::Path(F::ControlCharacters),
+        Refusal::Path(F::NetworkPath),
+        Refusal::Path(F::DevicePath),
+        Refusal::Path(F::ReservedName),
+        Refusal::Path(F::AlternateStream),
+        Refusal::Path(F::ParentReference),
+        Refusal::Path(F::NotAbsolute),
+        Refusal::Path(F::NotFound),
+        Refusal::TrailingDot,
+        Refusal::NotMarkdown,
+        Refusal::NotAFile,
+        Refusal::TooLarge,
+        Refusal::NotText,
+        Refusal::OutsideRoot,
+        Refusal::MissingValue,
+    ];
+    let mut seen = std::collections::HashSet::new();
+    for r in all {
+        let m = r.message();
+        assert!(
+            m.ends_with('.') && !m.contains('<') && !m.contains("http"),
+            "{m}"
+        );
+        assert!(seen.insert(m), "{m}");
+    }
+}
