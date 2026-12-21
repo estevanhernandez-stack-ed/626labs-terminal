@@ -535,9 +535,10 @@ fn packed(text: &str) -> String {
 }
 
 /// The names of the Rust commands that the panel's script names. It calls
-/// Rust in five places only, and each takes the name as a quoted word.
+/// Rust in six places only, and each takes the name as a quoted word.
 fn commands(js: &str) -> Vec<&str> {
-    assert_eq!(js.matches("invoke(").count(), 5);
+    assert_eq!(js.matches("invoke(").count(), 6);
+    assert!(js.contains("hooks.invoke(\"doc_list\","));
     assert!(js.contains("hooks.invoke(\"doc_web\","));
     assert!(js.contains("hooks.invoke(\"doc_web_open\","));
     assert!(js.contains("hooks.invoke(command, args)"));
@@ -659,6 +660,7 @@ fn the_panel_asks_rust_for_every_file() {
         commands(doc),
         [
             "doc_link",
+            "doc_list",
             "doc_open",
             "doc_pick",
             "doc_stamp",
@@ -680,7 +682,7 @@ fn the_panel_asks_rust_for_every_file() {
     // The three commands exist under those names.
     let main = packed(include_str!("../main.rs"));
     assert!(main.contains(
-        "startup_info,doc_open,doc_link,doc_stamp,doc_paths,doc_pick,doc_web,doc_web_open,"
+        "startup_info,doc_open,doc_link,doc_stamp,doc_paths,doc_pick,doc_web,doc_web_open,doc_list,"
     ));
     assert!(main.contains("fndoc_open(path:String,base:Option<String>)->Result<doc::View,String>"));
     assert!(main.contains(
@@ -851,6 +853,55 @@ fn a_web_address_opens_only_from_the_confirm() {
     let css = packed(include_str!("../../ui/style.css"));
     assert!(css.contains(".doc-confirm[hidden]{display:none;}"));
     assert!(css.contains(".doc-confirm-address{") && css.contains("word-break:break-all;"));
+}
+
+#[test]
+fn the_file_list_holds_names_and_opens_through_the_file_rules() {
+    let doc = packed(include_str!("../../ui/doc.js"));
+    // Rust reads the names under the tab's own folder, each time the list
+    // opens. The window sends that folder and nothing else.
+    assert!(doc.contains("hooks.invoke(\"doc_list\",{folder:tab.folder})"));
+    assert_eq!(
+        doc.matches("doc_list").count(),
+        2,
+        "the note at the top and the call"
+    );
+    // A pick goes to `doc_open` with the list's real folder as the base:
+    // every check runs there, as for any other path.
+    assert!(doc.contains(
+        "functionchoose(tab,i){vardoc=tab.doc;varpath=doc.listDrawn[i];if(!doc.listing||typeofpath!==\"string\")return;varbase=doc.listing.folder;hideList(doc);doc.body.focus();open(tab,path,base);}"
+    ));
+    assert_eq!(
+        doc.matches("choose(tab,").count(),
+        3,
+        "itself, Enter and a click"
+    );
+    // A name is set as text: `el` uses textContent, and the page still
+    // takes HTML in one place only (see the test above).
+    assert!(doc.contains("row.appendChild(el(\"span\",\"doc-list-name\",path.slice(cut)));"));
+    assert!(
+        doc.contains("if(cut)row.appendChild(el(\"span\",\"doc-list-dir\",path.slice(0,cut)));")
+    );
+    assert!(doc.contains("if(text!==undefined)e.textContent=text;"));
+    assert!(doc.contains("row.title=path;row.setAttribute(\"aria-label\",path);"));
+    // At most 200 rows at once, and the count line says so.
+    assert!(doc.contains("varLIST_ROWS=200;"));
+    assert!(doc.contains("varshown=found.slice(0,LIST_ROWS);"));
+    // Another file and a hidden panel take the list away; so does Esc.
+    assert!(doc.contains("if(!quiet)hideList(doc);"));
+    assert!(doc.contains("if(!on)hideList(doc);"));
+    assert!(doc.contains(
+        "elseif(e.key===\"Escape\"){e.preventDefault();e.stopPropagation();hideList(doc,true);}"
+    ));
+    // A late answer for a list that was closed is dropped.
+    assert!(doc.contains("function(listing){if(tab.closed||seq!==doc.listSeq)return;doc.listing=listing;drawList(doc);}"));
+    // The command gives what `browse.rs` gives, or one plain sentence.
+    let main = packed(include_str!("../main.rs"));
+    assert!(main.contains(
+        "fndoc_list(folder:String)->Result<browse::Listing,String>{browse::list(&folder).map_err(|r|r.message().to_owned())}"
+    ));
+    let css = packed(include_str!("../../ui/style.css"));
+    assert!(css.contains(".doc-list[hidden]{display:none;}"));
 }
 
 #[test]

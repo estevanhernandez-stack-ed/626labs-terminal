@@ -162,7 +162,7 @@ fn plain(resolved: &Path) -> Result<String, Refusal> {
 }
 
 /// Follows links on disk, then checks the real path's text again.
-fn real(asked: &Path) -> Result<PathBuf, Refusal> {
+pub(crate) fn real(asked: &Path) -> Result<PathBuf, Refusal> {
     let resolved =
         std::fs::canonicalize(asked).map_err(|_| Refusal::Path(folder::Refusal::NotFound))?;
     let text = plain(&resolved)?;

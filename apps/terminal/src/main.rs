@@ -3,6 +3,7 @@
 mod agent_link;
 mod approval;
 mod attention;
+mod browse;
 mod doc;
 mod folder;
 mod mdv;
@@ -200,6 +201,13 @@ fn doc_link(from: String, target: String, folder: Option<String>) -> Result<doc:
 #[tauri::command]
 fn doc_paths(line: String) -> Vec<paths::Found> {
     paths::find(&line)
+}
+
+/// The Markdown files under a tab's folder, for the panel's file list.
+/// Names only: see `browse.rs`. A file in the list comes back as `doc_open`.
+#[tauri::command(async)]
+fn doc_list(folder: String) -> Result<browse::Listing, String> {
+    browse::list(&folder).map_err(|r| r.message().to_owned())
 }
 
 /// A web address from a link in the panel, checked, with its host, for the
@@ -581,6 +589,7 @@ fn main() {
             doc_pick,
             doc_web,
             doc_web_open,
+            doc_list,
             ui_ready,
             agent_link_status,
             approval_decide,
