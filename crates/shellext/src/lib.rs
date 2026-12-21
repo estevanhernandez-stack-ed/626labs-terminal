@@ -821,7 +821,9 @@ mod tests {
     #[test]
     fn a_click_asks_explorer_first_and_the_host_second() {
         let source = include_str!("lib.rs");
-        let code = source.split("\n#[cfg(test)]\nmod tests {").next().unwrap();
+        // The split text holds no line end of its own: a checkout can have
+        // either kind.
+        let code = source.split("\nmod tests {").next().unwrap();
         let plain: String = code.split_whitespace().collect();
         assert!(plain.contains(
             "super::start_with(||{super::arguments_text(&folder).is_some_and(|text|start_through_explorer(&terminal,&text).is_ok())},||{super::launch(&terminal,&folder).is_some_and(|mutcommand|command.spawn().is_ok())},);"
