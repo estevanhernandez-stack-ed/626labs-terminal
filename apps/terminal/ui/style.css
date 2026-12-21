@@ -135,6 +135,37 @@ body { display: flex; flex-direction: column; }
 .doc-open-file { height: 26px; padding: 0 0.7rem; border: 1px solid var(--border-2); background: var(--bg-0); color: var(--fg-1); border-radius: 4px; font-family: var(--font-display); font-size: 0.8rem; cursor: pointer; }
 .doc-open-file:hover, .doc-open-file:focus-visible { border-color: var(--cyan); outline: none; }
 .doc-btn.doc-quote-add { width: auto; padding: 0 0.4rem; font-family: var(--font-display); font-size: 0.72rem; }
+/* The editor (edit.js): a text box in the place of the formatted text. */
+.doc-btn.doc-edit-on { width: auto; padding: 0 0.4rem; font-family: var(--font-display); font-size: 0.72rem; }
+.doc-btn.doc-edit-on[aria-pressed="true"] { border-color: var(--teal); color: var(--teal); }
+.doc-dot { flex: 0 0 auto; margin-left: 0.35rem; color: var(--magenta); font-size: 0.6rem; line-height: 1; }
+.doc-dot[hidden] { display: none; }
+.doc-dot + .doc-name { margin-left: 0.25rem; }
+.tab.unsaved .tab-close::before { content: "\25cf"; margin-right: 0.3rem; color: var(--magenta); font-size: 0.6rem; vertical-align: middle; }
+.doc.editing .doc-body, .doc.editing .doc-quotes { display: none; }
+.doc-edit { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.doc-edit[hidden] { display: none; }
+.doc-edit-bar { flex: 0 0 auto; display: flex; align-items: center; gap: 0.4rem; min-height: 24px; padding: 0.3rem 0.6rem; background: var(--bg-1); border-bottom: 1px solid var(--border-1); }
+.doc-edit-status { flex: 1 1 auto; min-width: 0; font-size: 0.75rem; color: var(--fg-2); }
+.doc-edit-btn { flex: 0 0 auto; height: 24px; padding: 0 0.6rem; border: 1px solid var(--border-2); border-radius: 4px; background: var(--bg-0); color: var(--fg-1); font-family: var(--font-display); font-size: 0.75rem; cursor: pointer; }
+.doc-edit-btn:hover:not(:disabled), .doc-edit-btn:focus-visible { border-color: var(--cyan); outline: none; }
+.doc-edit-btn:disabled { opacity: 0.4; cursor: default; }
+.doc-edit-btn.doc-edit-save { border-color: var(--teal); }
+.doc-edit-ask { flex: 0 0 auto; padding: 0.5rem 0.75rem 0.55rem; background: var(--bg-1); border-bottom: 1px solid var(--magenta); font-size: 0.8rem; color: var(--fg-1); }
+.doc-edit-ask[hidden] { display: none; }
+.doc-edit-ask-row { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.4rem; }
+.doc-edit-text { flex: 1 1 auto; min-height: 0; width: 100%; box-sizing: border-box; margin: 0; padding: 0.6rem 0.8rem; border: 0; outline: none; resize: none; background: var(--bg-0); color: var(--fg-1); font-family: var(--font-mono); font-size: 0.82rem; line-height: 1.5; tab-size: 4; white-space: pre-wrap; overflow-wrap: anywhere; color-scheme: dark; user-select: text; }
+.doc-edit-text:read-only { opacity: 0.6; }
+/* A narrow panel: the three word buttons of the head become signs, so the
+   file's name keeps its room. Each keeps its name for a screen reader. */
+.doc { container: doc / inline-size; }
+@container doc (max-width: 380px) {
+  .doc-btn.doc-edit-on, .doc-btn.doc-quote-add, .doc-btn.doc-copy { width: 22px; padding: 0; font-size: 0; }
+  .doc-btn.doc-edit-on::before, .doc-btn.doc-quote-add::before, .doc-btn.doc-copy::before { font-size: 0.85rem; line-height: 1; }
+  .doc-btn.doc-edit-on::before { content: "\270e"; }
+  .doc-btn.doc-quote-add::before { content: "\201c"; font-size: 1.1rem; }
+  .doc-btn.doc-copy::before { content: "\29c9"; }
+}
 .doc-quotes { flex: 0 0 auto; display: flex; flex-direction: column; min-height: 0; max-height: 40%; background: var(--bg-1); border-top: 1px solid var(--cyan); }
 .doc-quotes[hidden], .doc-list:not([hidden]) ~ .doc-quotes { display: none; }
 .doc-quotes-rows { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0.3rem 0.6rem 0; color-scheme: dark; }

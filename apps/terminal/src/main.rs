@@ -5,6 +5,7 @@ mod approval;
 mod attention;
 mod browse;
 mod doc;
+mod edit;
 mod folder;
 mod mdv;
 mod paste;
@@ -406,9 +407,57 @@ fn tab_attention(
     next
 }
 
+/// The last tab closed. A tab with unsaved text asks before it closes, so
+/// nothing is unsaved here.
 #[tauri::command]
-fn close_window(window: tauri::WebviewWindow) {
+fn close_window(window: tauri::WebviewWindow, closing: State<'_, edit::Closing>) {
+    closing.decided(true);
     let _ = window.close();
+}
+
+/// The window says that a tab's editor has unsaved text, or that none has.
+/// The window's close button asks first while one has (see `edit::on_close`).
+#[tauri::command]
+fn doc_unsaved(closing: State<'_, edit::Closing>, unsaved: bool) {
+    closing.set_unsaved(unsaved);
+}
+
+/// The window shows the ask about unsaved text.
+#[tauri::command]
+fn close_seen(closing: State<'_, edit::Closing>) {
+    closing.seen();
+}
+
+/// The person answered the ask about unsaved text: close, or stay.
+#[tauri::command]
+fn close_decided(window: tauri::WebviewWindow, closing: State<'_, edit::Closing>, close: bool) {
+    closing.decided(close);
+    if close {
+        let _ = window.close();
+    }
+}
+
+/// The text of a file for the editor's text box, through every check that
+/// opening runs, with the hash of the bytes on disk.
+#[tauri::command(async)]
+fn doc_edit_start(path: String) -> Result<edit::Draft, String> {
+    edit::start(&path).map_err(|r| r.message().to_owned())
+}
+
+/// A save from the editor. The one command that writes a file the person
+/// owns: only a file that passes every check of opening, and only when its
+/// bytes on disk still have the hash that the edit started from. When they
+/// do not, nothing is written and the answer holds the text on disk.
+#[tauri::command(async)]
+fn doc_edit_save(path: String, text: String, base: String) -> Result<edit::Answer, String> {
+    edit::save(&path, &text, &base).map_err(|r| r.message().to_owned())
+}
+
+/// The person's text and the text on disk as one, between marker lines.
+/// Text in, text out: no file is read or written.
+#[tauri::command(async)]
+fn doc_edit_both(mine: String, theirs: String) -> Result<String, String> {
+    edit::both(&mine, &theirs).map_err(|r| r.message().to_owned())
 }
 
 #[tauri::command]
@@ -601,6 +650,7 @@ fn main() {
         .manage(agent_link::LinkState::default())
         .manage(approval::Approvals::default())
         .manage(UiGate::default())
+        .manage(edit::Closing::default())
         .manage(resume::Resumes::open())
         .setup(|app| {
             // The link waits for `ui_ready`; this starts it anyway after 15 s.
@@ -631,6 +681,10 @@ fn main() {
             doc_list,
             doc_source,
             doc_quote,
+            doc_edit_start,
+            doc_edit_save,
+            doc_edit_both,
+            doc_unsaved,
             ui_ready,
             agent_link_status,
             approval_decide,
@@ -640,12 +694,23 @@ fn main() {
             tab_resume,
             tab_forget,
             tab_attention,
-            close_window
+            close_window,
+            close_seen,
+            close_decided
         ])
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::Destroyed = event {
+        .on_window_event(|window, event| match event {
+            // Unsaved text in an editor: the close is held and the window
+            // asks the person.
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                if window.app_handle().state::<edit::Closing>().hold() {
+                    api.prevent_close();
+                    let _ = window.emit("close-asked", ());
+                }
+            }
+            tauri::WindowEvent::Destroyed => {
                 window.app_handle().state::<Sessions>().kill_all();
             }
+            _ => {}
         })
         .build(tauri::generate_context!())
         .expect("the terminal window could not be built");

@@ -128,7 +128,20 @@
     else tab.term.focus();
   }
 
+  // A tab with unsaved text in its editor asks first (edit.js).
   function closeTab(tab) {
+    if (tab.closed) return;
+    if (!window.DocPanel.unsaved(tab)) {
+      endTab(tab);
+      return;
+    }
+    activate(tab);
+    window.DocPanel.leave(tab, function () {
+      endTab(tab);
+    });
+  }
+
+  function endTab(tab) {
     if (tab.closed) return;
     tab.closed = true;
     var idx = tabs.indexOf(tab);
@@ -922,6 +935,40 @@
     bracketed: function (tab) {
       return tab.term.modes.bracketedPasteMode === true;
     },
+    // The editor of a tab has unsaved text, or has none again. The tab
+    // shows a dot, it no longer closes by itself, and Rust is told, so the
+    // window's close button asks first.
+    unsaved: function (tab, on) {
+      tab.unsaved = on;
+      tab.tabEl.classList.toggle("unsaved", on);
+      if (on) touch(tab);
+      invoke("doc_unsaved", {
+        unsaved: tabs.some(function (t) {
+          return t.unsaved === true;
+        }),
+      });
+    },
+  });
+
+  // The window's close button, with unsaved text in a tab. Rust held the
+  // close and asks here. Each such tab asks in turn; Cancel keeps the
+  // window.
+  function closing() {
+    var tab = tabs.filter(function (t) {
+      return window.DocPanel.unsaved(t);
+    })[0];
+    if (!tab) {
+      invoke("close_decided", { close: true });
+      return;
+    }
+    activate(tab);
+    window.DocPanel.leave(tab, closing, function () {
+      invoke("close_decided", { close: false });
+    });
+  }
+  on("close-asked", function () {
+    invoke("close_seen");
+    closing();
   });
 
   var timer = null;

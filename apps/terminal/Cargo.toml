@@ -20,11 +20,11 @@ tauri-plugin-single-instance = "2"
 pipe = { path = "../../crates/pipe" }
 # The Markdown render and its allowlist, shared with the Agent.
 mdrender = { path = "../../crates/mdrender" }
+# The editor's save: the hash that says the file on disk is still the one
+# the person started from. The same version as the Agent.
+sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 # The file dialog of the Markdown panel (pick.rs) and the start of the
 # browser for a web link (web.rs). The same version as the Agent.
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Controls_Dialogs", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
-
-[dev-dependencies]
-sha2 = "0.10"
