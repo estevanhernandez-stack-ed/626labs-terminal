@@ -304,6 +304,32 @@
     );
   }
 
+  // Ctrl+C or Ctrl+Shift+C. Which of them copies is decided at the key.
+  function isCKey(e, shift) {
+    return (
+      e.type === "keydown" &&
+      e.ctrlKey &&
+      e.shiftKey === shift &&
+      !e.altKey &&
+      !e.metaKey &&
+      e.key.toLowerCase() === "c"
+    );
+  }
+
+  // Copies the selected text of a tab. xterm answers the page's own copy
+  // event with its selection; the clipboard call is for a web view that
+  // refuses that command. With nothing selected the clipboard stays as it
+  // is. The selection is cleared after, so the next Ctrl+C is the
+  // interrupt again.
+  function copySelection(term) {
+    if (!term.hasSelection()) return;
+    var text = term.getSelection();
+    if (!document.execCommand("copy") && navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).catch(function () {});
+    }
+    term.clearSelection();
+  }
+
   function runKey(which) {
     if (which === "new") newTab(null);
     else if (which === "close") {
@@ -424,6 +450,15 @@
         if (tab.id !== null && !tab.exited) {
           invoke("pty_paste_key", { id: tab.id });
         }
+        return false;
+      }
+      // Ctrl+Shift+C copies. Ctrl+C copies too while text is selected, as in
+      // Windows Terminal, and is the shell's interrupt at any other time.
+      // Copy is not typing: nothing goes to the shell, and the tab's marks
+      // stay as they are.
+      if (isCKey(e, true) || (isCKey(e, false) && term.hasSelection())) {
+        e.preventDefault();
+        copySelection(term);
         return false;
       }
       return isTabKey(e) === null;
