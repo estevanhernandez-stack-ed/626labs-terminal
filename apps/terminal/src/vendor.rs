@@ -6,7 +6,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    const PINS: [(&str, &str); 11] = [
+    const PINS: [(&str, &str); 15] = [
         // @xterm/xterm 6.0.0, and the addons that came out with it.
         (
             "xterm.js",
@@ -41,6 +41,24 @@ mod tests {
         (
             "addon-image.js",
             "1f28c132c9c43e7d649d49e5acddad63660291296855bed59511e60a0558b61e",
+        ),
+        // The mono face of the window (faces.rs): JetBrains Mono 2.304, the
+        // files of the release.
+        (
+            "JetBrainsMono-Regular.woff2",
+            "a9cb1cd82332b23a47e3a1239d25d13c86d16c4220695e34b243effa999f45f2",
+        ),
+        (
+            "JetBrainsMono-Bold.woff2",
+            "c503cc5ec5f8b2c7666b7ecda1adf44bd45f2e6579b2eba0fc292150416588a2",
+        ),
+        (
+            "JetBrainsMono-Italic.woff2",
+            "cb6a1b246318ed3885d7dffa14a2609297fe80e9b8e500bea33b52fa312a36a4",
+        ),
+        (
+            "JetBrainsMono-BoldItalic.woff2",
+            "3a013466c0eee979fb9d42c2d7a8887cd3645dc8b897cfc5b71781cf982efc5a",
         ),
         // The face for letters styled by code point (letters.rs):
         // JuliaMono 0.63.2, the file of the release.
