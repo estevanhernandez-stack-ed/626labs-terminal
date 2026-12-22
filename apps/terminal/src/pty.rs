@@ -262,6 +262,9 @@ impl Sessions {
     ) -> Result<Spawned, String> {
         let shell = pick_shell(&shells_here(), shell.as_deref())?;
         let dir = start_folder(folder.as_deref())?;
+        // portable-pty asks for `conpty.dll` by name when the first console
+        // opens: see dll.rs.
+        crate::dll::limit()?;
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows: rows.max(1),
