@@ -28,7 +28,7 @@ body { display: flex; flex-direction: column; }
 #term .xterm { height: 100%; }
 .tabs { flex: 0 0 auto; display: flex; align-items: stretch; height: 30px; background: var(--bg-1); border-bottom: 1px solid var(--border-1); }
 .tab-list { display: flex; min-width: 0; overflow: hidden; }
-.tab { display: flex; align-items: center; gap: 0.4rem; max-width: 180px; min-width: 60px; padding: 0 0.5rem 0 0.75rem; font-family: var(--font-display); font-size: 0.78rem; color: var(--fg-3); cursor: pointer; border-right: 1px solid var(--border-1); border-bottom: 2px solid transparent; }
+.tab { position: relative; display: flex; align-items: center; gap: 0.4rem; max-width: 180px; min-width: 60px; padding: 0 0.5rem 0 0.75rem; font-family: var(--font-display); font-size: 0.78rem; color: var(--fg-3); cursor: pointer; border-right: 1px solid var(--border-1); border-bottom: 2px solid transparent; }
 .tab.active { color: var(--fg-1); background: var(--bg-0); border-bottom-color: var(--cyan); }
 .tab .tab-title { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab.working .tab-title::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 0.4rem; border-radius: 50%; background: var(--cyan); vertical-align: middle; animation: tab-working 1.6s ease-in-out infinite; }
@@ -38,6 +38,15 @@ body { display: flex; flex-direction: column; }
 .tab.done .tab-title::before { content: ""; display: inline-block; box-sizing: border-box; width: 8px; height: 8px; margin-right: 0.4rem; border-radius: 50%; border: 2px solid var(--teal); vertical-align: middle; }
 @keyframes tab-working { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) { .tab.working .tab-title::before { animation: none; } }
+/* The progress that the program in the tab reports (OSC 9;4): a bar on the
+   top edge of the tab. Its length is the amount. An error is magenta and a
+   pause is grey, and both are in the tooltip in words. A busy bar moves. */
+.tab-progress { position: absolute; left: 0; top: 0; width: 0; height: 2px; background: var(--gradient); pointer-events: none; }
+.tab.progress-error .tab-progress { background: var(--magenta); }
+.tab.progress-paused .tab-progress { background: var(--fg-3); }
+.tab.progress-busy .tab-progress { width: 40%; animation: tab-progress 1.6s ease-in-out infinite; }
+@keyframes tab-progress { 0%, 100% { left: 0; } 50% { left: 60%; } }
+@media (prefers-reduced-motion: reduce) { .tab.progress-busy .tab-progress { animation: none; left: 30%; } }
 .tab .tab-close { flex: 0 0 auto; border: 0; background: transparent; color: inherit; font-size: 0.8rem; line-height: 1; padding: 2px 5px; border-radius: 3px; cursor: pointer; }
 .tab .tab-close:hover { background: var(--border-1); color: var(--magenta); }
 .new-tab, .shell-pick { align-self: center; margin-left: 0.25rem; height: 22px; border: 1px solid var(--border-1); background: var(--bg-0); color: var(--fg-1); border-radius: 4px; font-family: var(--font-display); font-size: 0.78rem; cursor: pointer; }

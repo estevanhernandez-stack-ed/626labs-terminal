@@ -15,6 +15,7 @@ mod paste;
 mod paths;
 mod pick;
 mod pictures;
+mod progress;
 mod pty;
 mod quote;
 mod resume;
@@ -391,6 +392,13 @@ fn tab_forget(
         .unwrap_or(false)
 }
 
+/// The progress in a report that the program in a tab wrote (OSC 9;4). The
+/// window passes the raw text; the rule is in `progress.rs`.
+#[tauri::command]
+fn tab_progress(raw: String) -> Option<progress::Progress> {
+    progress::read(&raw)
+}
+
 /// A tab's mark after one signal: it asks for the person, it is done, or
 /// no mark. The window keeps the mark for each tab; the rule is in
 /// `attention.rs`.
@@ -700,6 +708,7 @@ fn main() {
             tab_resume,
             tab_forget,
             tab_attention,
+            tab_progress,
             close_window,
             close_seen,
             close_decided

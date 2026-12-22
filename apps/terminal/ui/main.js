@@ -50,9 +50,43 @@
     tab.tabEl.classList.toggle("done", kind === "done");
     tab.tabEl.classList.toggle("working", kind === null && !!t && t.working === true);
     var words = kind === "asks" ? "Asks for you" : kind === "done" ? "Done" : "";
-    tab.tabEl.title = words ? words + " \u00b7 " + where : where;
+    // The progress is in words too, after the mark's.
+    var more = progressWords(tab.progress);
+    var said = words && more ? words + " \u00b7 " + more : words || more;
+    tab.tabEl.title = said ? said + " \u00b7 " + where : where;
     var state = words ? ", " + words.toLowerCase() : t && t.working === true ? ", working" : "";
+    if (more) state += ", progress " + more.toLowerCase();
     tab.tabEl.setAttribute("aria-label", name + state);
+  }
+
+  // The words for a tab's progress: our own, never the program's.
+  function progressWords(p) {
+    if (!p || p.state === "none") return "";
+    var at = typeof p.percent === "number" ? "" + p.percent + "%" : "";
+    if (p.state === "value") return at;
+    if (p.state === "busy") return "Busy";
+    if (p.state === "error") return at ? "Error " + at : "Error";
+    if (p.state === "paused") return at ? "Paused " + at : "Paused";
+    return "";
+  }
+
+  // The progress that the program in the tab reports (OSC 9;4), as a bar
+  // on the top edge of the tab. p is the answer of tab_progress (the rule
+  // is in progress.rs), or null for no bar. The bar's length is the amount;
+  // an error or a pause with no amount fills the bar; a busy bar moves.
+  function showProgress(tab, p) {
+    if (!p || p.state === "none") p = null;
+    tab.progress = p;
+    ["value", "error", "busy", "paused"].forEach(function (s) {
+      tab.tabEl.classList.toggle("progress-" + s, p !== null && p.state === s);
+    });
+    if (p === null) {
+      tab.progressEl.style.width = "";
+    } else {
+      var wide = p.state === "busy" ? null : typeof p.percent === "number" ? p.percent : 100;
+      tab.progressEl.style.width = wide === null ? "" : wide + "%";
+    }
+    drawTab(tab);
   }
 
   // The person came back to the window: they see the chosen tab.
@@ -480,8 +514,11 @@
     closeEl.title = "Close tab (Ctrl+Shift+W)";
     closeEl.setAttribute("aria-label", "Close tab");
     closeEl.textContent = "\u00d7";
+    var progressEl = document.createElement("span");
+    progressEl.className = "tab-progress";
     tabEl.appendChild(titleEl);
     tabEl.appendChild(closeEl);
+    tabEl.appendChild(progressEl);
     tabList.appendChild(tabEl);
 
     var tab = {
@@ -493,6 +530,9 @@
       bar: null,
       tabEl: tabEl,
       titleEl: titleEl,
+      progressEl: progressEl,
+      progress: null,
+      progressSeq: 0,
       closed: false,
       touched: false,
       autoClose: null,
@@ -536,6 +576,20 @@
         if (tab.closed || seq !== tab.titleSeq) return;
         showTitle(tab, t);
       });
+    });
+
+    // The program reports its progress (OSC 9;4; Claude Code does during
+    // long work). Another OSC 9 is not ours. A late answer for an older
+    // report is dropped.
+    term.parser.registerOscHandler(9, function (data) {
+      if (data.slice(0, 2) !== "4;") return false;
+      if (data.length > 12) return true;
+      var seq = ++tab.progressSeq;
+      invoke("tab_progress", { raw: data }).then(function (p) {
+        if (tab.closed || tab.exited || seq !== tab.progressSeq || !p) return;
+        showProgress(tab, p);
+      });
+      return true;
     });
 
     // The program rang the bell: it wants the person. Claude Code does
@@ -840,6 +894,7 @@
 
   function markExited(tab) {
     tab.exited = true;
+    showProgress(tab, null);
     tab.term.write("\r\n[process exited]\r\n");
   }
 
