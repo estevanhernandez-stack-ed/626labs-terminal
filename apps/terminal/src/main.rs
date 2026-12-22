@@ -4,6 +4,7 @@ mod agent_link;
 mod approval;
 mod attention;
 mod browse;
+mod dll;
 mod doc;
 mod edit;
 mod folder;
@@ -629,6 +630,7 @@ fn approval_decide_inner(
 }
 
 fn main() {
+    let _ = dll::limit();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cwd = std::env::current_dir()
         .ok()
