@@ -6,7 +6,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    const PINS: [(&str, &str); 9] = [
+    const PINS: [(&str, &str); 10] = [
         // @xterm/xterm 6.0.0, and the addons that came out with it.
         (
             "xterm.js",
@@ -35,6 +35,12 @@ mod tests {
         (
             "addon-unicode-graphemes.js",
             "8e7f926f4def5733a190b80cff5cbaa550404e143b0750962f7d756138203cb8",
+        ),
+        // The pictures of a tab on the newer console host (main.js):
+        // @xterm/addon-image 0.9.0.
+        (
+            "addon-image.js",
+            "1f28c132c9c43e7d649d49e5acddad63660291296855bed59511e60a0558b61e",
         ),
         // The code editor of the Markdown panel (code.js): CodeMirror 5.65.21.
         (

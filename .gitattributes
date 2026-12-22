@@ -8,6 +8,7 @@ apps/terminal/ui/vendor/xterm.css -text
 apps/terminal/ui/vendor/addon-fit.js -text
 apps/terminal/ui/vendor/addon-unicode11.js -text
 apps/terminal/ui/vendor/addon-unicode-graphemes.js -text
+apps/terminal/ui/vendor/addon-image.js -text
 apps/terminal/ui/vendor/addon-webgl.js -text
 apps/terminal/ui/vendor/mermaid.min.js -text
 apps/terminal/ui/vendor/codemirror.js -text

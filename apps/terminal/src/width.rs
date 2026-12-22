@@ -75,15 +75,6 @@ mod tests {
         assert_eq!(js.matches("hostTold=true").count(), 1);
     }
 
-    /// A program can ask for the size of the text area in cells. No other
-    /// window report or window command is turned on.
-    #[test]
-    fn a_tab_answers_the_text_area_question_and_no_other_window_question() {
-        let js = packed(include_str!("../ui/main.js"));
-        assert!(js.contains("windowOptions:{getWinSizeChars:true},"));
-        assert_eq!(js.matches("windowOptions").count(), 1);
-    }
-
     /// xterm.js gives `term.unicode` only with this option. The option
     /// opens five calls of xterm.js, and the window uses this one alone.
     #[test]

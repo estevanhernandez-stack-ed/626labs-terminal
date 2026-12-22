@@ -14,6 +14,7 @@ mod mdv;
 mod paste;
 mod paths;
 mod pick;
+mod pictures;
 mod pty;
 mod quote;
 mod resume;
