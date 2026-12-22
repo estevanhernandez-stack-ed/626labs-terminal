@@ -1,0 +1,10 @@
+# The C runtime is linked into each program, so no program imports
+# VCRUNTIME140.dll. Windows resolves an import before `main` runs, and it
+# searches the working folder and PATH when the file is not in System32. The
+# Terminal starts in the clicked folder, so a file with that name there would
+# load. It also removes a hidden prerequisite: without the Visual C++ runtime
+# the programs did not start.
+#
+# An RUSTFLAGS environment variable replaces this list. Do not set one in CI.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

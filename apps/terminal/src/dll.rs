@@ -7,6 +7,12 @@
 //! clicked folder), so a file of that name there would run inside the
 //! Terminal. After `limit`, a load by name looks in the Terminal's own
 //! folder and in System32, and nowhere else.
+//!
+//! `limit` cannot cover an import: Windows resolves the program's import
+//! table before `main` runs, with the default search. Every import must
+//! then be a file that Windows itself has in System32. The Visual C++
+//! runtime (`VCRUNTIME140.dll`) is not such a file, so `.cargo/config.toml`
+//! links the C runtime into the program and the import does not exist.
 
 /// Limits where a library is looked for by name, for this whole process.
 /// It cannot be undone, and it can be called again. `main` calls it before
@@ -55,6 +61,30 @@ mod tests {
         // One place opens a console for a tab. The other two are tests.
         assert_eq!(pty.matches("native_pty_system()").count(), 3);
         assert_eq!(pty.matches("crate::dll::limit()?;").count(), 1);
+    }
+
+    /// One setting for the whole workspace, so the Agent and the menu
+    /// library get it too.
+    #[test]
+    fn the_c_runtime_is_linked_into_every_program() {
+        let config = squeezed(include_str!("../../../.cargo/config.toml"));
+        assert!(config.contains(
+            "[target.'cfg(all(windows,target_env=\"msvc\"))']\
+             rustflags=[\"-C\",\"target-feature=+crt-static\"]"
+        ));
+    }
+
+    /// A `RUSTFLAGS` variable replaces the list in `.cargo/config.toml`, and
+    /// the build would then import the runtime again without a word.
+    #[test]
+    fn no_workflow_sets_its_own_compiler_flags() {
+        for workflow in [
+            include_str!("../../../.github/workflows/ci.yml"),
+            include_str!("../../../.github/workflows/release.yml"),
+            include_str!("../../../scripts/build-release.ps1"),
+        ] {
+            assert!(!workflow.contains("RUSTFLAGS"));
+        }
     }
 
     #[cfg(windows)]
@@ -257,6 +287,72 @@ mod tests {
             assert_eq!(
                 probe(&me, "limited-pty", &f.name, &f.planted, None),
                 "console opened"
+            );
+        }
+
+        /// The library names in a 64-bit program's import table and its
+        /// delay-load table, in lower case.
+        fn imports(file: &[u8]) -> Vec<String> {
+            let short = |at: usize| usize::from(u16::from_le_bytes([file[at], file[at + 1]]));
+            let long = |at: usize| {
+                u32::from_le_bytes([file[at], file[at + 1], file[at + 2], file[at + 3]]) as usize
+            };
+            let pe = long(0x3c);
+            assert_eq!(&file[pe..pe + 4], b"PE\0\0", "a Windows program");
+            let optional = pe + 24;
+            assert_eq!(short(optional), 0x20b, "a 64-bit program");
+            let sections = optional + short(pe + 20);
+            let count = short(pe + 6);
+            // Where an address in the loaded program is in the file.
+            let place = |address: usize| {
+                (0..count)
+                    .map(|n| sections + 40 * n)
+                    .find_map(|s| {
+                        let start = long(s + 12);
+                        let size = long(s + 8).max(long(s + 16));
+                        (start <= address && address < start + size)
+                            .then(|| long(s + 20) + address - start)
+                    })
+                    .expect("the address is in a section")
+            };
+            let name = |address: usize| {
+                let at = place(address);
+                let end = file[at..].iter().position(|b| *b == 0).expect("an end");
+                String::from_utf8_lossy(&file[at..at + end]).to_ascii_lowercase()
+            };
+            let mut names = Vec::new();
+            // (directory, size of one entry, where the name's address is)
+            for (directory, entry, field) in [(1, 20, 12), (13, 32, 4)] {
+                let table = long(optional + 112 + 8 * directory);
+                if table == 0 {
+                    continue;
+                }
+                let mut at = place(table);
+                while long(at + field) != 0 {
+                    names.push(name(long(at + field)));
+                    at += entry;
+                }
+            }
+            names
+        }
+
+        /// This test program is linked the same way as the Terminal: the
+        /// same crate, the same build script, the same compiler flags.
+        #[test]
+        fn no_import_is_the_visual_c_runtime() {
+            let file = std::fs::read(this_program()).expect("this program's own file");
+            let names = imports(&file);
+            assert!(
+                names.iter().any(|name| name == "kernel32.dll"),
+                "the import table was not read: {names:?}"
+            );
+            let runtime: Vec<&String> = names
+                .iter()
+                .filter(|name| name.starts_with("vcruntime") || name.starts_with("msvcp"))
+                .collect();
+            assert!(
+                runtime.is_empty(),
+                "the program imports the Visual C++ runtime: {runtime:?}"
             );
         }
     }
