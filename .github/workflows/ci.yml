@@ -24,6 +24,13 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Build
         run: cargo build
+      # The two files of Microsoft's newer console host, with their pinned
+      # hashes checked. One Terminal test runs a console on them.
+      - name: Get the console host
+        shell: pwsh
+        run: |
+          pwsh scripts/get-conpty.ps1 -OutDir "$env:RUNNER_TEMP\conpty"
+          "LABS_CONPTY_DIR=$env:RUNNER_TEMP\conpty" | Out-File $env:GITHUB_ENV -Append
       - name: Test
         run: cargo test
       # The release packs and signs this package. Packing it here, unsigned,

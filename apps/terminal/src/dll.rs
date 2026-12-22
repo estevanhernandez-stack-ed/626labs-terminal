@@ -93,7 +93,8 @@ mod tests {
         use std::path::{Path, PathBuf};
         use std::process::Command;
 
-        /// How the child is to probe: `default`, `limited` or `limited-pty`.
+        /// How the child is to probe: `default`, `limited`, `limited-pty` or
+        /// `host`.
         const MODE: &str = "LABS_DLL_PROBE";
         /// The library the child asks for by name.
         const NAME: &str = "LABS_DLL_PROBE_NAME";
@@ -127,7 +128,22 @@ mod tests {
                 limit().expect("the limit is set");
                 limit().expect("and a second call does no harm");
             }
-            let answer = if mode == "limited-pty" {
+            let answer = if mode == "host" {
+                use portable_pty::{native_pty_system, PtySize};
+                let size = PtySize {
+                    rows: 24,
+                    cols: 80,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                };
+                // The console lives until the host was looked at.
+                let console = native_pty_system().openpty(size);
+                match (console.is_ok(), crate::host::seen()) {
+                    (false, _) => "console failed",
+                    (true, crate::host::Host::New) => "new host",
+                    (true, crate::host::Host::Windows) => "windows host",
+                }
+            } else if mode == "limited-pty" {
                 use portable_pty::{native_pty_system, PtySize};
                 let size = PtySize {
                     rows: 24,
@@ -287,6 +303,49 @@ mod tests {
             assert_eq!(
                 probe(&me, "limited-pty", &f.name, &f.planted, None),
                 "console opened"
+            );
+        }
+
+        /// Nothing beside the program: Windows's own host runs the console,
+        /// and the Terminal knows it.
+        #[test]
+        fn a_console_without_the_two_files_is_seen_on_windows_s_own_host() {
+            let f = folders("hostless", None);
+            assert_eq!(
+                probe(&this_program(), "host", &f.name, &f.empty, None),
+                "windows host"
+            );
+        }
+
+        /// The two files of Microsoft's newer console host beside the
+        /// program: that host runs the console. `scripts/get-conpty.ps1`
+        /// downloads the files and checks their pinned hashes; CI sets
+        /// `LABS_CONPTY_DIR` to its folder. Without the variable this check
+        /// does not run on a developer's machine, and fails in CI.
+        #[test]
+        fn a_console_runs_on_the_newer_host_beside_the_program() {
+            let Some(source) = std::env::var_os("LABS_CONPTY_DIR") else {
+                assert!(
+                    std::env::var_os("CI").is_none(),
+                    "LABS_CONPTY_DIR is not set in CI"
+                );
+                eprintln!("not run: LABS_CONPTY_DIR is not set (scripts/get-conpty.ps1)");
+                return;
+            };
+            let source = PathBuf::from(source);
+            let f = folders("host", None);
+            let beside = f.planted.join("probe.exe");
+            std::fs::copy(this_program(), &beside).expect("the copy of this program");
+            for file in ["conpty.dll", "OpenConsole.exe"] {
+                std::fs::copy(source.join(file), f.planted.join(file))
+                    .unwrap_or_else(|_| panic!("{file} is in LABS_CONPTY_DIR"));
+            }
+            assert_eq!(probe(&beside, "host", &f.name, &f.empty, None), "new host");
+            // One file alone is not the newer host.
+            std::fs::remove_file(f.planted.join("conpty.dll")).expect("the library goes");
+            assert_eq!(
+                probe(&beside, "host", &f.name, &f.empty, None),
+                "windows host"
             );
         }
 

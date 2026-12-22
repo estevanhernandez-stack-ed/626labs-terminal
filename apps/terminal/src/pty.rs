@@ -2,6 +2,7 @@
 //! the window as the `pty-output` event; input is only what the person types.
 
 use crate::folder::check_folder;
+use crate::host::Host;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -20,6 +21,7 @@ struct Exited {
 pub struct Spawned {
     pub id: u32,
     pub folder: String,
+    pub host: Host,
 }
 
 #[derive(Clone, Serialize)]
@@ -273,6 +275,7 @@ impl Sessions {
                 pixel_height: 0,
             })
             .map_err(|e| e.to_string())?;
+        let host = crate::host::seen();
         // The number comes first: the shell is told which tab it is in.
         let id = {
             let mut next = self.next.lock().map_err(|e| e.to_string())?;
@@ -334,6 +337,7 @@ impl Sessions {
         Ok(Spawned {
             id,
             folder: dir.to_string_lossy().into_owned(),
+            host,
         })
     }
 

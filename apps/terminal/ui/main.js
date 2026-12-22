@@ -112,6 +112,28 @@
     }
   }
 
+  // The console host of the tab decides how a width is counted (host.rs).
+  // The newer host counts by grapheme, as this addon does: a flag, a
+  // family, a keycap and an emoji with a selector are two cells each. On
+  // Windows's own host the Unicode 11 widths above are the closer match,
+  // and the window says once that the newer host did not start.
+  var hostTold = false;
+  function widthsFor(term, host) {
+    var why = "The newer console host did not start, so tabs run on the one of Windows. Some emoji can stand one cell off.";
+    if (host === "new") {
+      try {
+        term.loadAddon(new window.UnicodeGraphemesAddon.UnicodeGraphemesAddon());
+        term.unicode.activeVersion = "15-graphemes";
+        return;
+      } catch (e) {
+        why = "The grapheme widths did not load. Some emoji can stand one cell off.";
+      }
+    }
+    if (hostTold) return;
+    hostTold = true;
+    showNotice(why);
+  }
+
   function refit(tab) {
     if (!tab || tab.closed) return;
     try {
@@ -387,6 +409,10 @@
       fontFamily: '"JetBrains Mono", "Cascadia Mono", Consolas, monospace',
       fontSize: 14,
       cursorBlink: true,
+      // A program may ask for the size of the text area in cells (CSI 18 t).
+      // Windows's own console host answered that itself. The newer host
+      // passes the question on. No other window report is turned on.
+      windowOptions: { getWinSizeChars: true },
       // For `term.unicode` alone (wideEmoji).
       allowProposedApi: true,
       theme: {
@@ -529,6 +555,7 @@
 
     if (adopt !== null) {
       tab.id = adopt;
+      widthsFor(term, opts.host);
       // Before the output that waited is written.
       if (opts.nonce) watchResult(tab, opts.nonce);
       showFolder(tab, folder);
@@ -556,6 +583,8 @@
           return;
         }
         tab.id = res.id;
+        // Before the output that waited is written.
+        widthsFor(term, res.host);
         showFolder(tab, res.folder);
         pending = pending.filter(function (p) {
           if (p.id === tab.id) {
@@ -758,7 +787,7 @@
 
   on("approval-open", function (event) {
     var p = event.payload;
-    newTab(p.folder, { adopt: p.tab, bar: p.bar, nonce: p.nonce });
+    newTab(p.folder, { adopt: p.tab, bar: p.bar, nonce: p.nonce, host: p.host });
   });
 
   on("approval-state", function (event) {
@@ -891,7 +920,7 @@
       invoke("tab_resume", { id: v.id }).then(
         function (res) {
           setClosedOpen(false);
-          newTab(res.folder, { adopt: res.id });
+          newTab(res.folder, { adopt: res.id, host: res.host });
           refreshClosed();
         },
         function (err) {
