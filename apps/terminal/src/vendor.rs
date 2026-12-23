@@ -7,27 +7,28 @@ mod tests {
     use std::path::Path;
 
     const PINS: [(&str, &str); 8] = [
+        // @xterm/xterm 6.0.0, and the addons that came out with it.
         (
             "xterm.js",
-            "1f991ac3b4b283ebf96e60ae23a00a52765dd3a2e46fa6fdda9f1aab032f7495",
+            "14903579ff54664cd72f8e8699e6961a6272c21863ec1c3b118cdc8af5d4a972",
         ),
         (
             "xterm.css",
-            "ba8e6985669488981ccf40c0cefe3aba80722cb6c92de7ad628b0bd717faf2b6",
+            "854a7c0fb70e8b1a083c16797ab827299fb18744f5ad34f227b48337e33293c6",
         ),
         (
             "addon-fit.js",
-            "bdaefa370b1bfc42ee88d46fe6072400902a4d4b2d45cd93438dda9b23c97089",
+            "ba3ea256ce0620a0992a197d6c9baea64823fc93d8da07a9e366ca9943c18527",
         ),
-        // The GPU renderer of a tab (gpu.js): @xterm/addon-webgl 0.18.0.
+        // The GPU renderer of a tab (gpu.js): @xterm/addon-webgl 0.19.0.
         (
             "addon-webgl.js",
-            "9ffa9ac3ff6d47d4e6216ed1972ca8e0b5336cef744f50ebdc3f67b0ed727cdb",
+            "b85f8d4b3e9756bebb757e3fe47134d70f03ea3d6b187624426d2e2b65dec06c",
         ),
-        // The Unicode 11 widths of a tab (main.js): @xterm/addon-unicode11 0.8.0.
+        // The Unicode 11 widths of a tab (main.js): @xterm/addon-unicode11 0.9.0.
         (
             "addon-unicode11.js",
-            "b0c3be540a9984713aea996966c24ed1a639d11f60d44986b22661e3a8a148d0",
+            "72353b5178e1a7382716df1cfedf8ab070eea655d38995bb9f4f284fe56e2f2b",
         ),
         // The code editor of the Markdown panel (code.js): CodeMirror 5.65.21.
         (
@@ -57,6 +58,19 @@ mod tests {
                 .collect();
             assert_eq!(hex, want, "ui/vendor/{name} changed");
         }
+    }
+
+    /// xterm.js 6 scrolls in an element of its own. The old viewport
+    /// element is still in the page, with a native scroll bar and a black
+    /// ground, and both showed under the last row of a tab.
+    #[test]
+    fn the_old_viewport_element_shows_nothing() {
+        let css = include_str!("../ui/style.css");
+        assert!(css.contains(
+            "#term .xterm .xterm-viewport { overflow-y: hidden; background-color: transparent; }"
+        ));
+        // The rule it replaced styled a scroll bar that is no longer drawn.
+        assert!(!css.contains("#term .xterm-viewport { color-scheme: dark; }"));
     }
 
     /// Git changes no line ending in a pinned file, so the hash holds on

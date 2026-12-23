@@ -4,18 +4,20 @@ Taken unchanged from the npm registry tarballs. The Rust test in `src/vendor.rs`
 
 | File | Package | Version | License |
 |---|---|---|---|
-| `xterm.js`, `xterm.css` | `@xterm/xterm` | 5.5.0 | MIT (`xterm-LICENSE.txt`) |
-| `addon-fit.js` | `@xterm/addon-fit` | 0.10.0 | MIT (`addon-fit-LICENSE.txt`) |
-| `addon-webgl.js` | `@xterm/addon-webgl`, `lib/addon-webgl.js` | 0.18.0 | MIT (`addon-webgl-LICENSE.txt`) |
-| `addon-unicode11.js` | `@xterm/addon-unicode11`, `lib/addon-unicode11.js` | 0.8.0 | MIT (`addon-unicode11-LICENSE.txt`) |
+| `xterm.js`, `xterm.css` | `@xterm/xterm` | 6.0.0 | MIT (`xterm-LICENSE.txt`) |
+| `addon-fit.js` | `@xterm/addon-fit` | 0.11.0 | MIT (`addon-fit-LICENSE.txt`) |
+| `addon-webgl.js` | `@xterm/addon-webgl`, `lib/addon-webgl.js` | 0.19.0 | MIT (`addon-webgl-LICENSE.txt`) |
+| `addon-unicode11.js` | `@xterm/addon-unicode11`, `lib/addon-unicode11.js` | 0.9.0 | MIT (`addon-unicode11-LICENSE.txt`) |
 | `mermaid.min.js` | `mermaid`, `dist/mermaid.min.js` | 12.4.1 | MIT (`mermaid-LICENSE.txt`) |
 | `codemirror.js`, `codemirror.css` | `codemirror`, `lib/` | 5.65.21 | MIT (`codemirror-LICENSE.txt`) |
 | `codemirror-markdown.js` | `codemirror`, `mode/markdown/markdown.js` | 5.65.21 | MIT (`codemirror-LICENSE.txt`) |
 
 `mermaid.min.js` draws the diagrams in the Markdown panel. It is the same file as the Agent's (`apps/agent/ui/vendor`), held to `MERMAID_SHA256` in `crates/mdrender/src/lib.rs`. The window loads it only when a file has a diagram. An upgrade replaces both copies in one PR.
 
-`addon-webgl.js` is the GPU renderer of a tab (`ui/gpu.js`). 0.18.0 is the release that came out with `@xterm/xterm` 5.5.0. The tarball was checked against the registry's SHA-512 before the file was taken out.
+xterm.js 6 draws its own scroll bar over the tab and scrolls in an element of its own. The `.xterm-viewport` element of xterm.js 5 is still in the page, and `xterm.css` still gives it a native scroll bar and a black ground. `ui/style.css` turns both off, because they showed under the last row.
 
-`addon-unicode11.js` gives a tab the Unicode 11 character widths (`wideEmoji` in `ui/main.js`), so an emoji is two cells wide as the Windows console host counts it. 0.8.0 is the release that came out with `@xterm/xterm` 5.5.0, checked the same way. It does not join characters: an emoji written with a variation selector, a flag, a keycap and a letter with a combining mark still differ from the console host's count.
+`addon-webgl.js` is the GPU renderer of a tab (`ui/gpu.js`). 0.19.0 is the release that came out with `@xterm/xterm` 6.0.0, as is `@xterm/addon-fit` 0.11.0. The tarball was checked against the registry's SHA-512 before the file was taken out.
+
+`addon-unicode11.js` gives a tab the Unicode 11 character widths (`wideEmoji` in `ui/main.js`), so an emoji is two cells wide as the Windows console host counts it. 0.9.0 is the release that came out with `@xterm/xterm` 6.0.0, checked the same way. It does not join characters: an emoji written with a variation selector, a flag, a keycap and a letter with a combining mark still differ from the console host's count.
 
 The three `codemirror` files are the code editor of the Markdown panel (`ui/code.js`). The tarball was checked against the registry's SHA-512 before the files were taken out. The page links the style sheet. The window loads the two scripts the first time a file is edited, and no other mode or addon is bundled.
