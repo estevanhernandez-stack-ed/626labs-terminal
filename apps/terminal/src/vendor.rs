@@ -6,7 +6,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    const PINS: [(&str, &str); 10] = [
+    const PINS: [(&str, &str); 11] = [
         // @xterm/xterm 6.0.0, and the addons that came out with it.
         (
             "xterm.js",
@@ -41,6 +41,12 @@ mod tests {
         (
             "addon-image.js",
             "1f28c132c9c43e7d649d49e5acddad63660291296855bed59511e60a0558b61e",
+        ),
+        // The face for letters styled by code point (letters.rs):
+        // JuliaMono 0.63.2, the file of the release.
+        (
+            "JuliaMono-Regular.woff2",
+            "cd371c92e94978a6888b71e89a4b57f443604ad63595150511ceb7d5c354b857",
         ),
         // The code editor of the Markdown panel (code.js): CodeMirror 5.65.21.
         (

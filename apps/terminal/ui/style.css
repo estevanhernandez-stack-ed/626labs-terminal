@@ -1,5 +1,16 @@
 /* 626 Labs look, same tokens as the Agent window. Brand fonts are not
    bundled; the mono stack falls back to Consolas. */
+/* One face is bundled, for a tab: the letters that a program styles by
+   code point. These are the mathematical alphabets (bold, italic, script,
+   fraktur, double-struck, sans, mono), their holes in the Letterlike
+   block, and the small capitals. The mono faces of Windows hold almost
+   none of them, so the system draws them from a proportional face that
+   does not fit a cell. JuliaMono holds them all at one cell width. The
+   range gives this face those letters only: of the Letterlike block only
+   the holes of the alphabets, of the phonetic blocks only the small
+   capitals. So a sign such as U+2116 or U+2122 keeps the tab's own face,
+   and no character that can be an emoji is in the range. */
+@font-face { font-family: "Styled Letters"; src: url("vendor/JuliaMono-Regular.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: block; unicode-range: U+262, U+26A, U+274, U+276, U+280, U+28F, U+299, U+29C, U+29F, U+1D00-1D7F, U+2102, U+210A-2113, U+2115, U+2119-211D, U+2124, U+2128, U+212C-212D, U+212F-2131, U+2133-2134, U+A730-A731, U+1D400-1D7FF; }
 :root {
   --bg-0: #0f1f31;
   --bg-1: #192e44;

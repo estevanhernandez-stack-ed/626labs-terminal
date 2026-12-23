@@ -474,7 +474,10 @@
     termHost.appendChild(pane);
 
     var term = new window.Terminal({
-      fontFamily: '"JetBrains Mono", "Cascadia Mono", Consolas, monospace',
+      // "Styled Letters" is first, and its rule in style.css gives it only
+      // the letters that a program styles by code point. Every other
+      // character comes from the faces after it, as before.
+      fontFamily: '"Styled Letters", "JetBrains Mono", "Cascadia Mono", Consolas, monospace',
       fontSize: 14,
       cursorBlink: true,
       // A program may ask for the size of the text area in cells (CSI 18 t).
@@ -1134,6 +1137,31 @@
       shellPick.appendChild(o);
     });
   }
+
+  // The GPU renderer draws text on a canvas, and a canvas uses a bundled
+  // face only once it is loaded. The face loads at start. A tab that drew
+  // before that draws its glyphs again. The face changes no cell size: the
+  // cell comes from the tab's own face.
+  function loadLetters() {
+    if (!document.fonts || !document.fonts.load) return;
+    document.fonts.load('14px "Styled Letters"', "\ud835\udc00").then(
+      function () {
+        tabs.forEach(function (tab) {
+          if (tab.closed) return;
+          try {
+            tab.term.clearTextureAtlas();
+            tab.term.refresh(0, tab.term.rows - 1);
+          } catch (e) {
+            /* the next output draws it */
+          }
+        });
+      },
+      function () {
+        /* the system's own face draws these letters, as before */
+      }
+    );
+  }
+  loadLetters();
 
   Promise.all([invoke("pty_shells"), invoke("startup_info")]).then(
     function (r) {
