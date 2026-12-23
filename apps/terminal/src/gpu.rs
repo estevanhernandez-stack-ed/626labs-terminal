@@ -77,13 +77,12 @@ mod tests {
         ));
     }
 
-    /// The renderer needs no new right in the page: the policy is as it
-    /// was, with scripts from the app alone.
+    /// The renderer needs no right of its own in the page: scripts come
+    /// from the app alone. pictures.rs holds the whole policy.
     #[test]
-    fn the_content_policy_is_unchanged() {
+    fn the_renderer_needs_no_script_from_outside_the_app() {
         let conf = include_str!("../tauri.conf.json");
-        assert!(conf.contains(
-            "\"csp\": \"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'\""
-        ));
+        assert!(conf.contains("\"csp\": \"default-src 'self'; script-src 'self' "));
+        assert!(!conf.contains("'unsafe-eval'"));
     }
 }

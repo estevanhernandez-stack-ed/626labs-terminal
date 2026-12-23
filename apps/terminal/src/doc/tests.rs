@@ -651,17 +651,18 @@ fn diagrams_are_drawn_in_strict_mode_from_the_bundled_file_only() {
     assert!(js.contains("note.textContent=why;"));
     assert!(js.contains("more.textContent=String(detail).slice(0,NOTE_MAX);"));
 
-    // The page does not load Mermaid at the start, and the policy is as it was.
+    // The page does not load Mermaid at the start, and Mermaid got no right
+    // in the page: no script is evaluated. (WebAssembly may compile, for the
+    // pictures of a tab: pictures.rs holds the whole policy.)
     let page = packed(include_str!("../../ui/index.html"));
     assert!(!page.contains("mermaid"));
     assert!(page.contains(
         "<scriptsrc=\"diagram.js\"></script><scriptsrc=\"clip.js\"></script><scriptsrc=\"quote.js\"></script><scriptsrc=\"code.js\"></script><scriptsrc=\"edit.js\"></script><scriptsrc=\"doc.js\"></script><scriptsrc=\"paths.js\"></script><scriptsrc=\"main.js\"></script>"
     ));
     let conf = include_str!("../../tauri.conf.json");
-    assert!(conf.contains(
-        "\"csp\": \"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'\""
-    ));
-    assert!(!conf.contains("unsafe-eval"));
+    assert!(conf.contains("\"csp\": \"default-src 'self'; script-src 'self' "));
+    assert!(conf.contains("; style-src 'self' 'unsafe-inline'\""));
+    assert!(!conf.contains("'unsafe-eval'"));
     // The panel hands its text to the diagram code, in both ways of drawing.
     let doc = packed(include_str!("../../ui/doc.js"));
     assert!(doc.contains("window.DocDiagram.draw(holder,alive)"));

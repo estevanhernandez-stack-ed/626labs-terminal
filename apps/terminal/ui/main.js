@@ -112,6 +112,40 @@
     }
   }
 
+  // Pictures in a tab: Sixel, and the inline image of iTerm2 (OSC 1337,
+  // PNG, JPEG or GIF), on Microsoft's newer console host only (host.rs).
+  // That host passes both on to the page and lets the page place the text
+  // after a picture. Windows's own host passes part of a picture on and
+  // then writes the next lines over it, so a tab on that host gets no
+  // pictures, as before. The limits are for one tab. A picture over a limit is not drawn,
+  // and the oldest pictures go when the store is full. The page asks for
+  // no file and saves none: a picture is the bytes that the program wrote.
+  // A tab works without pictures.
+  var PICTURES = {
+    // The window reports are set in one place, where the terminal is made.
+    enableSizeReports: false,
+    sixelSupport: true,
+    sixelScrolling: true,
+    sixelPaletteLimit: 256,
+    iipSupport: true,
+    showPlaceholder: true,
+    // 3840 x 2160: one picture as large as a 4K screen.
+    pixelLimit: 8294400,
+    // Bytes of one picture as the program sends it.
+    sixelSizeLimit: 10000000,
+    iipSizeLimit: 10000000,
+    // MB of drawn pictures that one tab keeps.
+    storageLimit: 32,
+  };
+  function pictures(term, host) {
+    if (host !== "new") return;
+    try {
+      term.loadAddon(new window.ImageAddon.ImageAddon(PICTURES));
+    } catch (e) {
+      /* text only */
+    }
+  }
+
   // The console host of the tab decides how a width is counted (host.rs).
   // The newer host counts by grapheme, as this addon does: a flag, a
   // family, a keycap and an emoji with a selector are two cells each. On
@@ -119,7 +153,7 @@
   // and the window says once that the newer host did not start.
   var hostTold = false;
   function widthsFor(term, host) {
-    var why = "The newer console host did not start, so tabs run on the one of Windows. Some emoji can stand one cell off.";
+    var why = "The newer console host did not start, so tabs run on the one of Windows. Some emoji can stand one cell off, and pictures do not show.";
     if (host === "new") {
       try {
         term.loadAddon(new window.UnicodeGraphemesAddon.UnicodeGraphemesAddon());
@@ -411,8 +445,15 @@
       cursorBlink: true,
       // A program may ask for the size of the text area in cells (CSI 18 t).
       // Windows's own console host answered that itself. The newer host
-      // passes the question on. No other window report is turned on.
-      windowOptions: { getWinSizeChars: true },
+      // passes the question on. A program that draws a picture also asks
+      // for the text area and for one cell in pixels (CSI 14 t, CSI 16 t),
+      // to fit the picture. No other window report is turned on, and no
+      // window command.
+      windowOptions: {
+        getWinSizeChars: true,
+        getWinSizePixels: true,
+        getCellSizePixels: true,
+      },
       // For `term.unicode` alone (wideEmoji).
       allowProposedApi: true,
       theme: {
@@ -556,6 +597,7 @@
     if (adopt !== null) {
       tab.id = adopt;
       widthsFor(term, opts.host);
+      pictures(term, opts.host);
       // Before the output that waited is written.
       if (opts.nonce) watchResult(tab, opts.nonce);
       showFolder(tab, folder);
@@ -585,6 +627,7 @@
         tab.id = res.id;
         // Before the output that waited is written.
         widthsFor(term, res.host);
+        pictures(term, res.host);
         showFolder(tab, res.folder);
         pending = pending.filter(function (p) {
           if (p.id === tab.id) {
