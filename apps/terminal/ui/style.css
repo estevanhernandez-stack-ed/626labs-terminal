@@ -1,6 +1,22 @@
-/* 626 Labs look, same tokens as the Agent window. Brand fonts are not
-   bundled; the mono stack falls back to Consolas. */
-/* One face is bundled, for a tab: the letters that a program styles by
+/* 626 Labs look, same tokens as the Agent window. The mono brand face is
+   bundled (below). The display face is not: titles and buttons fall back
+   to Segoe UI. */
+/* JetBrains Mono 2.304 draws a tab, the code in the Markdown panel, and
+   each command or address that the window shows for a yes or a no. Four
+   files: regular, bold, italic, bold italic. The rules use the font's own
+   name, so the bundled files win over an installed copy, and every
+   machine shows the same face. */
+@font-face { font-family: "JetBrains Mono"; src: url("vendor/JetBrainsMono-Regular.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: block; }
+@font-face { font-family: "JetBrains Mono"; src: url("vendor/JetBrainsMono-Bold.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: block; }
+@font-face { font-family: "JetBrains Mono"; src: url("vendor/JetBrainsMono-Italic.woff2") format("woff2"); font-weight: 400; font-style: italic; font-display: block; }
+@font-face { font-family: "JetBrains Mono"; src: url("vendor/JetBrainsMono-BoldItalic.woff2") format("woff2"); font-weight: 700; font-style: italic; font-display: block; }
+/* The face can join characters into one sign (a ligature: "!=" as one
+   sign). The window draws no ligature. A tab draws cell by cell and cannot
+   join them, and a command or an address must show each character as it
+   is. The rule is on every element, because a text box does not inherit
+   it. */
+* { font-variant-ligatures: none; }
+/* A second face is bundled, for a tab: the letters that a program styles by
    code point. These are the mathematical alphabets (bold, italic, script,
    fraktur, double-struck, sans, mono), their holes in the Letterlike
    block, and the small capitals. The mono faces of Windows hold almost
@@ -182,6 +198,8 @@ body { display: flex; flex-direction: column; }
 .doc-edit-code .CodeMirror { position: absolute; inset: 0; height: auto; }
 .doc-edit-code.locked .CodeMirror { opacity: 0.6; }
 .cm-s-626.CodeMirror { background: var(--bg-0); color: var(--fg-1); font-family: var(--font-mono); font-size: 0.82rem; line-height: 1.5; color-scheme: dark; }
+/* The editor's own sheet turns ligatures on for a line. */
+.cm-s-626.CodeMirror pre.CodeMirror-line, .cm-s-626.CodeMirror pre.CodeMirror-line-like { font-variant-ligatures: none; }
 .cm-s-626 .CodeMirror-gutters { background: var(--bg-0); border-right: 1px solid var(--border-1); }
 .cm-s-626 .CodeMirror-linenumber { color: var(--fg-3); }
 .cm-s-626 .CodeMirror-cursor { border-left: 2px solid var(--cyan); }

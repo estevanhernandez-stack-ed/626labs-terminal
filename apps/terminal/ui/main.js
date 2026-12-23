@@ -476,7 +476,8 @@
     var term = new window.Terminal({
       // "Styled Letters" is first, and its rule in style.css gives it only
       // the letters that a program styles by code point. Every other
-      // character comes from the faces after it, as before.
+      // character comes from the faces after it: the bundled JetBrains
+      // Mono, then a face of the system if that file did not load.
       fontFamily: '"Styled Letters", "JetBrains Mono", "Cascadia Mono", Consolas, monospace',
       fontSize: 14,
       cursorBlink: true,
@@ -1138,32 +1139,55 @@
     });
   }
 
-  // The GPU renderer draws text on a canvas, and a canvas uses a bundled
-  // face only once it is loaded. The face loads at start. A tab that drew
-  // before that draws its glyphs again. The face changes no cell size: the
-  // cell comes from the tab's own face.
-  function loadLetters() {
-    if (!document.fonts || !document.fonts.load) return;
-    document.fonts.load('14px "Styled Letters"', "\ud835\udc00").then(
-      function () {
-        tabs.forEach(function (tab) {
-          if (tab.closed) return;
-          try {
-            tab.term.clearTextureAtlas();
-            tab.term.refresh(0, tab.term.rows - 1);
-          } catch (e) {
-            /* the next output draws it */
-          }
+  // The faces of a tab are files of the app (style.css). The GPU renderer
+  // draws text on a canvas, and a canvas uses such a face only once it is
+  // loaded. A tab also takes its cell size from the face that it finds
+  // when it opens. So the faces load at start, and the first tab waits for
+  // them, for 1.5 s at most. A tab that opened before they came measures
+  // its cell again and draws its glyphs again.
+  var FACES = [
+    ['14px "JetBrains Mono"', "M"],
+    ['bold 14px "JetBrains Mono"', "M"],
+    ['italic 14px "JetBrains Mono"', "M"],
+    ['italic bold 14px "JetBrains Mono"', "M"],
+    ['14px "Styled Letters"', "\ud835\udc00"],
+  ];
+  function loadFaces() {
+    if (!document.fonts || !document.fonts.load) return Promise.resolve();
+    return Promise.all(
+      FACES.map(function (face) {
+        return document.fonts.load(face[0], face[1]).then(null, function () {
+          /* a face of the system draws these characters, as before */
         });
-      },
-      function () {
-        /* the system's own face draws these letters, as before */
-      }
+      })
     );
   }
-  loadLetters();
+  function facesCame() {
+    tabs.forEach(function (tab) {
+      if (tab.closed) return;
+      try {
+        // xterm.js measures the cell when the list of faces changes.
+        var list = tab.term.options.fontFamily;
+        tab.term.options.fontFamily = "monospace";
+        tab.term.options.fontFamily = list;
+        tab.term.clearTextureAtlas();
+        tab.term.refresh(0, tab.term.rows - 1);
+      } catch (e) {
+        /* the next output draws it */
+      }
+      refit(tab);
+    });
+  }
+  var faces = loadFaces();
+  faces.then(facesCame);
+  var facesOrLate = Promise.race([
+    faces,
+    new Promise(function (go) {
+      setTimeout(go, 1500);
+    }),
+  ]);
 
-  Promise.all([invoke("pty_shells"), invoke("startup_info")]).then(
+  Promise.all([invoke("pty_shells"), invoke("startup_info"), facesOrLate]).then(
     function (r) {
       populateShells(r[0]);
       var info = r[1];

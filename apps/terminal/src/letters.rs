@@ -1,5 +1,6 @@
-//! The one face that the Terminal bundles: letters that a program styles
-//! by code point.
+//! The second face that the Terminal bundles: letters that a program
+//! styles by code point. (`faces.rs` holds the first, the mono face of the
+//! window.)
 //!
 //! A program can write "bold", "script" or "small capitals" with no
 //! escape sequence at all: Unicode has whole alphabets in those styles
@@ -32,7 +33,7 @@ mod tests {
         let css = include_str!("../ui/style.css");
         let rule = css
             .lines()
-            .find(|l| l.starts_with("@font-face"))
+            .find(|l| l.starts_with("@font-face { font-family: \"Styled Letters\";"))
             .expect("the rule");
         let list = rule
             .split("unicode-range:")
@@ -112,21 +113,15 @@ mod tests {
         }
     }
 
-    /// One bundled face, from the app's own files, and no address.
+    /// One rule for the face, with the bundled file. (`faces.rs` holds that
+    /// every font file comes from the app.)
     #[test]
     fn the_rule_names_the_bundled_file_and_nothing_else() {
         let css = include_str!("../ui/style.css");
-        assert_eq!(css.matches("@font-face").count(), 1);
-        assert_eq!(css.matches("url(").count(), 1);
+        assert_eq!(css.matches("font-family: \"Styled Letters\"").count(), 1);
         assert!(css.contains(
             "@font-face { font-family: \"Styled Letters\"; src: url(\"vendor/JuliaMono-Regular.woff2\") format(\"woff2\"); font-weight: 400; font-style: normal; font-display: block; unicode-range: "
         ));
-        assert!(!css.contains("http:") && !css.contains("https:") && !css.contains("@import"));
-        // The content policy has no word for fonts: the default covers the
-        // app's own files only.
-        let conf = include_str!("../tauri.conf.json");
-        assert!(conf.contains("default-src 'self';"));
-        assert!(!conf.contains("font-src"));
     }
 
     /// The face is first in a tab's list, before the tab's own faces.
@@ -139,15 +134,17 @@ mod tests {
         assert_eq!(js.matches("fontFamily:").count(), 1);
     }
 
-    /// The GPU renderer keeps each glyph that it drew. A tab that drew a
-    /// styled letter before the face was loaded draws it again.
+    /// The GPU renderer keeps each glyph that it drew. The face loads at
+    /// start with the window's other faces, by a letter of its own range,
+    /// and a tab that drew before that draws again (`faces.rs`).
     #[test]
     fn the_face_loads_at_start_and_open_tabs_draw_again() {
         let js = packed(include_str!("../ui/main.js"));
+        assert!(js.contains("['14px\"StyledLetters\"',\"\\ud835\\udc00\"],];functionloadFaces(){"));
         assert!(js.contains(
-            "document.fonts.load('14px\"StyledLetters\"',\"\\ud835\\udc00\").then(function(){tabs.forEach(function(tab){if(tab.closed)return;try{tab.term.clearTextureAtlas();tab.term.refresh(0,tab.term.rows-1);}catch(e){"
+            "tab.term.clearTextureAtlas();tab.term.refresh(0,tab.term.rows-1);}catch(e){"
         ));
-        assert!(js.contains("}loadLetters();Promise.all([invoke(\"pty_shells\"),"));
+        assert!(!js.contains("loadLetters"));
     }
 
     /// The font's license goes with it, and it names the font's own name.

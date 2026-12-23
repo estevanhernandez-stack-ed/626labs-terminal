@@ -7,6 +7,7 @@ mod browse;
 mod dll;
 mod doc;
 mod edit;
+mod faces;
 mod folder;
 mod gpu;
 mod host;
