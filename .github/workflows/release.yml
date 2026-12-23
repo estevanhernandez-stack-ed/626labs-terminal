@@ -41,6 +41,14 @@ jobs:
           $v = $env:GITHUB_REF_NAME -replace '^v', ''
           "version=$v" | Out-File $env:GITHUB_OUTPUT -Append
 
+      # The two files of Microsoft's newer console host, with their pinned
+      # hashes checked. One Terminal test runs a console on them.
+      - name: Get the console host
+        shell: pwsh
+        run: |
+          pwsh scripts/get-conpty.ps1 -OutDir "$env:RUNNER_TEMP\conpty"
+          "LABS_CONPTY_DIR=$env:RUNNER_TEMP\conpty" | Out-File $env:GITHUB_ENV -Append
+
       - name: Test
         run: cargo test --locked
 
@@ -97,6 +105,19 @@ jobs:
           $files = @(Get-ChildItem $x -Recurse -Include agent.exe, terminal.exe, shellext.dll, menu.msix, Squirrel.exe, Update.exe) + @(Get-ChildItem dist/release -Filter *Setup.exe)
           foreach ($exe in 'agent.exe', 'terminal.exe', 'shellext.dll', 'menu.msix') {
             if (-not ($files | Where-Object Name -eq $exe)) { throw "$exe is not in the package." }
+          }
+          # The console host is Microsoft's and keeps Microsoft's signature:
+          # nothing in this job signs it again. The two files stand beside
+          # terminal.exe, or the Terminal does not use them.
+          $terminal = $files | Where-Object Name -eq 'terminal.exe' | Select-Object -First 1
+          foreach ($name in 'conpty.dll', 'OpenConsole.exe') {
+            $host_file = Join-Path $terminal.DirectoryName $name
+            if (-not (Test-Path $host_file)) { throw "$name is not beside terminal.exe in the package." }
+            $s = Get-AuthenticodeSignature $host_file
+            $who = if ($s.SignerCertificate) { $s.SignerCertificate.GetNameInfo('SimpleName', $false) } else { '' }
+            Write-Host "${name}: $($s.Status), $who"
+            if ($s.Status -ne 'Valid') { throw "$name is not validly signed ($($s.Status))." }
+            if ($who -ne 'Microsoft Corporation') { throw "$name is signed by '$who', expected 'Microsoft Corporation'." }
           }
           foreach ($f in $files) {
             $s = Get-AuthenticodeSignature $f.FullName

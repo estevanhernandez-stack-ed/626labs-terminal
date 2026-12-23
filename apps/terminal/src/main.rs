@@ -9,6 +9,7 @@ mod doc;
 mod edit;
 mod folder;
 mod gpu;
+mod host;
 mod mdv;
 mod paste;
 mod paths;

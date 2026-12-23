@@ -59,6 +59,8 @@ struct OpenBar {
     /// For a recipe that returns its result: what the marks from this tab's
     /// shell carry.
     nonce: Option<String>,
+    /// The console host of the tab: see host.rs.
+    host: crate::host::Host,
 }
 
 #[derive(Clone, Serialize)]
@@ -217,6 +219,7 @@ fn open_tab(app: &AppHandle, id: &str, folder: &std::path::Path) -> Result<u32, 
                 tab: spawned.id,
                 folder: spawned.folder.clone(),
                 nonce,
+                host: spawned.host,
             },
         );
     }

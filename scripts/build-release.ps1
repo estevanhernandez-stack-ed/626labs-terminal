@@ -14,6 +14,12 @@
 # sign a package file, so scripts/sign-files.ps1 signs both before vpk runs.
 # Windows registers menu.msix only when it is signed.
 #
+# The package also carries conpty.dll and OpenConsole.exe, Microsoft's newer
+# console host for the Terminal's tabs (scripts/get-conpty.ps1 downloads them
+# and checks their pinned hashes). They are signed by Microsoft and stay so:
+# vpk is told to leave the two alone (--signExclude), and the release job
+# fails if either one is not Microsoft's in the finished package.
+#
 # The packId is frozen once a release ships: Velopack installs to
 # %LOCALAPPDATA%\<packId>\, and a new id is a different app.
 
@@ -42,8 +48,9 @@ New-Item -ItemType Directory -Force $stage, $OutDir | Out-Null
 Copy-Item target/package/release/agent.exe $stage/
 Copy-Item target/package/release/terminal.exe $stage/
 Copy-Item target/package/release/shellext.dll $stage/
+& (Join-Path $PSScriptRoot 'get-conpty.ps1') -OutDir $stage
 & (Join-Path $PSScriptRoot 'pack-menu.ps1') -Version $Version -OutFile (Join-Path $stage 'menu.msix')
-foreach ($file in 'agent.exe', 'terminal.exe', 'shellext.dll', 'menu.msix') {
+foreach ($file in 'agent.exe', 'terminal.exe', 'shellext.dll', 'menu.msix', 'conpty.dll', 'OpenConsole.exe', 'conpty-LICENSE.txt') {
     if (-not (Test-Path (Join-Path $stage $file))) { throw "$file is missing from the package folder ($stage)." }
 }
 if ($SignFile) {
@@ -60,6 +67,8 @@ $pack = @(
     '--packAuthors', '626Labs LLC'
     '--icon',        'apps/agent/icons/icon.ico'
     '--outputDir',   $OutDir
+    # Microsoft's two files keep Microsoft's signature: see the top.
+    '--signExclude', '\\(conpty\.dll|OpenConsole\.exe)$'
 )
 if ($SignFile) { $pack += @('--azureTrustedSignFile', $SignFile) }
 Write-Host "vpk $($pack -join ' ')"

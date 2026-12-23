@@ -8,6 +8,7 @@ Taken unchanged from the npm registry tarballs. The Rust test in `src/vendor.rs`
 | `addon-fit.js` | `@xterm/addon-fit` | 0.11.0 | MIT (`addon-fit-LICENSE.txt`) |
 | `addon-webgl.js` | `@xterm/addon-webgl`, `lib/addon-webgl.js` | 0.19.0 | MIT (`addon-webgl-LICENSE.txt`) |
 | `addon-unicode11.js` | `@xterm/addon-unicode11`, `lib/addon-unicode11.js` | 0.9.0 | MIT (`addon-unicode11-LICENSE.txt`) |
+| `addon-unicode-graphemes.js` | `@xterm/addon-unicode-graphemes`, `lib/addon-unicode-graphemes.js` | 0.4.0 | MIT (`addon-unicode-graphemes-LICENSE.txt`) |
 | `mermaid.min.js` | `mermaid`, `dist/mermaid.min.js` | 12.4.1 | MIT (`mermaid-LICENSE.txt`) |
 | `codemirror.js`, `codemirror.css` | `codemirror`, `lib/` | 5.65.21 | MIT (`codemirror-LICENSE.txt`) |
 | `codemirror-markdown.js` | `codemirror`, `mode/markdown/markdown.js` | 5.65.21 | MIT (`codemirror-LICENSE.txt`) |
@@ -19,5 +20,7 @@ xterm.js 6 draws its own scroll bar over the tab and scrolls in an element of it
 `addon-webgl.js` is the GPU renderer of a tab (`ui/gpu.js`). 0.19.0 is the release that came out with `@xterm/xterm` 6.0.0, as is `@xterm/addon-fit` 0.11.0. The tarball was checked against the registry's SHA-512 before the file was taken out.
 
 `addon-unicode11.js` gives a tab the Unicode 11 character widths (`wideEmoji` in `ui/main.js`), so an emoji is two cells wide as the Windows console host counts it. 0.9.0 is the release that came out with `@xterm/xterm` 6.0.0, checked the same way. It does not join characters: an emoji written with a variation selector, a flag, a keycap and a letter with a combining mark still differ from the console host's count.
+
+`addon-unicode-graphemes.js` gives a tab the grapheme widths (`widthsFor` in `ui/main.js`): a flag, a family, a keycap and an emoji with a variation selector are two cells each, and a letter with a combining mark is one. These are the counts of Microsoft's newer console host, which the package carries (`src/host.rs`), so a tab uses them only on that host. 0.4.0 is the release that came out with `@xterm/xterm` 6.0.0, checked the same way.
 
 The three `codemirror` files are the code editor of the Markdown panel (`ui/code.js`). The tarball was checked against the registry's SHA-512 before the files were taken out. The page links the style sheet. The window loads the two scripts the first time a file is edited, and no other mode or addon is bundled.
