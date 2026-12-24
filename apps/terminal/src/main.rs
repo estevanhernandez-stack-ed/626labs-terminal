@@ -22,6 +22,8 @@ mod pty;
 mod quote;
 mod resume;
 mod shell_report;
+#[cfg(debug_assertions)]
+mod smoke;
 mod title;
 mod vendor;
 mod web;
@@ -281,6 +283,22 @@ fn doc_pick(
 #[tauri::command]
 fn doc_stamp(path: String) -> Option<doc::Stamp> {
     doc::stamp(&path)
+}
+
+/// The smoke scenario that the window is to run on itself, or null. A debug
+/// build names one when the launch asked for a smoke run (`smoke.rs`). A
+/// release build has nothing behind this and answers null. The command is in
+/// both, so the page asks the same way.
+#[tauri::command]
+fn smoke_scenario() -> Option<&'static str> {
+    #[cfg(debug_assertions)]
+    {
+        smoke::scenario()
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        None
+    }
 }
 
 #[tauri::command]
@@ -680,6 +698,8 @@ fn main() {
                 start_link_once(&handle);
             });
             agent_link::start_ticker(app.handle().clone());
+            #[cfg(debug_assertions)]
+            smoke::watch(app.handle().clone());
             Ok(())
         })
         .manage(startup_from(&args, cwd.as_deref()))
@@ -707,6 +727,9 @@ fn main() {
             doc_unsaved,
             ui_ready,
             agent_link_status,
+            smoke_scenario,
+            #[cfg(debug_assertions)]
+            smoke::smoke_report,
             approval_decide,
             run_finished,
             tab_title,
@@ -738,6 +761,11 @@ fn main() {
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
             handle.state::<Sessions>().kill_all();
+            #[cfg(debug_assertions)]
+            if let Some(code) = smoke::exit_code() {
+                handle.cleanup_before_exit();
+                std::process::exit(code);
+            }
         }
     });
 }
@@ -760,6 +788,20 @@ mod tests {
             held_for_folder(&missing.to_string_lossy()),
             Held::Notice(_)
         ));
+    }
+
+    /// A release build has no smoke run, with the variable set or not. This
+    /// test is in a release build of the tests only:
+    /// `cargo test -p terminal --release smoke`.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn smoke_mode_is_off_in_a_release_build() {
+        let out = std::env::temp_dir().join(format!("smoke-off-{}.json", std::process::id()));
+        std::env::set_var("LABS_SMOKE_OUT", &out);
+        let answer = smoke_scenario();
+        std::env::remove_var("LABS_SMOKE_OUT");
+        assert_eq!(answer, None);
+        assert!(!out.exists());
     }
 
     #[test]

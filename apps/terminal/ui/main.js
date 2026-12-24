@@ -539,6 +539,7 @@
       progressEl: progressEl,
       progress: null,
       progressSeq: 0,
+      hostWord: null, // the console host that Rust reported (host.rs)
       closed: false,
       touched: false,
       autoClose: null,
@@ -658,6 +659,7 @@
       tab.id = adopt;
       widthsFor(term, opts.host);
       pictures(term, opts.host);
+      tab.hostWord = opts.host;
       // Before the output that waited is written.
       if (opts.nonce) watchResult(tab, opts.nonce);
       showFolder(tab, folder);
@@ -688,6 +690,7 @@
         // Before the output that waited is written.
         widthsFor(term, res.host);
         pictures(term, res.host);
+        tab.hostWord = res.host;
         showFolder(tab, res.folder);
         pending = pending.filter(function (p) {
           if (p.id === tab.id) {
@@ -1201,6 +1204,19 @@
       showNotice("The terminal could not start: " + err);
     }
   );
+
+  // The smoke run of a debug build drives the window through these
+  // (smoke.js). In any other run smoke.js does not use them.
+  window.Smoke.page({
+    tabs: function () {
+      return tabs;
+    },
+    newTab: function () {
+      return newTab(null);
+    },
+    closeTab: closeTab,
+    faces: faces,
+  });
 
   // Tell Rust the window is listening; the pipe link starts on this call.
   Promise.all(listening).then(

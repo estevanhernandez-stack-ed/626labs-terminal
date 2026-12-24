@@ -96,6 +96,26 @@ mod tests {
         assert!(!conf.contains("blob:"));
     }
 
+    /// macOS has the same policy and one source more: Tauri calls Rust over
+    /// `ipc://localhost` there, which `default-src 'self'` refuses. The file
+    /// for macOS changes nothing else.
+    #[test]
+    fn on_macos_the_policy_adds_the_address_that_calls_rust() {
+        let base: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let mac: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.macos.conf.json")).unwrap();
+        let csp = base["app"]["security"]["csp"].as_str().unwrap();
+        let added = format!("{csp}; connect-src 'self' ipc:");
+        assert_eq!(
+            mac,
+            serde_json::json!({
+                "$schema": base["$schema"],
+                "app": { "security": { "csp": added } },
+            })
+        );
+    }
+
     /// The right is used by one file: the image addon, which is pinned by
     /// its hash. No other script of the window names WebAssembly.
     #[test]
