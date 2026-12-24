@@ -262,9 +262,9 @@ fn load(home: &Path) -> Vec<Entry> {
 }
 
 fn save(home: &Path, all: &[Entry]) -> io::Result<()> {
-    fs::create_dir_all(home)?;
+    crate::files::make_dir(home)?;
     let tmp = home.join(format!("{FILE}.tmp"));
-    fs::write(&tmp, serde_json::to_vec_pretty(all)?)?;
+    crate::files::write(&tmp, serde_json::to_vec_pretty(all)?)?;
     fs::rename(tmp, home.join(FILE))
 }
 

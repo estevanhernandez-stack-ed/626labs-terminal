@@ -388,6 +388,35 @@ mod tests {
         assert!(check_folder_text(&longest).is_ok());
     }
 
+    /// The Agent's `check_path_text` runs the same table, so the two apps
+    /// cannot drift apart.
+    #[cfg(unix)]
+    #[test]
+    fn the_shared_unix_path_table_holds() {
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../../agent/tests/unix-path-cases.json")).unwrap();
+        assert!(rows.len() >= 40, "{}", rows.len());
+        for row in rows {
+            let mut raw = row["path"].as_str().unwrap().to_owned();
+            raw.push_str(&"a".repeat(row["pad"].as_u64().unwrap_or(0) as usize));
+            let word = match check_folder_text(&raw) {
+                Ok(path) => {
+                    assert_eq!(path.as_os_str(), raw.as_str(), "{raw:?}");
+                    "ok"
+                }
+                Err(Refusal::EmptyPath) => "empty",
+                Err(Refusal::PathTooLong) => "tooLong",
+                Err(Refusal::ControlCharacters) => "control",
+                Err(Refusal::NotAbsolute) => "notAbsolute",
+                Err(Refusal::NetworkPath) => "network",
+                Err(Refusal::ParentReference) => "parent",
+                Err(Refusal::DevicePath) => "device",
+                Err(other) => panic!("{raw:?}: {other:?}"),
+            };
+            assert_eq!(Some(word), row["want"].as_str(), "{raw:?}");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_unix_text_refusal_never_touches_the_disk() {

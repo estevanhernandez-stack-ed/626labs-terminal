@@ -442,9 +442,9 @@ pub fn save(home: &Path, list: &[Recipe], policy: &Policy) -> Result<Vec<Recipe>
 }
 
 fn write_atomic(home: &Path, text: &str) -> io::Result<()> {
-    fs::create_dir_all(home)?;
+    crate::files::make_dir(home)?;
     let tmp = home.join("recipes.json.tmp");
-    fs::write(&tmp, text)?;
+    crate::files::write(&tmp, text)?;
     fs::rename(&tmp, home.join(RECIPES_FILE))
 }
 

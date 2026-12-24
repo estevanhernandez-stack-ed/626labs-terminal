@@ -338,9 +338,9 @@ fn write_atomic(home: &Path, entries: &[Entry]) -> io::Result<()> {
         entries: entries.to_vec(),
     };
     let text = serde_json::to_string_pretty(&file).map_err(io::Error::other)?;
-    fs::create_dir_all(home)?;
+    crate::files::make_dir(home)?;
     let tmp = home.join("timed-approvals.json.tmp");
-    fs::write(&tmp, text)?;
+    crate::files::write(&tmp, text)?;
     fs::rename(&tmp, home.join(FILE))
 }
 

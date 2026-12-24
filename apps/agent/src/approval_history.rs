@@ -81,9 +81,9 @@ pub fn append(home: &Path, entry: Entry) -> io::Result<()> {
     all.push(entry);
     let drop = all.len().saturating_sub(KEEP);
     all.drain(..drop);
-    fs::create_dir_all(home)?;
+    crate::files::make_dir(home)?;
     let tmp = home.join("approvals.json.tmp");
-    fs::write(
+    crate::files::write(
         &tmp,
         serde_json::to_string_pretty(&all).map_err(io::Error::other)?,
     )?;

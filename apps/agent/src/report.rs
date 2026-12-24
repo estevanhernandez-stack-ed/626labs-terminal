@@ -138,9 +138,9 @@ fn read_all(home: &Path) -> Vec<Stored> {
 pub fn save(home: &Path, report: &Stored) -> io::Result<()> {
     let path = file(home, &report.id)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "bad report id"))?;
-    fs::create_dir_all(folder(home))?;
+    crate::files::make_dir(&folder(home))?;
     let tmp = path.with_extension("json.tmp");
-    fs::write(
+    crate::files::write(
         &tmp,
         serde_json::to_string_pretty(report).map_err(io::Error::other)?,
     )?;

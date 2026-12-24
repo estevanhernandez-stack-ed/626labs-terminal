@@ -180,9 +180,9 @@ pub fn load_machine(home: &Path) -> Option<MachineRecord> {
 }
 
 pub fn save_machine(home: &Path, record: &MachineRecord) -> io::Result<()> {
-    fs::create_dir_all(home)?;
+    crate::files::make_dir(home)?;
     let tmp = home.join("machine.json.tmp");
-    fs::write(
+    crate::files::write(
         &tmp,
         serde_json::to_string_pretty(record).map_err(io::Error::other)?,
     )?;

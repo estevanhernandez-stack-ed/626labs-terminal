@@ -8,7 +8,7 @@
 //! The file is `agent.log` in the Agent's home folder. At `max_bytes` it rolls
 //! to `agent.1.log`, the older ones shift up, and only `keep` old files stay.
 
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -249,17 +249,13 @@ impl ActivityLog {
 
     fn record_at(&self, at_ms: u128, event: &Event) {
         let _guard = self.lock.lock().unwrap_or_else(|p| p.into_inner());
-        if fs::create_dir_all(&self.dir).is_err() {
+        if crate::files::make_dir(&self.dir).is_err() {
             return;
         }
         if fs::metadata(self.file(0)).map(|m| m.len()).unwrap_or(0) >= self.max_bytes {
             self.rotate();
         }
-        if let Ok(mut f) = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.file(0))
-        {
+        if let Ok(mut f) = crate::files::append(&self.file(0)) {
             let _ = writeln!(f, "{at_ms} {}", event.line());
         }
     }

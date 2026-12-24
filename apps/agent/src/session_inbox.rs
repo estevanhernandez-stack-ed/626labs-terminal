@@ -66,11 +66,11 @@ pub fn parse_id(raw: &str) -> Option<u64> {
 /// Writes the drop as `<id>-<ms>.json` in `inbox`. It writes a temp file
 /// first and renames it, so the Agent never reads half a file.
 pub fn write_drop(inbox: &Path, drop: &Drop, now_ms: u128) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(inbox)?;
+    crate::files::make_dir(inbox)?;
     let stem = format!("{}-{}", drop.id, now_ms);
     let tmp = inbox.join(format!("{stem}.tmp"));
     let done = inbox.join(format!("{stem}.json"));
-    std::fs::write(&tmp, serde_json::to_vec(drop)?)?;
+    crate::files::write(&tmp, serde_json::to_vec(drop)?)?;
     if let Err(e) = std::fs::rename(&tmp, &done) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);

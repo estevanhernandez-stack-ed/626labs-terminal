@@ -309,7 +309,7 @@ impl Finished {
             };
             if let Ok(text) = serde_json::to_string(&file) {
                 let tmp = path.with_extension("json.tmp");
-                if fs::write(&tmp, text).is_ok() {
+                if crate::files::write(&tmp, text).is_ok() {
                     let _ = fs::rename(&tmp, path);
                 }
             }

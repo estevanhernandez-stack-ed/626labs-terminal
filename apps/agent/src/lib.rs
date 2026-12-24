@@ -16,6 +16,7 @@ pub mod connection;
 pub mod desktop;
 pub mod enroll_flow;
 pub mod enrollment;
+pub mod files;
 pub mod identity;
 pub mod machine_call;
 pub mod menu_package;
@@ -763,7 +764,10 @@ pub fn run() {
             let mut connect_home: Option<PathBuf> = None;
             if let Some(home) = paths::agent_home_dir_from_env() {
                 // Before anything writes in it: the pipe takes only a folder
-                // that the user alone can open.
+                // that the user alone can open. A home that is wider is
+                // narrowed first.
+                #[cfg(unix)]
+                let _ = files::make_dir(&home);
                 #[cfg(unix)]
                 let _ = pipe::transport::make_home(&home);
                 let log = Arc::new(ActivityLog::new(

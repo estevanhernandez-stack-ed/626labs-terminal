@@ -4,7 +4,8 @@
 //! Settings window; the Lab cannot widen it. Defaults follow the scope's
 //! table: Claude Duet (and other connected apps) and your agent keys may each
 //! show a notification, ask a question, open a file and open a terminal.
-//! Allowed folders start as `<profile>\Projects`.
+//! Allowed folders start as `<profile>\Projects` on Windows. On Unix they
+//! start empty.
 //!
 //! Path checks run in two stages. The text of the path is checked first, with
 //! no filesystem access: network (UNC), `\\?\` and `\\.\` device paths,
@@ -12,14 +13,27 @@
 //! anything not under an allowed folder are refused there. Only then is the
 //! path resolved on disk, and a path whose symlinks or junctions lead outside
 //! every allowed folder is refused.
+//!
+//! Each rule has a Windows form and a Unix form. A Unix path is checked by
+//! its text first, then links are resolved, and the resolved path is the one
+//! every later rule reads and the one handed back: its text again, a local
+//! file system (a mounted share looks like any other folder), and inside an
+//! allowed folder, part by part, with the allowed folders resolved too. No
+//! name is compared without case there: the disk gives each name as it has
+//! it. The caller opens the path it got back, never the text it sent.
 
 use std::fs;
 use std::io;
-use std::path::{Component, Path, PathBuf, Prefix};
+#[cfg(unix)]
+use std::path::Component;
+#[cfg(windows)]
+use std::path::{Component, Prefix};
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::activity_log::CommandKind;
+use crate::files;
 
 /// The file name in the Agent's home folder.
 pub const POLICY_FILE: &str = "policy.json";
@@ -122,7 +136,10 @@ pub enum Refusal {
     ControlCharacters,
     NetworkPath,
     DevicePath,
+    // Only a Windows path has these two shapes.
+    #[cfg_attr(not(windows), allow(dead_code))]
     ReservedName,
+    #[cfg_attr(not(windows), allow(dead_code))]
     AlternateStream,
     ParentReference,
     NotAbsolute,
@@ -174,10 +191,25 @@ pub enum PathKind {
 
 impl Policy {
     /// The scope table's starting point, with `<profile>\Projects` allowed.
+    #[cfg(windows)]
     pub fn default_for(user_profile: &Path) -> Self {
         Self {
             version: POLICY_VERSION,
             allowed_folders: vec![user_profile.join("Projects")],
+            senders: Senders {
+                connected_apps: ActionSet::ALL,
+                agent_keys: ActionSet::ALL,
+            },
+        }
+    }
+
+    /// The scope table's senders, and no folder: a new Mac allows none until
+    /// a person adds one in Settings.
+    #[cfg(unix)]
+    pub fn default_for(_user_profile: &Path) -> Self {
+        Self {
+            version: POLICY_VERSION,
+            allowed_folders: Vec::new(),
             senders: Senders {
                 connected_apps: ActionSet::ALL,
                 agent_keys: ActionSet::ALL,
@@ -247,6 +279,7 @@ impl Policy {
     /// allowed folder (an 8.3 short name such as `C:\Users\RUNNER~1`, or a
     /// link from outside into an allowed folder) is [`Placed::Inside`]: what
     /// gets opened is the resolved path, and it is inside.
+    #[cfg(windows)]
     pub fn place_path(&self, raw: &str, kind: PathKind) -> Result<Placed, Refusal> {
         match self.check_path(raw, kind) {
             Ok(p) => Ok(Placed::Inside(p)),
@@ -278,6 +311,7 @@ impl Policy {
 
     /// Checks a path from the Lab and returns its resolved form. The text is
     /// checked before any filesystem access.
+    #[cfg(windows)]
     pub fn check_path(&self, raw: &str, kind: PathKind) -> Result<PathBuf, Refusal> {
         let path = check_path_text(raw)?;
         if !self
@@ -310,11 +344,13 @@ impl Policy {
     }
 }
 
+#[cfg(windows)]
 const RESERVED: [&str; 22] = [
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
+#[cfg(windows)]
 fn is_reserved(component: &str) -> bool {
     let stem = component.split('.').next().unwrap_or("");
     let stem = stem.trim_end_matches([' ', '.']);
@@ -322,6 +358,7 @@ fn is_reserved(component: &str) -> bool {
 }
 
 /// The text-only checks. No filesystem access.
+#[cfg(windows)]
 pub fn check_path_text(raw: &str) -> Result<PathBuf, Refusal> {
     if raw.trim().is_empty() {
         return Err(Refusal::EmptyPath);
@@ -368,6 +405,7 @@ pub fn check_path_text(raw: &str) -> Result<PathBuf, Refusal> {
 
 /// Compares the parts as Windows does: drive and names without regard to case,
 /// and `\\?\C:\` the same as `C:\`.
+#[cfg(windows)]
 fn normalized_parts(path: &Path) -> Vec<String> {
     path.components()
         .filter_map(|c| match c {
@@ -384,6 +422,7 @@ fn normalized_parts(path: &Path) -> Vec<String> {
         .collect()
 }
 
+#[cfg(windows)]
 fn lexically_within(path: &Path, root: &Path) -> bool {
     let p = normalized_parts(path);
     let r = normalized_parts(root);
@@ -391,6 +430,7 @@ fn lexically_within(path: &Path, root: &Path) -> bool {
 }
 
 /// Folders under a drive that hold the system or installed programs.
+#[cfg(windows)]
 const SYSTEM_FOLDERS: [&str; 4] = [
     "WINDOWS",
     "PROGRAM FILES",
@@ -403,6 +443,7 @@ const SYSTEM_FOLDERS: [&str; 4] = [
 /// folder that holds it, anything in AppData or in a dot folder of the
 /// profile (`.ssh`, `.aws`, `.626labs`), a whole drive, and the system and
 /// program folders. Both paths should be resolved (canonical) forms.
+#[cfg(windows)]
 pub fn broad_folder_reason(folder: &Path, user_profile: &Path) -> Option<&'static str> {
     let f = normalized_parts(folder);
     let profile = normalized_parts(user_profile);
@@ -424,6 +465,309 @@ pub fn broad_folder_reason(folder: &Path, user_profile: &Path) -> Option<&'stati
             }
             if first.starts_with('.') {
                 return Some("hidden dot folders in your profile cannot be allowed folders");
+            }
+        }
+    }
+    None
+}
+
+// ---- The Unix forms. The Windows forms above are the model for each rule.
+
+/// Names at the top of a Mac's disk that are not folders: they tell the
+/// system how to look up what follows. `/.nofollow/Users/x/.ssh` opens the
+/// same folder as `/Users/x/.ssh`, and the disk gives the long form back as
+/// it is, so no folder rule below would know it.
+#[cfg(unix)]
+const LOOKUP_PREFIXES: [&str; 4] = [".file", ".nofollow", ".resolve", ".vol"];
+
+/// The text-only checks of a Unix path. No filesystem access. `~` is never
+/// expanded here, so a path that starts with it is not a full path. The
+/// Terminal's `check_folder_text` has the same rules, and both run the table
+/// in `tests/unix-path-cases.json`. The Agent has one rule more, the
+/// [`LOOKUP_PREFIXES`], as it alone decides what a folder may hold.
+#[cfg(unix)]
+pub fn check_path_text(raw: &str) -> Result<PathBuf, Refusal> {
+    if raw.trim().is_empty() {
+        return Err(Refusal::EmptyPath);
+    }
+    if raw.chars().count() > MAX_PATH_CHARS {
+        return Err(Refusal::PathTooLong);
+    }
+    // A name with a line break or an escape in it reads as something else in
+    // a prompt.
+    if raw.chars().any(|c| c.is_control()) {
+        return Err(Refusal::ControlCharacters);
+    }
+    // A relative path, and `~`, would mean whatever folder the Agent is in.
+    if !raw.starts_with('/') {
+        return Err(Refusal::NotAbsolute);
+    }
+    // `//host/share` is how a network path is written.
+    if raw.starts_with("//") {
+        return Err(Refusal::NetworkPath);
+    }
+    // `..` after a link climbs from the link's target, not from the text.
+    if raw.split('/').any(|part| part == "..") {
+        return Err(Refusal::ParentReference);
+    }
+    // The first real name, so `/./dev` is caught too. Without case, as the
+    // usual Mac disk reads names.
+    let top = raw.split('/').find(|p| !p.is_empty() && *p != ".");
+    if top.is_some_and(|t| {
+        ["dev", "proc"]
+            .iter()
+            .chain(&LOOKUP_PREFIXES)
+            .any(|name| t.eq_ignore_ascii_case(name))
+    }) {
+        return Err(Refusal::DevicePath);
+    }
+    Ok(PathBuf::from(raw))
+}
+
+/// True when a file system with these mount flags is on this Mac, and not a
+/// network share.
+#[cfg(target_os = "macos")]
+fn is_local(flags: u32) -> bool {
+    flags & libc::MNT_LOCAL as u32 != 0
+}
+
+/// The mount flags of the file system that holds `path`, links followed, or
+/// nothing when the system does not say.
+#[cfg(target_os = "macos")]
+fn mount_flags(path: &Path) -> Option<u32> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut out = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: `path` ends in a zero byte, and `statfs` fills the whole of
+    // `out` when it answers 0. It is read only then.
+    unsafe {
+        (libc::statfs(path.as_ptr(), out.as_mut_ptr()) == 0).then(|| out.assume_init().f_flags)
+    }
+}
+
+/// True when the file system that holds `path` is on this Mac. A path the
+/// system says nothing about is not taken.
+#[cfg(target_os = "macos")]
+pub(crate) fn on_local_disk(path: &Path) -> bool {
+    mount_flags(path).is_some_and(is_local)
+}
+
+/// No other Unix is a target of the Agent: with no way to ask, nothing is
+/// taken.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) fn on_local_disk(_path: &Path) -> bool {
+    false
+}
+
+/// The path as the disk has it, links followed, after the text rules and the
+/// local disk rule on that form. `text` has passed the text rules.
+#[cfg(unix)]
+fn resolve(text: &Path, local: &dyn Fn(&Path) -> bool) -> Result<PathBuf, Refusal> {
+    let resolved = fs::canonicalize(text).map_err(|_| Refusal::NotFound)?;
+    // A name that is not text could not be checked, shown or sent on.
+    let name = resolved.to_str().ok_or(Refusal::NotFound)?;
+    let path = check_path_text(name)?;
+    if !local(&path) {
+        return Err(Refusal::NetworkPath);
+    }
+    Ok(path)
+}
+
+/// A resolved path of the wanted kind. A link that took its place since it
+/// was resolved is neither kind.
+#[cfg(unix)]
+fn of_kind(resolved: PathBuf, kind: PathKind) -> Result<PathBuf, Refusal> {
+    let meta = fs::symlink_metadata(&resolved).map_err(|_| Refusal::NotFound)?;
+    let ok = match kind {
+        PathKind::File => meta.is_file(),
+        PathKind::Folder => meta.is_dir(),
+    };
+    if ok {
+        Ok(resolved)
+    } else {
+        Err(Refusal::WrongKind)
+    }
+}
+
+#[cfg(unix)]
+impl Policy {
+    /// Like [`Policy::check_path`], but a real path outside every allowed
+    /// folder comes back as [`Placed::Outside`] instead of a refusal, for
+    /// the approval bar. Every other refusal stays: the text rules, the local
+    /// disk rule, a link that leads out of an allowed folder, and the path
+    /// must exist and be the right kind. The path given back is the resolved
+    /// one, so it is never a link.
+    pub fn place_path(&self, raw: &str, kind: PathKind) -> Result<Placed, Refusal> {
+        self.place_path_on(raw, kind, &on_local_disk)
+    }
+
+    /// Checks a path from the Lab and returns its resolved form. The text is
+    /// checked before any filesystem access.
+    ///
+    /// Unlike the Windows form, a path that is not allowed is resolved
+    /// before it is refused: only the disk can tell a link, or another
+    /// spelling of an allowed folder.
+    ///
+    /// The answer is true when it is given. The caller opens the resolved
+    /// path by its name, so a folder on it that is swapped for a link before
+    /// the open is followed: nothing holds it open in between, as on Windows.
+    pub fn check_path(&self, raw: &str, kind: PathKind) -> Result<PathBuf, Refusal> {
+        self.check_path_on(raw, kind, &on_local_disk)
+    }
+
+    /// The allowed folders as the disk has them now, so one behind a link or
+    /// written in another case still matches. One that is gone, or that is
+    /// not a full path, matches nothing.
+    fn roots(&self) -> Vec<PathBuf> {
+        self.allowed_folders
+            .iter()
+            .filter_map(|folder| check_path_text(folder.to_str()?).ok())
+            .filter_map(|folder| fs::canonicalize(folder).ok())
+            .collect()
+    }
+
+    /// [`Policy::check_path`], with the question about the file system passed
+    /// in.
+    fn check_path_on(
+        &self,
+        raw: &str,
+        kind: PathKind,
+        local: &dyn Fn(&Path) -> bool,
+    ) -> Result<PathBuf, Refusal> {
+        let text = check_path_text(raw)?;
+        let roots = self.roots();
+        // Part by part: `/a/proj-2` is not inside `/a/proj`.
+        let inside = |p: &Path| roots.iter().any(|root| p.starts_with(root));
+        // Does the text walk through an allowed folder? Then leaving it was a
+        // link's doing. Asked of the disk, so another case or another way in
+        // counts as well.
+        let entered = || {
+            text.ancestors()
+                .any(|part| fs::canonicalize(part).is_ok_and(|p| inside(&p)))
+        };
+        let resolved = match resolve(&text, local) {
+            Ok(path) => path,
+            // As on Windows, nothing is said here about what is outside.
+            Err(Refusal::NotFound) if !entered() => return Err(Refusal::OutsideAllowedFolders),
+            Err(r) => return Err(r),
+        };
+        if !inside(&resolved) {
+            return Err(if entered() {
+                Refusal::ResolvesOutside
+            } else {
+                Refusal::OutsideAllowedFolders
+            });
+        }
+        of_kind(resolved, kind)
+    }
+
+    /// [`Policy::place_path`], with the question about the file system passed
+    /// in.
+    fn place_path_on(
+        &self,
+        raw: &str,
+        kind: PathKind,
+        local: &dyn Fn(&Path) -> bool,
+    ) -> Result<Placed, Refusal> {
+        match self.check_path_on(raw, kind, local) {
+            Ok(p) => Ok(Placed::Inside(p)),
+            Err(Refusal::OutsideAllowedFolders) => {
+                let path = of_kind(resolve(&check_path_text(raw)?, local)?, kind)?;
+                // The disk may have changed since the look above.
+                Ok(if self.roots().iter().any(|root| path.starts_with(root)) {
+                    Placed::Inside(path)
+                } else {
+                    Placed::Outside(path)
+                })
+            }
+            Err(r) => Err(r),
+        }
+    }
+}
+
+/// Top folders of a Mac's disk that hold the system or installed programs.
+/// `/etc`, `/tmp` and `/var` are links into `/private`, so both forms are
+/// here.
+#[cfg(unix)]
+const SYSTEM_FOLDERS: [&str; 11] = [
+    "Applications",
+    "Library",
+    "System",
+    "bin",
+    "cores",
+    "etc",
+    "private",
+    "sbin",
+    "tmp",
+    "usr",
+    "var",
+];
+
+/// The package managers' trees under `/opt`: programs that are on the PATH
+/// and that the user may often write.
+#[cfg(unix)]
+const OPT_PROGRAMS: [&str; 2] = ["homebrew", "local"];
+
+/// The names of a path, without the root.
+#[cfg(unix)]
+fn names(path: &Path) -> Vec<String> {
+    path.components()
+        .filter_map(|c| match c {
+            Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Why a folder is too broad to be an allowed folder, or `None` when it is
+/// fine. One click must never open a whole home folder: the home itself, a
+/// folder that holds it, anything in its Library or in a dot folder of it
+/// (`.ssh`, `.config`, `.626labs`), a whole disk, and the system and program
+/// folders. Desktop, Documents and Downloads pass, as they do on Windows.
+///
+/// Both paths must be resolved (canonical) forms: names are compared as they
+/// are, and the disk gives each one in its own case.
+#[cfg(unix)]
+pub fn broad_folder_reason(folder: &Path, user_profile: &Path) -> Option<&'static str> {
+    const SYSTEM: &str = "system and program folders cannot be allowed folders";
+    const DISK: &str = "a whole disk cannot be an allowed folder";
+    // Without a home to compare with, nothing can be judged.
+    if !folder.is_absolute() || !user_profile.is_absolute() {
+        return Some("the folder or your home folder is not a full path");
+    }
+    let all = names(folder);
+    let parts: Vec<&str> = all.iter().map(String::as_str).collect();
+    // What is left once the disk is named: a second disk under /Volumes has
+    // system folders of its own, as a second drive has on Windows.
+    let on_disk = match parts.as_slice() {
+        [] => return Some(DISK),
+        ["Volumes"] => return Some("this folder holds every mounted disk"),
+        ["Volumes", _] => return Some(DISK),
+        ["Volumes", _, rest @ ..] => rest,
+        rest => rest,
+    };
+    if on_disk
+        .first()
+        .is_some_and(|top| SYSTEM_FOLDERS.contains(top))
+    {
+        return Some(SYSTEM);
+    }
+    // `/opt` and its first level, and the whole of a package manager's tree.
+    match on_disk {
+        ["opt"] | ["opt", _] => return Some(SYSTEM),
+        ["opt", name, ..] if OPT_PROGRAMS.contains(name) => return Some(SYSTEM),
+        _ => {}
+    }
+    if user_profile.starts_with(folder) {
+        return Some("this is your whole home folder, or a folder that holds it");
+    }
+    if let Ok(below) = folder.strip_prefix(user_profile) {
+        if let Some(first) = names(below).first() {
+            if first == "Library" {
+                return Some("folders in your Library cannot be allowed folders");
+            }
+            if first.starts_with('.') {
+                return Some("hidden dot folders in your home folder cannot be allowed folders");
             }
         }
     }
@@ -473,17 +817,14 @@ pub fn load_or_create(home: &Path, user_profile: &Path) -> Loaded {
 /// Writes policy.json through a temp file and a rename, so a crash never
 /// leaves half a file.
 pub fn save(home: &Path, policy: &Policy) -> io::Result<()> {
-    fs::create_dir_all(home)?;
+    files::make_dir(home)?;
     let tmp = home.join("policy.json.tmp");
     let text = serde_json::to_string_pretty(policy).map_err(io::Error::other)?;
-    fs::write(&tmp, text)?;
+    files::write(&tmp, text)?;
     fs::rename(&tmp, home.join(POLICY_FILE))
 }
 
 #[cfg(test)]
-// Off Windows the helpers of the Windows-only tests are unused until item 11
-// of the macOS port list.
-#[cfg_attr(not(windows), allow(dead_code, unused_imports))]
 mod tests {
     use super::*;
 
@@ -502,7 +843,7 @@ mod tests {
         }
     }
 
-    #[cfg(windows)] // mac-port item 11: Windows path form
+    #[cfg(windows)]
     #[test]
     fn place_path_marks_outside_and_keeps_every_other_refusal() {
         let dir = temp("place");
@@ -541,7 +882,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[cfg(windows)] // mac-port item 11: needs cmd mklink
+    #[cfg(windows)]
     #[test]
     fn a_link_from_outside_into_an_allowed_folder_is_inside() {
         let dir = temp("into");
@@ -566,7 +907,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[cfg(windows)] // mac-port item 11: Windows path form
+    #[cfg(windows)]
     #[test]
     fn broad_folders_are_named_and_narrow_ones_pass() {
         let profile = Path::new(r"C:\Users\someone");
@@ -606,7 +947,7 @@ mod tests {
         assert!(broad_folder_reason(Path::new(r"\\?\C:\Users\someone"), profile).is_some());
     }
 
-    #[cfg(windows)] // mac-port item 11: Windows path form
+    #[cfg(windows)]
     #[test]
     fn defaults_follow_the_scope_table() {
         let p = Policy::default_for(Path::new(r"C:\Users\someone"));
@@ -652,6 +993,7 @@ mod tests {
         assert_eq!(p.check_sender("agent", CommandKind::OpenTerminal), Ok(()));
     }
 
+    #[cfg(windows)]
     #[test]
     fn refuses_every_bad_path_shape_by_text() {
         let cases: &[(&str, Refusal)] = &[
@@ -693,7 +1035,7 @@ mod tests {
         );
     }
 
-    #[cfg(windows)] // mac-port item 11: Windows path form
+    #[cfg(windows)]
     #[test]
     fn refuses_outside_the_allowed_folders_before_any_disk_access() {
         // Neither folder exists: a refusal here proves no disk lookup decided it.
@@ -716,7 +1058,7 @@ mod tests {
         );
     }
 
-    #[cfg(windows)] // mac-port item 11: Windows path form
+    #[cfg(windows)]
     #[test]
     fn accepts_a_real_file_and_folder_inside_and_checks_the_kind() {
         let root = temp("inside");
@@ -870,5 +1212,555 @@ mod tests {
     fn a_policy_missing_its_senders_does_not_parse() {
         let missing = r#"{"version":1,"allowedFolders":[]}"#;
         assert!(serde_json::from_str::<Policy>(missing).is_err());
+    }
+
+    #[cfg(unix)]
+    mod unix {
+        use super::*;
+        use std::os::unix::fs::symlink;
+
+        const HOME: &str = "/Users/someone";
+
+        /// A temporary folder by its real path (`/private/var/...` on a Mac).
+        fn temp_dir() -> (tempfile::TempDir, PathBuf) {
+            let dir = tempfile::tempdir().unwrap();
+            let real = fs::canonicalize(dir.path()).unwrap();
+            (dir, real)
+        }
+
+        fn text(p: &Path) -> String {
+            p.to_str().unwrap().to_owned()
+        }
+
+        /// `allowed/a.md`, `allowed/sub/`, `outside/b.md`.
+        fn tree() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
+            let (dir, base) = temp_dir();
+            let allowed = base.join("allowed");
+            let outside = base.join("outside");
+            fs::create_dir_all(allowed.join("sub")).unwrap();
+            fs::create_dir_all(&outside).unwrap();
+            fs::write(allowed.join("a.md"), "x").unwrap();
+            fs::write(outside.join("b.md"), "x").unwrap();
+            (dir, base, allowed, outside)
+        }
+
+        /// The Terminal's `check_folder_text` runs the same table, so the two
+        /// apps cannot drift apart.
+        #[test]
+        fn the_shared_unix_path_table_holds() {
+            let rows: Vec<serde_json::Value> =
+                serde_json::from_str(include_str!("../tests/unix-path-cases.json")).unwrap();
+            assert!(rows.len() >= 40, "{}", rows.len());
+            for row in rows {
+                let mut raw = row["path"].as_str().unwrap().to_owned();
+                raw.push_str(&"a".repeat(row["pad"].as_u64().unwrap_or(0) as usize));
+                let word = match check_path_text(&raw) {
+                    Ok(path) => {
+                        assert_eq!(path.as_os_str(), raw.as_str(), "{raw:?}");
+                        "ok"
+                    }
+                    Err(Refusal::EmptyPath) => "empty",
+                    Err(Refusal::PathTooLong) => "tooLong",
+                    Err(Refusal::ControlCharacters) => "control",
+                    Err(Refusal::NotAbsolute) => "notAbsolute",
+                    Err(Refusal::NetworkPath) => "network",
+                    Err(Refusal::ParentReference) => "parent",
+                    Err(Refusal::DevicePath) => "device",
+                    Err(other) => panic!("{raw:?}: {other:?}"),
+                };
+                assert_eq!(Some(word), row["want"].as_str(), "{raw:?}");
+            }
+        }
+
+        #[test]
+        fn a_new_mac_allows_no_folder() {
+            let (_dir, _, allowed, _) = tree();
+            let p = Policy::default_for(Path::new(HOME));
+            assert!(p.allowed_folders.is_empty());
+            assert_eq!(p.senders.connected_apps, ActionSet::ALL);
+            assert_eq!(p.senders.agent_keys, ActionSet::ALL);
+            let file = text(&allowed.join("a.md"));
+            assert_eq!(
+                p.check_path(&file, PathKind::File),
+                Err(Refusal::OutsideAllowedFolders)
+            );
+            assert!(matches!(
+                p.place_path(&file, PathKind::File),
+                Ok(Placed::Outside(_))
+            ));
+        }
+
+        #[test]
+        fn inside_an_allowed_folder_the_resolved_path_comes_back_and_the_kind_is_checked() {
+            let (_dir, _, allowed, _) = tree();
+            let p = policy_with(&allowed);
+            let file = allowed.join("a.md");
+            assert_eq!(p.check_path(&text(&file), PathKind::File), Ok(file.clone()));
+            // Another spelling of the same file gives the same resolved path.
+            let dotted = format!("{}/./sub//", text(&allowed));
+            assert_eq!(
+                p.check_path(&dotted, PathKind::Folder),
+                Ok(allowed.join("sub"))
+            );
+            // The allowed folder itself is inside, as on Windows.
+            assert_eq!(
+                p.check_path(&text(&allowed), PathKind::Folder),
+                Ok(allowed.clone())
+            );
+            assert_eq!(
+                p.check_path(&text(&allowed), PathKind::File),
+                Err(Refusal::WrongKind)
+            );
+            assert_eq!(
+                p.check_path(&text(&file), PathKind::Folder),
+                Err(Refusal::WrongKind)
+            );
+            assert_eq!(
+                p.check_path(&text(&allowed.join("missing.md")), PathKind::File),
+                Err(Refusal::NotFound)
+            );
+            // A socket is not a file.
+            let socket = allowed.join("s");
+            if std::os::unix::net::UnixListener::bind(&socket).is_ok() {
+                assert_eq!(
+                    p.check_path(&text(&socket), PathKind::File),
+                    Err(Refusal::WrongKind)
+                );
+            }
+        }
+
+        #[test]
+        fn a_link_that_leads_outside_is_refused_with_no_prompt() {
+            let (_dir, _, allowed, outside) = tree();
+            symlink(&outside, allowed.join("escape")).unwrap();
+            symlink(outside.join("b.md"), allowed.join("b.md")).unwrap();
+            let p = policy_with(&allowed);
+            for (path, kind) in [
+                (allowed.join("escape"), PathKind::Folder),
+                (allowed.join("escape/b.md"), PathKind::File),
+                (allowed.join("b.md"), PathKind::File),
+                // The wrong kind does not get a different answer.
+                (allowed.join("escape"), PathKind::File),
+            ] {
+                assert_eq!(
+                    p.check_path(&text(&path), kind),
+                    Err(Refusal::ResolvesOutside),
+                    "{path:?}"
+                );
+                assert_eq!(
+                    p.place_path(&text(&path), kind),
+                    Err(Refusal::ResolvesOutside),
+                    "{path:?}"
+                );
+            }
+            assert_eq!(
+                p.place_path(&text(&allowed.join("escape/none")), PathKind::File),
+                Err(Refusal::NotFound)
+            );
+        }
+
+        #[test]
+        fn a_name_that_only_starts_like_an_allowed_folder_is_outside() {
+            let (_dir, base) = temp_dir();
+            let proj = base.join("proj");
+            let other = base.join("proj-2");
+            fs::create_dir_all(&proj).unwrap();
+            fs::create_dir_all(&other).unwrap();
+            let p = policy_with(&proj);
+            assert_eq!(
+                p.check_path(&text(&other), PathKind::Folder),
+                Err(Refusal::OutsideAllowedFolders)
+            );
+            assert_eq!(
+                p.place_path(&text(&other), PathKind::Folder),
+                Ok(Placed::Outside(other))
+            );
+        }
+
+        #[test]
+        fn a_link_from_outside_into_an_allowed_folder_gives_the_target_inside() {
+            let (_dir, base, allowed, _) = tree();
+            let way = base.join("shortcut");
+            symlink(&allowed, &way).unwrap();
+            let p = policy_with(&allowed);
+            let file = allowed.join("a.md");
+            assert_eq!(
+                p.check_path(&text(&way.join("a.md")), PathKind::File),
+                Ok(file.clone())
+            );
+            assert_eq!(
+                p.place_path(&text(&way.join("a.md")), PathKind::File),
+                Ok(Placed::Inside(file))
+            );
+        }
+
+        #[test]
+        fn an_allowed_folder_behind_a_link_still_matches() {
+            let (_dir, base, allowed, outside) = tree();
+            let way = base.join("settings-folder");
+            symlink(&allowed, &way).unwrap();
+            let p = policy_with(&way);
+            let file = allowed.join("a.md");
+            for typed in [&file, &way.join("a.md")] {
+                assert_eq!(p.check_path(&text(typed), PathKind::File), Ok(file.clone()));
+            }
+            assert_eq!(
+                p.check_path(&text(&outside.join("b.md")), PathKind::File),
+                Err(Refusal::OutsideAllowedFolders)
+            );
+            // `/var` is a link to `/private/var` on a Mac: both ways in match.
+            if let Ok(short) = file.strip_prefix("/private") {
+                let short = Path::new("/").join(short);
+                assert_eq!(p.check_path(&text(&short), PathKind::File), Ok(file));
+            }
+        }
+
+        #[test]
+        fn another_letter_case_matches_only_where_the_disk_ignores_case() {
+            let (_dir, base) = temp_dir();
+            let real = base.join("Projects");
+            let outside = base.join("outside");
+            fs::create_dir_all(&real).unwrap();
+            fs::create_dir_all(&outside).unwrap();
+            fs::write(real.join("Plan.md"), "x").unwrap();
+            symlink(&outside, real.join("escape")).unwrap();
+            let shouted = base.join("PROJECTS").join("PLAN.MD");
+            let ignores_case = shouted.exists();
+            for allowed in [real.clone(), base.join("projects")] {
+                let p = policy_with(&allowed);
+                let got = p.check_path(&text(&shouted), PathKind::File);
+                if ignores_case {
+                    // The disk's own spelling comes back.
+                    assert_eq!(got, Ok(real.join("Plan.md")), "{allowed:?}");
+                } else if allowed == real {
+                    assert_eq!(got, Err(Refusal::OutsideAllowedFolders));
+                }
+            }
+            // A link out of the folder stays refused in any spelling.
+            if ignores_case {
+                assert_eq!(
+                    policy_with(&real)
+                        .place_path(&text(&base.join("PROJECTS/ESCAPE")), PathKind::Folder),
+                    Err(Refusal::ResolvesOutside)
+                );
+            }
+        }
+
+        #[test]
+        fn an_allowed_folder_that_is_gone_or_not_a_full_path_matches_nothing() {
+            let (_dir, base, allowed, _) = tree();
+            let file = text(&allowed.join("a.md"));
+            let climbing = format!("{}/allowed/../allowed", text(&base));
+            for root in [
+                base.join("gone"),
+                PathBuf::from("."),
+                PathBuf::from("~"),
+                PathBuf::from(climbing),
+                PathBuf::new(),
+            ] {
+                assert_eq!(
+                    policy_with(&root).check_path(&file, PathKind::File),
+                    Err(Refusal::OutsideAllowedFolders),
+                    "{root:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_path_outside_is_not_looked_up_for_the_answer() {
+            let (_dir, _, allowed, outside) = tree();
+            let p = policy_with(&allowed);
+            // As on Windows: check_path says the same for what is there and
+            // what is not, and place_path says "not found".
+            for path in [outside.join("b.md"), outside.join("none.md")] {
+                assert_eq!(
+                    p.check_path(&text(&path), PathKind::File),
+                    Err(Refusal::OutsideAllowedFolders)
+                );
+            }
+            assert_eq!(
+                p.place_path(&text(&outside.join("none.md")), PathKind::File),
+                Err(Refusal::NotFound)
+            );
+            // A new file inside is not found either: nothing here places a
+            // file that does not exist yet.
+            assert_eq!(
+                p.place_path(&text(&allowed.join("new.md")), PathKind::File),
+                Err(Refusal::NotFound)
+            );
+        }
+
+        #[test]
+        fn place_path_marks_outside_and_keeps_every_other_refusal() {
+            let (_dir, base, allowed, outside) = tree();
+            let p = policy_with(&allowed);
+            assert_eq!(
+                p.place_path(&text(&allowed.join("a.md")), PathKind::File),
+                Ok(Placed::Inside(allowed.join("a.md")))
+            );
+            assert_eq!(
+                p.place_path(&text(&outside.join("b.md")), PathKind::File),
+                Ok(Placed::Outside(outside.join("b.md")))
+            );
+            assert_eq!(
+                p.place_path(&text(&outside), PathKind::File),
+                Err(Refusal::WrongKind)
+            );
+            // A link outside comes back as what it leads to, never as itself.
+            symlink(outside.join("b.md"), base.join("way.md")).unwrap();
+            assert_eq!(
+                p.place_path(&text(&base.join("way.md")), PathKind::File),
+                Ok(Placed::Outside(outside.join("b.md")))
+            );
+            for bad in [
+                "//host/share/x.md",
+                "/dev/null",
+                "/a/../b.md",
+                "x.md",
+                "~/x.md",
+            ] {
+                assert!(p.place_path(bad, PathKind::File).is_err(), "{bad}");
+            }
+        }
+
+        #[test]
+        fn a_text_refusal_and_a_missing_path_outside_answer_in_fixed_words() {
+            let p = policy_with(Path::new("/no-such-626/Projects"));
+            assert_eq!(
+                p.check_path("//nowhere-host/share", PathKind::Folder),
+                Err(Refusal::NetworkPath)
+            );
+            assert_eq!(
+                p.check_path("/no-such-626/Other/x.md", PathKind::File),
+                Err(Refusal::OutsideAllowedFolders)
+            );
+            assert_eq!(
+                Policy::deny_all().check_path("/", PathKind::Folder),
+                Err(Refusal::OutsideAllowedFolders)
+            );
+        }
+
+        #[test]
+        fn a_look_up_prefix_is_a_device_path() {
+            let (_dir, base, allowed, _) = tree();
+            let p = policy_with(&allowed);
+            let file = text(&allowed.join("a.md"));
+            // A link may carry one too.
+            symlink(format!("/.nofollow{file}"), base.join("way.md")).unwrap();
+            for raw in [
+                "/.nofollow".to_owned(),
+                "/.nofollow/Users/someone/.ssh".to_owned(),
+                "/./.NOFOLLOW/usr".to_owned(),
+                "/.resolve/1/usr".to_owned(),
+                "/.vol/1/2".to_owned(),
+                "/.file/id=1.2".to_owned(),
+                format!("/.nofollow{file}"),
+            ] {
+                assert_eq!(check_path_text(&raw), Err(Refusal::DevicePath), "{raw}");
+                assert_eq!(
+                    p.place_path(&raw, PathKind::File),
+                    Err(Refusal::DevicePath),
+                    "{raw}"
+                );
+            }
+            assert!(p
+                .place_path(&text(&base.join("way.md")), PathKind::File)
+                .map_or(true, |placed| placed
+                    == Placed::Inside(allowed.join("a.md"))));
+            // Only at the top, and only those names.
+            for fine in ["/Users/someone/.vol", "/.volumes/x", "/a/.nofollow"] {
+                assert!(check_path_text(fine).is_ok(), "{fine}");
+            }
+        }
+
+        /// The Mac form of an alternate data stream.
+        #[test]
+        fn a_resource_fork_is_not_a_file() {
+            let (_dir, _, allowed, _) = tree();
+            let p = policy_with(&allowed);
+            for tail in [
+                "a.md/..namedfork/rsrc",
+                "a.md/..namedfork/data",
+                "a.md/rsrc",
+            ] {
+                assert!(
+                    p.place_path(&text(&allowed.join(tail)), PathKind::File)
+                        .is_err(),
+                    "{tail}"
+                );
+            }
+        }
+
+        /// No network share exists where the tests run, so the answer about
+        /// the file system is passed in.
+        #[test]
+        fn a_file_system_that_is_not_local_is_refused_inside_and_outside() {
+            let (_dir, base, allowed, outside) = tree();
+            let share = base.join("share");
+            fs::create_dir_all(&share).unwrap();
+            fs::write(share.join("c.md"), "x").unwrap();
+            symlink(&share, allowed.join("mounted")).unwrap();
+            symlink(&share, outside.join("mounted")).unwrap();
+            let p = policy_with(&allowed);
+            let local = |path: &Path| !path.starts_with(&share);
+            // Also through a link, from inside or outside: the resolved path
+            // is what is asked about.
+            for path in [
+                share.join("c.md"),
+                allowed.join("mounted/c.md"),
+                outside.join("mounted/c.md"),
+            ] {
+                assert_eq!(
+                    p.check_path_on(&text(&path), PathKind::File, &local),
+                    Err(Refusal::NetworkPath),
+                    "{path:?}"
+                );
+                assert_eq!(
+                    p.place_path_on(&text(&path), PathKind::File, &local),
+                    Err(Refusal::NetworkPath),
+                    "{path:?}"
+                );
+            }
+            // A system that gives no answer takes nothing, allowed or not.
+            let none = |_: &Path| false;
+            for path in [allowed.join("a.md"), outside.join("b.md")] {
+                assert_eq!(
+                    p.place_path_on(&text(&path), PathKind::File, &none),
+                    Err(Refusal::NetworkPath)
+                );
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn only_a_local_file_system_is_taken() {
+            let local = libc::MNT_LOCAL as u32;
+            assert!(is_local(local));
+            assert!(is_local(local | libc::MNT_RDONLY as u32));
+            assert!(!is_local(0));
+            assert!(!is_local(!local));
+            assert!(on_local_disk(&std::env::temp_dir()));
+            assert_eq!(mount_flags(Path::new("/no-such-626")), None);
+            assert!(!on_local_disk(Path::new("/no-such-626")));
+        }
+
+        fn refusal_for(folder: &str) -> Option<&'static str> {
+            broad_folder_reason(Path::new(folder), Path::new(HOME))
+        }
+
+        #[test]
+        fn each_broad_folder_is_named_by_its_rule() {
+            const DISK: &str = "a whole disk cannot be an allowed folder";
+            const SYSTEM: &str = "system and program folders cannot be allowed folders";
+            const WHOLE: &str = "this is your whole home folder, or a folder that holds it";
+            const LIBRARY: &str = "folders in your Library cannot be allowed folders";
+            const DOT: &str = "hidden dot folders in your home folder cannot be allowed folders";
+            for (want, folders) in [
+                (DISK, &["/", "/Volumes/Work", "/Volumes/Macintosh HD"][..]),
+                ("this folder holds every mounted disk", &["/Volumes"][..]),
+                (
+                    SYSTEM,
+                    &[
+                        "/System",
+                        "/System/Library/CoreServices",
+                        "/System/Volumes/Data",
+                        "/System/Volumes/Data/Users/someone",
+                        "/Library",
+                        "/Library/LaunchDaemons",
+                        "/usr",
+                        "/usr/local/bin",
+                        "/bin",
+                        "/sbin",
+                        "/etc",
+                        "/var",
+                        "/var/x",
+                        "/tmp",
+                        "/private",
+                        "/private/var/x",
+                        "/private/etc",
+                        "/Applications",
+                        "/Applications/Some.app/Contents",
+                        "/cores",
+                        "/opt",
+                        "/opt/work",
+                        "/opt/homebrew",
+                        "/opt/homebrew/bin",
+                        "/opt/local/lib/x",
+                        "/Volumes/Work/System",
+                        "/Volumes/Work/Applications/x",
+                        "/Volumes/Work/private/var",
+                    ][..],
+                ),
+                (WHOLE, &["/Users", "/Users/someone", "/Users/someone/"][..]),
+                (
+                    LIBRARY,
+                    &[
+                        "/Users/someone/Library",
+                        "/Users/someone/Library/LaunchAgents",
+                        "/Users/someone/Library/Mobile Documents/x",
+                    ][..],
+                ),
+                (
+                    DOT,
+                    &[
+                        "/Users/someone/.ssh",
+                        "/Users/someone/.config",
+                        "/Users/someone/.config/gh",
+                        "/Users/someone/.626labs",
+                        "/Users/someone/.626labs/agent",
+                        "/Users/someone/.Trash",
+                    ][..],
+                ),
+            ] {
+                for folder in folders {
+                    assert_eq!(refusal_for(folder), Some(want), "{folder}");
+                }
+            }
+        }
+
+        #[test]
+        fn narrow_folders_pass() {
+            for fine in [
+                "/Users/someone/Projects",
+                "/Users/someone/Projects/app/.github",
+                "/Users/someone/Projects/Library",
+                // Windows allows the three, so a Mac does too.
+                "/Users/someone/Desktop",
+                "/Users/someone/Documents",
+                "/Users/someone/Downloads",
+                "/Users/someone/Applications",
+                "/Users/other",
+                "/Users/Shared/work",
+                "/Volumes/Work/app",
+                "/Volumes/Work/Users/someone",
+                "/opt/work/app",
+                "/srv",
+            ] {
+                assert_eq!(refusal_for(fine), None, "{fine}");
+            }
+        }
+
+        #[test]
+        fn a_home_on_a_second_disk_keeps_the_same_rules() {
+            let home = Path::new("/Volumes/Data/Users/someone");
+            let reason = |f: &str| broad_folder_reason(Path::new(f), home);
+            assert!(reason("/Volumes/Data").is_some());
+            assert!(reason("/Volumes/Data/Users").is_some());
+            assert!(reason("/Volumes/Data/Users/someone/.ssh").is_some());
+            assert!(reason("/Volumes/Data/Users/someone/Library").is_some());
+            assert_eq!(reason("/Volumes/Data/Users/someone/Projects"), None);
+        }
+
+        #[test]
+        fn nothing_passes_when_a_path_is_not_a_full_path() {
+            assert!(broad_folder_reason(Path::new("Projects"), Path::new(HOME)).is_some());
+            for home in ["", "someone"] {
+                assert!(
+                    broad_folder_reason(Path::new("/Users/someone/Projects"), Path::new(home))
+                        .is_some(),
+                    "{home:?}"
+                );
+            }
+        }
     }
 }

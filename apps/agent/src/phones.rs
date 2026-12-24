@@ -206,9 +206,9 @@ fn write_atomic(home: &Path, machine_id: &str, phones: &[Phone]) -> io::Result<(
         phones: phones.to_vec(),
     };
     let text = serde_json::to_string_pretty(&file).map_err(io::Error::other)?;
-    fs::create_dir_all(home)?;
+    crate::files::make_dir(home)?;
     let tmp = home.join("phones.json.tmp");
-    fs::write(&tmp, text)?;
+    crate::files::write(&tmp, text)?;
     fs::rename(&tmp, home.join(FILE))
 }
 

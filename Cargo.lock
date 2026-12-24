@@ -54,6 +54,7 @@ dependencies = [
  "hkdf",
  "hmac",
  "keyring",
+ "libc",
  "mdrender",
  "p256",
  "pipe",

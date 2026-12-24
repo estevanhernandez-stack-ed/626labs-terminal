@@ -420,10 +420,10 @@ impl Sessions {
             let fail = |e: io::Error| StartError::Launch(e.to_string());
             let t = new_token().map_err(fail)?;
             let dir = self.settings_dir(id);
-            fs::create_dir_all(&dir).map_err(fail)?;
+            crate::files::make_dir(&dir).map_err(fail)?;
             let file = dir.join("settings.json");
             let body = serde_json::to_vec_pretty(&hook_settings(exe, id)).map_err(io::Error::other);
-            fs::write(&file, body.map_err(fail)?).map_err(fail)?;
+            crate::files::write(&file, body.map_err(fail)?).map_err(fail)?;
             args.push("--settings".to_owned());
             args.push(file.to_string_lossy().into_owned());
             env.push((crate::session_inbox::TOKEN_ENV.to_owned(), t.clone()));
@@ -550,9 +550,9 @@ fn load(home: &Path) -> Vec<Record> {
 }
 
 fn save(home: &Path, records: &[Record]) -> io::Result<()> {
-    fs::create_dir_all(home)?;
+    crate::files::make_dir(home)?;
     let tmp = home.join(format!("{FILE}.tmp"));
-    fs::write(&tmp, serde_json::to_vec_pretty(records)?)?;
+    crate::files::write(&tmp, serde_json::to_vec_pretty(records)?)?;
     fs::rename(tmp, home.join(FILE))
 }
 
