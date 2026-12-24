@@ -8,6 +8,8 @@
 # one more tab, and this starts the binary a second time with --dir at another
 # folder: that process must hand over and exit by itself.
 #
+# The first folder holds two Markdown files for the panel's steps.
+#
 # The default run leaves the person at the Mac alone. --full also runs the
 # copy, paste and shortcut steps, which take the keyboard focus and use the
 # clipboard: use it for a change to keys, paste, copy or the menu.
@@ -69,6 +71,11 @@ second_real="$(cd "$work/second-626" && pwd -P)"
 printf "PS1='smoke$ '\n" > "$work/home/.zshrc"
 cp "$work/home/.zshrc" "$work/home/.bash_profile"
 out="$work/out/smoke.json"
+
+# The panel's files: a heading, a link to the second file and a diagram.
+printf '%s\n' '# Smoke 626' '' '[second](second.md)' '' '```mermaid' 'graph TD' '  A --> B' '```' \
+  > "$work/proj-626/smoke.md"
+printf '%s\n' '# Second 626' > "$work/proj-626/second.md"
 
 # The tab's shell must find no start file of the person who runs this: the
 # variables that point a shell past HOME are dropped. CFFIXED_USER_HOME asks
@@ -151,6 +158,14 @@ fi
 for want in "$first_real, title proj-626" "$second_real, title second-626"; do
   if ! grep -qF -- "\"detail\": \"folder $want\"" "$out"; then
     echo "smoke: failed: no tab reported the folder $want." >&2
+    exit 1
+  fi
+done
+# A skipped panel step passes in the window: here the files are there.
+for want in "heading Smoke 626" "data-file second.md" "an svg is in the panel" \
+  "marked docs-none.md and ./smoke.md; "; do
+  if ! grep -qF -- "\"detail\": \"$want" "$out"; then
+    echo "smoke: failed: the Markdown panel did not report: $want" >&2
     exit 1
   fi
 done
