@@ -591,5 +591,8 @@ pub fn open_link(from: &str, target: &str, tab_folder: Option<&str>) -> Result<L
 #[cfg(all(test, windows))]
 mod tests;
 
+#[cfg(test)]
+mod pin_tests;
+
 #[cfg(all(test, unix))]
 mod unix_tests;
