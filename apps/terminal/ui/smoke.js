@@ -233,6 +233,124 @@
     });
   }
 
+  // ---- The Markdown panel. The script writes smoke.md and second.md in the
+  // first tab's folder; a run without the script has neither.
+
+  var noDocs = null; // why the panel's steps are skipped
+
+  // The panel's status line, when it says that something went wrong.
+  function said(doc) {
+    return doc.status.hidden ? "" : doc.status.textContent;
+  }
+
+  // The panel shows the file `name`, or says why not.
+  function showing(tab, name) {
+    return until(function () {
+      return (tab.doc.view && tab.doc.view.name === name) || said(tab.doc);
+    }, 10000).then(function () {
+      return !!tab.doc.view && tab.doc.view.name === name;
+    });
+  }
+
+  // Opens smoke.md the way the MD button's result arrives, by a path that is
+  // relative to the tab's folder.
+  function mdOpenStep(tab) {
+    window.DocPanel.open(tab, "smoke.md", tab.folder || null);
+    return showing(tab, "smoke.md").then(function (shown) {
+      if (!shown) {
+        var why = said(tab.doc);
+        if (why === "That file does not exist.") {
+          noDocs = "no smoke.md in the tab's folder";
+          return skipped(noDocs);
+        }
+        return failed("smoke.md did not open: " + why);
+      }
+      var heading = tab.doc.body.querySelector("h1");
+      return heading ? passed("heading " + heading.textContent) : failed("no heading");
+    });
+  }
+
+  function fileLink(tab) {
+    return tab.doc.body.querySelector("a.file[data-file]");
+  }
+
+  function mdLinkStep(tab) {
+    var a = fileLink(tab);
+    var target = a ? a.getAttribute("data-file") : null;
+    return target === "second.md" ? passed("data-file " + target) : failed("data-file " + target);
+  }
+
+  // The block is drawn after the text shows: an svg, or the panel's note.
+  function mdDiagramStep(tab) {
+    var body = tab.doc.body;
+    return until(function () {
+      return body.querySelector(".diagram svg, .diagram-note");
+    }, 15000).then(function () {
+      if (body.querySelector(".diagram svg")) return passed("an svg is in the panel");
+      var note = body.querySelector(".diagram-note");
+      var detail = body.querySelector(".diagram-detail");
+      return failed(note ? note.textContent + " " + (detail ? detail.textContent : "") : "no svg and no note in 15 s");
+    });
+  }
+
+  // The links that paths.js gives for one buffer row (from 0).
+  function linksOf(tab, y) {
+    return new Promise(function (done) {
+      tab.pathLinks.provideLinks(y + 1, function (links) {
+        done(links || []);
+      });
+    });
+  }
+
+  // The shell prints two paths. The path finder is asked for those lines,
+  // and a Cmd+click (Ctrl+click) on the second one opens it from the panel's
+  // other file.
+  function mdPathStep(tab) {
+    var term = tab.term;
+    var wanted = ["docs-none.md", "./smoke.md"];
+    function row(text) {
+      return rows(term)
+        .map(function (l) {
+          return l.trim();
+        })
+        .lastIndexOf(text);
+    }
+    term.input("printf '%s\\n' docs-none.md ./smoke.md\r", true);
+    return until(function () {
+      return row(wanted[0]) !== -1 && row(wanted[1]) !== -1;
+    }, 10000).then(function (came) {
+      if (!came) return failed("the two lines did not come. Last lines: " + tail(term));
+      return Promise.all(
+        wanted.map(function (text) {
+          return linksOf(tab, row(text));
+        })
+      ).then(function (found) {
+        var links = found[0].concat(found[1]);
+        var marked = links.map(function (l) {
+          return l.text;
+        });
+        var note = "marked " + marked.join(" and ");
+        var mine = found[1].filter(function (l) {
+          return l.text === wanted[1];
+        })[0];
+        if (!mine) return failed(note);
+        var a = fileLink(tab);
+        if (a) a.click();
+        return showing(tab, "second.md").then(function (second) {
+          if (!second) return failed(note + ", the link to second.md did not open: " + said(tab.doc));
+          mine.activate(
+            { type: "mouseup", ctrlKey: !window.Keys.isMac(), metaKey: window.Keys.isMac() },
+            mine.text
+          );
+          return showing(tab, "smoke.md").then(function (back) {
+            if (!back) return failed(note + ", its click did not open it: " + said(tab.doc));
+            return passed(note + "; the file link opened second.md, a click on " + mine.text + " opened smoke.md");
+          });
+        });
+      });
+    });
+  }
+
   // A second tab by the + button's function, closed by the x's function.
   function secondTabStep() {
     var second = page.newTab();
@@ -637,6 +755,24 @@
       .then(function () {
         return step("shortcuts", onFirst(function (tab) {
           return notNow() ? skipped(notNow()) : shortcutStep(tab);
+        }));
+      })
+      .then(function () {
+        return step("md-open", onFirst(mdOpenStep));
+      })
+      .then(function () {
+        return step("md-link", onFirst(function (tab) {
+          return noDocs ? skipped(noDocs) : mdLinkStep(tab);
+        }));
+      })
+      .then(function () {
+        return step("md-diagram", onFirst(function (tab) {
+          return noDocs ? skipped(noDocs) : mdDiagramStep(tab);
+        }));
+      })
+      .then(function () {
+        return step("md-path", onFirst(function (tab) {
+          return noDocs ? skipped(noDocs) : mdPathStep(tab);
         }));
       })
       .then(function () {

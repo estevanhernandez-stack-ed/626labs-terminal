@@ -371,7 +371,9 @@
     if (listing.more) text += " The folder holds more: the list stops at its limits.";
     doc.count.textContent = text;
     var open = doc.view ? doc.view.path.toLowerCase() : "";
-    var root = listing.folder.toLowerCase().replace(/\\$/, "") + "\\";
+    // The folder's own separator: `/` for a macOS folder, `\` on Windows.
+    var sep = listing.folder.charAt(0) === "/" ? "/" : "\\";
+    var root = listing.folder.toLowerCase().replace(/[\\/]$/, "") + sep;
     for (var i = 0; i < shown.length; i++) {
       var path = shown[i];
       var cut = path.lastIndexOf("/") + 1;
@@ -384,7 +386,7 @@
       row.setAttribute("aria-label", path);
       row.appendChild(el("span", "doc-list-name", path.slice(cut)));
       if (cut) row.appendChild(el("span", "doc-list-dir", path.slice(0, cut)));
-      if (root + path.toLowerCase().replace(/\//g, "\\") === open) row.classList.add("current");
+      if (root + path.toLowerCase().replace(/\//g, sep) === open) row.classList.add("current");
       doc.rows.appendChild(row);
     }
     doc.listDrawn = shown;
@@ -442,6 +444,9 @@
     var path = doc.listDrawn[i];
     if (!doc.listing || typeof path !== "string") return;
     var base = doc.listing.folder;
+    // In the list `~` is a folder's name. On macOS a path that starts with
+    // `~/` is the home folder, so such a name is given as `./~`.
+    if (base.charAt(0) === "/" && path.charAt(0) === "~") path = "./" + path;
     hideList(doc);
     doc.body.focus();
     open(tab, path, base);
@@ -516,7 +521,7 @@
     told(tab.doc, clip.write({ text: text }));
   }
 
-  // The Windows file dialog. Rust shows it and opens what the person
+  // The system's file dialog. Rust shows it and opens what the person
   // picks; nothing comes back on Cancel. The keys go back to the shell.
   function pick(tab) {
     var doc = tab.doc;

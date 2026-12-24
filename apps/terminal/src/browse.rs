@@ -13,7 +13,8 @@
 //! - [`MAX_PATH`] characters in a path from the folder.
 //! - The folders in [`SKIPPED`] are not entered.
 //! - A link or a junction is not followed and not listed: the list holds
-//!   only what is really under the folder.
+//!   only what is really under the folder. On Unix a FIFO, a socket or a
+//!   device is not listed either.
 //! - A name that is not Unicode text is left out: it cannot come back from
 //!   the window as a path.
 //!
@@ -99,6 +100,11 @@ fn entries(dir: &Path) -> Vec<(String, bool)> {
         if kind.is_symlink() {
             return None;
         }
+        // A FIFO, a socket or a device named like a file is not one.
+        #[cfg(unix)]
+        if !kind.is_dir() && !kind.is_file() {
+            return None;
+        }
         let name = entry.file_name().into_string().ok()?;
         Some((name, kind.is_dir()))
     })
@@ -173,9 +179,6 @@ pub fn list(raw: &str) -> Result<Listing, folder::Refusal> {
 }
 
 #[cfg(test)]
-// Off Windows the helpers of the Windows-only tests are unused until item 6
-// of the macOS port list.
-#[cfg_attr(not(windows), allow(dead_code, unused_imports))]
 mod tests {
     use super::*;
     use std::fs;
@@ -194,6 +197,7 @@ mod tests {
         fs::write(file, "x").unwrap();
     }
 
+    #[cfg(windows)]
     fn junction(link: &Path, target: &Path) -> bool {
         std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
@@ -211,7 +215,6 @@ mod tests {
         path: 200,
     };
 
-    #[cfg(windows)] // mac-port item 6: Windows path form
     #[test]
     fn lists_the_three_types_in_name_order_and_nothing_else() {
         let root = temp("types");
@@ -257,7 +260,6 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    #[cfg(windows)] // mac-port item 6: Windows path form
     #[test]
     fn the_skipped_folders_are_not_entered_at_any_level() {
         let root = temp("skipped");
@@ -281,7 +283,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    #[cfg(windows)] // mac-port item 6: needs cmd mklink
+    #[cfg(windows)]
     #[test]
     fn a_junction_is_not_followed_and_not_listed() {
         let root = temp("links");
@@ -302,7 +304,6 @@ mod tests {
         let _ = fs::remove_dir_all(&outside);
     }
 
-    #[cfg(windows)] // mac-port item 6: Windows path form
     #[test]
     fn the_depth_limit_counts_folders_below_the_root() {
         let root = temp("depth");
@@ -324,7 +325,6 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    #[cfg(windows)] // mac-port item 6: Windows path form
     #[test]
     fn the_file_limit_keeps_the_files_near_the_top() {
         let root = temp("files");
@@ -341,7 +341,6 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    #[cfg(windows)] // mac-port item 6: Windows path form
     #[test]
     fn the_seen_limit_stops_a_large_folder() {
         let root = temp("seen");
@@ -359,7 +358,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    #[cfg(windows)] // mac-port item 6: Windows path form
+    #[cfg(windows)]
     #[test]
     fn a_folder_is_taken_in_name_order_whatever_the_disk_gives() {
         // A reader that gives the names backwards, as some disks do.
@@ -407,7 +406,6 @@ mod tests {
         assert!(more);
     }
 
-    #[cfg(windows)] // mac-port item 6: Windows path form
     #[test]
     fn a_path_over_the_limit_is_left_out_and_the_note_says_so() {
         let root = temp("long");
@@ -449,7 +447,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    #[cfg(windows)] // mac-port item 6: Windows path form
+    #[cfg(windows)]
     #[test]
     fn the_folder_is_checked_as_a_tab_folder_is() {
         use folder::Refusal as F;
@@ -496,7 +494,6 @@ mod tests {
         assert_eq!(folder_refusal(doc::Refusal::NotAFile), F::NotFound);
     }
 
-    #[cfg(windows)] // mac-port item 6: Windows path form
     #[test]
     fn the_real_limits_stop_eight_folders_down_and_say_so() {
         let root = temp("eight");
@@ -511,7 +508,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    #[cfg(windows)] // mac-port item 6: needs cmd mklink
+    #[cfg(windows)]
     #[test]
     fn a_folder_behind_a_junction_is_listed_by_its_real_path() {
         let real = temp("real");
@@ -526,6 +523,118 @@ mod tests {
         let _ = fs::remove_dir(holder.join("link"));
         let _ = fs::remove_dir_all(&holder);
         let _ = fs::remove_dir_all(&real);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_not_followed_and_not_listed() {
+        use std::os::unix::fs::symlink;
+        let root = temp("ulinks");
+        let outside = temp("ulinks-outside");
+        put(&root, "in.md");
+        put(&outside, "secret.md");
+        put(&outside, "deep/more.md");
+        symlink(&outside, root.join("out")).unwrap();
+        symlink(outside.join("secret.md"), root.join("file-link.md")).unwrap();
+        symlink(root.join("in.md"), root.join("in-link.md")).unwrap();
+        // A socket named like a file is no file.
+        let socket = std::os::unix::net::UnixListener::bind(root.join("s.md"));
+        // The link is there, and a plain read would go through it.
+        assert!(root.join("out").join("secret.md").exists());
+        let (files, more) = walk(&root, WIDE);
+        assert_eq!(files, ["in.md"]);
+        assert!(!more);
+        drop(socket);
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_behind_a_link_is_listed_by_its_real_path() {
+        let real = temp("ureal");
+        let holder = temp("ureal-holder");
+        put(&real, "a.md");
+        std::os::unix::fs::symlink(&real, holder.join("link")).unwrap();
+        let listing = list(&holder.join("link").to_string_lossy()).unwrap();
+        assert_eq!(listing.folder, real.to_string_lossy());
+        assert_eq!(listing.files, ["a.md"]);
+        let _ = fs::remove_dir_all(&holder);
+        let _ = fs::remove_dir_all(&real);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_unix_folder_is_taken_in_name_order_whatever_the_disk_gives() {
+        // A reader that gives the names backwards, as some disks do.
+        let read = |dir: &Path| -> Vec<(String, bool)> {
+            if dir == Path::new("/r") {
+                ["zeta.md", "Beta.md", "sub", "alpha.md", "beta.md", "Sub2"]
+                    .iter()
+                    .map(|n| (n.to_string(), !n.contains('.')))
+                    .collect()
+            } else if dir == Path::new("/r/sub") {
+                vec![("y.md".to_owned(), false), ("x.md".to_owned(), false)]
+            } else {
+                vec![("only.md".to_owned(), false)]
+            }
+        };
+        let root = Path::new("/r");
+        let (files, more) = walk_with(root, WIDE, read);
+        assert_eq!(
+            files,
+            [
+                "alpha.md",
+                "Beta.md",
+                "beta.md",
+                "sub/x.md",
+                "sub/y.md",
+                "Sub2/only.md",
+                "zeta.md"
+            ]
+        );
+        assert!(!more);
+        let (files, more) = walk_with(root, Limits { seen: 3, ..WIDE }, read);
+        assert_eq!(files, ["alpha.md", "Beta.md", "beta.md"]);
+        assert!(more);
+        let (files, more) = walk_with(root, Limits { files: 5, ..WIDE }, read);
+        assert_eq!(
+            files,
+            ["alpha.md", "Beta.md", "beta.md", "sub/x.md", "zeta.md"]
+        );
+        assert!(more);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_unix_folder_is_checked_as_a_tab_folder_is() {
+        use folder::Refusal as F;
+        let root = temp("uroot");
+        put(&root, "a.md");
+        let text = root.to_string_lossy().into_owned();
+        let listing = list(&text).unwrap();
+        assert_eq!(listing.folder, text);
+        assert_eq!(listing.files, ["a.md"]);
+        assert!(!listing.more);
+        // With a slash at the end: the same folder.
+        assert_eq!(list(&format!("{text}/")).unwrap().files, ["a.md"]);
+        for (raw, want) in [
+            ("", F::EmptyPath),
+            ("docs", F::NotAbsolute),
+            ("~/docs", F::NotAbsolute),
+            ("//server/share/docs", F::NetworkPath),
+            ("/dev", F::DevicePath),
+            ("/usr/../etc", F::ParentReference),
+            ("/no-such-folder-626", F::NotFound),
+        ] {
+            assert_eq!(list(raw), Err(want), "{raw}");
+        }
+        // A file is not a folder.
+        assert_eq!(
+            list(&root.join("a.md").to_string_lossy()),
+            Err(F::NotADirectory)
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

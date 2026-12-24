@@ -44,7 +44,8 @@
 
   // hooks: { invoke, open(tab, path) }
   function attach(tab, hooks) {
-    tab.term.registerLinkProvider({
+    // Kept on the tab: the smoke run asks it for the links of a line.
+    tab.pathLinks = {
       provideLinks: function (y, callback) {
         var got = read(tab.term.buffer.active, y - 1);
         if (!MAYBE.test(got.text)) {
@@ -82,7 +83,8 @@
           }
         );
       },
-    });
+    };
+    tab.term.registerLinkProvider(tab.pathLinks);
   }
 
   window.DocPaths = { attach: attach };

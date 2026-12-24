@@ -168,15 +168,20 @@ fn mount_flags(path: &std::path::Path) -> Option<u32> {
     }
 }
 
+/// True when the file system that holds `path` is on this Mac. A path the
+/// system says nothing about is not taken.
+#[cfg(target_os = "macos")]
+pub(crate) fn on_local_disk(path: &std::path::Path) -> bool {
+    mount_flags(path).is_some_and(is_local)
+}
+
 /// Text checks first, then the folder must exist and be a directory. On macOS
 /// it must also be on a local file system.
 pub fn check_folder(raw: &str) -> Result<PathBuf, Refusal> {
     let path = check_folder_text(raw)?;
     match std::fs::metadata(&path) {
         #[cfg(target_os = "macos")]
-        Ok(meta) if meta.is_dir() && !mount_flags(&path).is_some_and(is_local) => {
-            Err(Refusal::NetworkPath)
-        }
+        Ok(meta) if meta.is_dir() && !on_local_disk(&path) => Err(Refusal::NetworkPath),
         Ok(meta) if meta.is_dir() => Ok(path),
         Ok(_) => Err(Refusal::NotADirectory),
         Err(_) => Err(Refusal::NotFound),
