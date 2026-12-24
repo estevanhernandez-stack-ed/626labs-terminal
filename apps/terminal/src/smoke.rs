@@ -355,6 +355,17 @@ pub fn smoke_close(window: tauri::WebviewWindow) -> Result<(), String> {
     window.close().map_err(|e| e.to_string())
 }
 
+/// Whether `.626labs/agent` is in this run's home folder. The script gives
+/// the run a temporary home, and only the Agent makes that folder.
+#[cfg(unix)]
+#[tauri::command]
+pub fn smoke_agent_folder() -> Result<bool, String> {
+    run().ok_or("This is not a smoke run.")?;
+    let home = std::env::var_os("HOME").ok_or("The run has no home folder.")?;
+    let folder = pipe::transport::folder_in(Path::new(&home));
+    Ok(std::fs::symlink_metadata(folder).is_ok())
+}
+
 /// Ends a smoke run whose window never sends a result.
 pub fn watch(app: AppHandle) {
     let Some(run) = run() else {

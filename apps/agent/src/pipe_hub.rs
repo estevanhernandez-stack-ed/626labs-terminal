@@ -201,36 +201,41 @@ impl PipeHub {
     pub fn ensure_terminal(&self, timeout: Duration) -> bool {
         self.ensure_with(
             || {
-                let exe = pipe::win::sibling_exe("terminal.exe")?;
+                let exe = pipe::transport::sibling_exe("terminal.exe")?;
                 std::process::Command::new(exe).spawn().map(|_| ())
+            },
+            timeout,
+        )
+    }
+
+    /// The same on macOS: the `terminal` that this Agent's layout names,
+    /// started directly, with no arguments and no shell. A thread waits for
+    /// it, so a Terminal that was closed leaves no dead process behind.
+    #[cfg(unix)]
+    pub fn ensure_terminal(&self, timeout: Duration) -> bool {
+        self.ensure_with(
+            || {
+                let exe = pipe::transport::sibling_exe("terminal.exe")?;
+                let mut child = std::process::Command::new(exe).spawn()?;
+                std::thread::spawn(move || child.wait());
+                Ok(())
             },
             timeout,
         )
     }
 }
 
-/// True when `terminal.exe` sits beside the running `agent.exe`.
+/// True when `terminal.exe` sits beside the running `agent.exe`. On macOS,
+/// when the `terminal` of this Agent's layout is there.
 pub fn terminal_exe_beside() -> bool {
-    #[cfg(windows)]
-    {
-        pipe::win::sibling_exe("terminal.exe")
-            .map(|p| p.is_file())
-            .unwrap_or(false)
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
+    pipe::transport::sibling_exe("terminal.exe")
+        .map(|p| p.is_file())
+        .unwrap_or(false)
 }
 
 impl Terminal for PipeHub {
-    #[cfg(windows)]
     fn ensure(&self, wait: Duration) -> bool {
         self.ensure_terminal(wait)
-    }
-    #[cfg(not(windows))]
-    fn ensure(&self, _wait: Duration) -> bool {
-        self.connected()
     }
     fn send(&self, msg: &Message) -> bool {
         PipeHub::send(self, msg)
@@ -247,8 +252,6 @@ impl Terminal for PipeHub {
 }
 
 /// One message from a Terminal.
-// Windows only until item 10 of the macOS port list wires the pipe.
-#[cfg_attr(not(windows), allow(dead_code))]
 fn on_message(hub: &PipeHub, results: &Arc<RunResults>, msg: Message) {
     match msg {
         Message::Decision { id, choice } => {
@@ -266,17 +269,16 @@ fn on_message(hub: &PipeHub, results: &Arc<RunResults>, msg: Message) {
 
 /// Binds the pipe and serves it on a background thread. A failed bind (the
 /// name is taken) is logged as a refusal and the Agent runs on without a pipe.
-#[cfg(windows)]
 pub fn start_server(
     hub: Arc<PipeHub>,
     results: Arc<RunResults>,
     log: Option<Arc<crate::activity_log::ActivityLog>>,
 ) {
     use crate::activity_log::Event;
-    use pipe::win::{pipe_name, sibling_exe, Server};
+    use pipe::transport::{pipe_name, sibling_exe, Server};
     use pipe::{read_frame, FrameError};
 
-    struct Shared(Arc<pipe::win::PipeStream>);
+    struct Shared(Arc<pipe::transport::PipeStream>);
     impl Write for Shared {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
             (&*self.0).write(buf)
@@ -299,7 +301,7 @@ pub fn start_server(
         }
     };
     let (log_ok, log_no) = (log.clone(), log);
-    let on_connected: pipe::win::OnConnected = Arc::new(move |stream| {
+    let on_connected: pipe::transport::OnConnected = Arc::new(move |stream| {
         if let Some(l) = &log_ok {
             l.record(&Event::TerminalConnected);
         }
@@ -315,7 +317,7 @@ pub fn start_server(
         }
         hub.remove_client(id);
     });
-    let on_refused: pipe::win::OnRefused = Arc::new(move |why| {
+    let on_refused: pipe::transport::OnRefused = Arc::new(move |why| {
         if let Some(l) = &log_no {
             l.record(&Event::TerminalRefused(why));
         }

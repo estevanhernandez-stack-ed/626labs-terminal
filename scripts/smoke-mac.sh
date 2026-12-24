@@ -237,6 +237,11 @@ for want in "heading Smoke 626" "data-file second.md" "an svg is in the panel" \
     exit 1
   fi
 done
+# No Agent runs here: the link is down, and the Terminal made no Agent folder.
+if ! grep -qF -- '"detail": "link down; no Agent folder"' "$out"; then
+  echo "smoke: failed: the agent-link step did not report." >&2
+  exit 1
+fi
 if [ "${#full[@]}" -eq 0 ] && [ "$front" -gt 0 ]; then
   echo "smoke: failed: a default run must not come to the front, and it did." >&2
   exit 1

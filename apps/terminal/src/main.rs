@@ -141,8 +141,6 @@ fn emit_held(app: &tauri::AppHandle, item: Held) {
 
 /// The item for a folder the Agent asked to open: a tab when the folder
 /// passes the `--dir` checks, else the refusal notice.
-// Windows only until item 10 of the macOS port list wires the pipe.
-#[cfg_attr(not(windows), allow(dead_code))]
 fn held_for_folder(raw: &str) -> Held {
     match folder::check_folder(raw) {
         Ok(p) => Held::OpenTab(p.to_string_lossy().into_owned()),
@@ -418,8 +416,6 @@ fn tab_title(
 
 /// An approved command was written to `tab`. If it starts a Claude Code
 /// session with a session id, the Terminal keeps it for Resume.
-// Windows only until item 10 of the macOS port list wires the pipe.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn note_started(app: &tauri::AppHandle, tab: u32, folder: &str, command: &str) {
     app.state::<resume::Resumes>().with(|s| {
         let kept = s.on_started(tab, folder, command, approval::now_ms());
@@ -749,7 +745,6 @@ fn run_finished(
     }
 }
 
-#[cfg(windows)]
 fn approval_decide_inner(
     approvals: &approval::Approvals,
     link: &agent_link::LinkState,
@@ -763,16 +758,6 @@ fn approval_decide_inner(
         .clone()
         .ok_or_else(|| "The Agent is not connected.".to_owned())?;
     approval::decide_and_send(approvals, id, choice, approval::now_ms(), &mut &*stream)
-}
-
-#[cfg(not(windows))]
-fn approval_decide_inner(
-    _approvals: &approval::Approvals,
-    _link: &agent_link::LinkState,
-    _id: &str,
-    _choice: &str,
-) -> Result<(), String> {
-    Err("The Agent is not connected.".to_owned())
 }
 
 fn main() {
@@ -874,6 +859,8 @@ fn main() {
             smoke::smoke_marker,
             #[cfg(all(debug_assertions, unix))]
             smoke::smoke_close,
+            #[cfg(all(debug_assertions, unix))]
+            smoke::smoke_agent_folder,
             approval_decide,
             run_finished,
             tab_title,

@@ -10,13 +10,11 @@
 use crate::approval::{self, Approvals, ProposeIn, ProposeOutcome};
 use crate::pty::Sessions;
 use crate::shell_report;
-#[cfg(windows)]
 use pipe::Backoff;
 use pipe::Message;
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-#[cfg(windows)]
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -25,13 +23,11 @@ use tauri::{AppHandle, Emitter, Manager};
 #[derive(Clone, Default)]
 pub struct LinkState {
     pub up: Arc<AtomicBool>,
-    #[cfg(windows)]
-    pub stream: Arc<Mutex<Option<Arc<pipe::win::PipeStream>>>>,
+    pub stream: Arc<Mutex<Option<Arc<pipe::transport::PipeStream>>>>,
 }
 
 impl LinkState {
     /// Sends one message to the Agent, if the pipe is up.
-    #[cfg(windows)]
     pub fn send(&self, msg: &Message) -> Result<(), String> {
         let stream = self
             .stream
@@ -40,11 +36,6 @@ impl LinkState {
             .clone()
             .ok_or_else(|| "The Agent is not connected.".to_owned())?;
         pipe::write_frame(&mut &*stream, msg).map_err(|_| "The Agent is not connected.".to_owned())
-    }
-
-    #[cfg(not(windows))]
-    pub fn send(&self, _msg: &Message) -> Result<(), String> {
-        Err("The Agent is not connected.".to_owned())
     }
 }
 
@@ -72,24 +63,17 @@ struct LinkEvent {
     connected: bool,
 }
 
-// Windows only until item 10 of the macOS port list wires the pipe.
-#[cfg_attr(not(windows), allow(dead_code))]
 fn set(app: &AppHandle, state: &LinkState, connected: bool) {
     state.up.store(connected, Ordering::SeqCst);
     let _ = app.emit("agent-link", LinkEvent { connected });
 }
 
-#[cfg(windows)]
 pub fn start(app: AppHandle, state: LinkState) {
     std::thread::spawn(move || run(app, state));
 }
 
-#[cfg(not(windows))]
-pub fn start(_app: AppHandle, _state: LinkState) {}
-
-#[cfg(windows)]
 fn run(app: AppHandle, state: LinkState) {
-    use pipe::win::{connect_client, pipe_name, sibling_exe};
+    use pipe::transport::{connect_client, pipe_name, sibling_exe};
     use pipe::{read_frame, FrameError};
 
     let mut backoff = Backoff::new();
@@ -247,8 +231,6 @@ fn run_in_tab(app: &AppHandle, tab: u32, command: &str) {
     }
 }
 
-// Windows only until item 10 of the macOS port list wires the pipe.
-#[cfg_attr(not(windows), allow(dead_code))]
 fn handle(app: &AppHandle, link: &LinkState, msg: Message) {
     let now = approval::now_ms();
     match msg {

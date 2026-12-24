@@ -67,6 +67,13 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn the_pipe_uses_the_same_folder() {
+        let home = Path::new("/Users/someone");
+        assert_eq!(pipe::transport::folder_in(home), agent_home_dir(home));
+    }
+
     #[cfg(windows)]
     #[test]
     fn on_windows_the_profile_is_userprofile() {

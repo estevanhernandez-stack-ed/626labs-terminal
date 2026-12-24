@@ -644,6 +644,18 @@
     return invoke("smoke_bundle").then(passed);
   }
 
+  // The link to the Agent. No Agent runs in a smoke run, so the link is
+  // down, and the Terminal made no Agent folder.
+  function agentLinkStep() {
+    if (!window.Keys.isMac()) return skipped("for macOS");
+    return invoke("agent_link_status").then(function (up) {
+      if (up) return failed("the link to an Agent is up");
+      return invoke("smoke_agent_folder").then(function (there) {
+        return there ? failed("an Agent folder is in the home folder") : passed("link down; no Agent folder");
+      });
+    });
+  }
+
   function cellStep(tab) {
     var screen = tab.term.element.querySelector(".xterm-screen");
     var wide = screen.offsetWidth / tab.term.cols;
@@ -995,6 +1007,9 @@
       })
       .then(function () {
         return step("quote", onFirst(unixDocs(quoteStep)));
+      })
+      .then(function () {
+        return step("agent-link", agentLinkStep);
       })
       .then(function () {
         return step("second-tab", onFirst(secondTabStep));

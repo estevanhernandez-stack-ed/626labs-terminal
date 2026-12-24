@@ -745,7 +745,6 @@ fn start_pipe(app: &tauri::App) {
         .map(|l| Arc::clone(l.inner()));
     let results = Arc::new(run_result::RunResults::new(log.clone()));
     app.manage(Arc::clone(&results));
-    #[cfg(windows)]
     pipe_hub::start_server(hub, results, log);
 }
 
@@ -763,6 +762,10 @@ pub fn run() {
             app.manage(Arc::new(QuestionBox::default()));
             let mut connect_home: Option<PathBuf> = None;
             if let Some(home) = paths::agent_home_dir_from_env() {
+                // Before anything writes in it: the pipe takes only a folder
+                // that the user alone can open.
+                #[cfg(unix)]
+                let _ = pipe::transport::make_home(&home);
                 let log = Arc::new(ActivityLog::new(
                     &home.join("logs"),
                     DEFAULT_MAX_BYTES,
