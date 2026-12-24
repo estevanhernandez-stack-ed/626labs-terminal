@@ -617,15 +617,15 @@
     panel.hidden = true;
     panel.setAttribute("aria-label", "Markdown panel");
     var head = el("div", "doc-head");
-    var back = button("doc-back", "Back (Alt+Left)", "\u2039");
-    var forward = button("doc-forward", "Forward (Alt+Right)", "\u203a");
+    var back = button("doc-back", "Back (" + window.Keys.hint("back") + ")", "\u2039");
+    var forward = button("doc-forward", "Forward (" + window.Keys.hint("forward") + ")", "\u203a");
     var name = el("span", "doc-name", "Markdown");
     var dot = el("span", "doc-dot", "\u25cf");
     dot.hidden = true;
     dot.title = "Unsaved text";
     dot.setAttribute("role", "img");
     dot.setAttribute("aria-label", "Unsaved text");
-    var close = button("doc-close", "Hide the panel (Ctrl+Shift+M)", "\u00d7");
+    var close = button("doc-close", "Hide the panel (" + window.Keys.hint("panel") + ")", "\u00d7");
     head.appendChild(back);
     head.appendChild(forward);
     var listBtn = button("doc-files", "Files under this tab's folder", "\u2630");
@@ -920,9 +920,10 @@
       act(tab, a);
     });
     panel.addEventListener("keydown", function (e) {
-      if (e.altKey && !e.ctrlKey && !e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      var what = window.Keys.of(e);
+      if (what === "back" || what === "forward") {
         e.preventDefault();
-        go(tab, e.key === "ArrowLeft" ? -1 : 1);
+        go(tab, what === "back" ? -1 : 1);
         return;
       }
       if (e.key === "Escape" && doc.web) {
@@ -986,26 +987,16 @@
     if (!on) hooks.focusShell(tab);
   }
 
-  function isToggleKey(e) {
-    return (
-      e.type === "keydown" &&
-      e.ctrlKey &&
-      e.shiftKey &&
-      !e.altKey &&
-      !e.metaKey &&
-      e.key.toLowerCase() === "m"
-    );
-  }
-
   function init(h) {
     hooks = h;
     width = readWidth();
     applyWidth();
-    // Before xterm sees the key: Ctrl+Shift+M never reaches the shell.
+    // Before xterm sees the key: the panel's key (keys.js) never reaches
+    // the shell.
     document.addEventListener(
       "keydown",
       function (e) {
-        if (!isToggleKey(e)) return;
+        if (window.Keys.of(e) !== "panel") return;
         e.preventDefault();
         e.stopPropagation();
         var tab = hooks.active();

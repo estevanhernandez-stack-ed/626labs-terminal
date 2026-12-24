@@ -13,6 +13,8 @@ mod gpu;
 mod host;
 mod letters;
 mod mdv;
+#[cfg(target_os = "macos")]
+mod menu;
 mod paste;
 mod paths;
 mod pick;
@@ -24,6 +26,8 @@ mod resume;
 mod shell_report;
 #[cfg(debug_assertions)]
 mod smoke;
+#[cfg(all(debug_assertions, target_os = "macos"))]
+mod smoke_mac;
 mod title;
 mod vendor;
 mod web;
@@ -437,7 +441,7 @@ fn tab_attention(
 ) -> Option<attention::Mark> {
     let next = attention::next(mark, signal, now, seen, worked_at);
     // A new mark while the person is in another program: the taskbar
-    // button flashes once. No sound, and never for a mark that is already up.
+    // button flashes once (on macOS the Dock icon bounces once). No sound, and never for a mark that is already up.
     if mark.is_none() && next.is_some() && !window.is_focused().unwrap_or(true) {
         let _ = window.request_user_attention(Some(tauri::UserAttentionType::Informational));
     }
@@ -579,6 +583,34 @@ fn pty_paste_key(
     )
 }
 
+/// Paste in a tab on macOS. The window holds the text of the paste event;
+/// this says what to do with it (see `paste.rs`). An image alone sends the
+/// shell Ctrl+V, which counts as typing.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn pty_paste(
+    sessions: State<'_, Sessions>,
+    approvals: State<'_, approval::Approvals>,
+    id: u32,
+) -> Result<&'static str, String> {
+    let choice = paste::mac_choice(&paste::mac_types());
+    if choice == paste::MacPaste::Image {
+        pty_write(sessions, approvals, id, paste::CTRL_V.to_owned())?;
+    }
+    Ok(choice.word())
+}
+
+/// The platform whose keys the window uses (`ui/keys.js`). Every Unix that
+/// is not macOS takes the macOS keys.
+#[tauri::command]
+fn platform() -> &'static str {
+    if cfg!(windows) {
+        "windows"
+    } else {
+        "macos"
+    }
+}
+
 #[tauri::command]
 fn pty_resize(sessions: State<'_, Sessions>, id: u32, cols: u16, rows: u16) -> Result<(), String> {
     sessions.resize(id, cols, rows)
@@ -669,7 +701,11 @@ fn main() {
     let cwd = std::env::current_dir()
         .ok()
         .map(|p| p.to_string_lossy().into_owned());
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // The macOS menu bar. Windows has no menu.
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(menu::build).on_menu_event(menu::on_event);
+    let app = builder
         // A second launch exits and brings this window forward; with --dir it
         // opens a tab there and with --md a file in the panel, after the
         // same checks.
@@ -708,6 +744,13 @@ fn main() {
             pty_write,
             pty_paste_key,
             pty_resize,
+            #[cfg(target_os = "macos")]
+            pty_paste,
+            platform,
+            #[cfg(all(debug_assertions, target_os = "macos"))]
+            smoke_mac::smoke_key,
+            #[cfg(all(debug_assertions, target_os = "macos"))]
+            smoke_mac::smoke_clipboard,
             pty_kill,
             pty_shells,
             startup_info,
@@ -730,6 +773,8 @@ fn main() {
             smoke_scenario,
             #[cfg(debug_assertions)]
             smoke::smoke_report,
+            #[cfg(debug_assertions)]
+            smoke::smoke_full,
             approval_decide,
             run_finished,
             tab_title,
@@ -758,9 +803,24 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("the terminal window could not be built");
+    // A default smoke run leaves the person's keyboard alone. The framework
+    // activates the app at launch and again when the web view is made, and
+    // neither can be turned off from here, so the app is one that cannot be
+    // activated. An accessory app still came to the front.
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    let app = {
+        let mut app = app;
+        if smoke::quiet() {
+            app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
+        }
+        app
+    };
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
             handle.state::<Sessions>().kill_all();
+            // A smoke run that was closed from outside.
+            #[cfg(all(debug_assertions, target_os = "macos"))]
+            smoke_mac::restore();
             #[cfg(debug_assertions)]
             if let Some(code) = smoke::exit_code() {
                 handle.cleanup_before_exit();
