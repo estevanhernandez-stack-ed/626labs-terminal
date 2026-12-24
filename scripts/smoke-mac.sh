@@ -7,6 +7,9 @@
 # The default run leaves the person at the Mac alone. --full also runs the
 # copy, paste and shortcut steps, which take the keyboard focus and use the
 # clipboard: use it for a change to keys, paste, copy or the menu.
+#
+# While the Terminal runs, this asks macOS about 4 times a second which app is
+# in front (lsappinfo). A default run that was in front fails.
 set -euo pipefail
 
 full=()
@@ -67,9 +70,21 @@ env -u ZDOTDIR -u BASH_ENV -u ENV -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u LABS_SM
 pid=$!
 
 # The Terminal gives up by itself after 60 s. This is for one that hangs.
-for _ in $(seq 1 90); do
-  kill -0 "$pid" 2>/dev/null || break
-  sleep 1
+front=0
+samples=0
+end=$((SECONDS + 90))
+while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$end" ]; do
+  if command -v lsappinfo >/dev/null 2>&1; then
+    # The process of the app in front, as "pid"=123. No answer is no sample.
+    now="$(lsappinfo info -only pid "$(lsappinfo front)" 2>/dev/null | tr -dc '0-9' || true)"
+    if [ -n "$now" ]; then
+      samples=$((samples + 1))
+      if [ "$now" = "$pid" ]; then
+        front=$((front + 1))
+      fi
+    fi
+  fi
+  sleep 0.25
 done
 if kill -0 "$pid" 2>/dev/null; then
   echo "smoke: the Terminal did not exit in 90 s. Stopping it." >&2
@@ -86,7 +101,16 @@ if [ ! -f "$out" ]; then
   exit 1
 fi
 cat "$out"
+if [ "$samples" -gt 0 ]; then
+  echo "smoke: the window was in front in $front of $samples samples."
+else
+  echo "smoke: the check of the front app did not run."
+fi
 if [ "$status" -ne 0 ] || ! grep -q '^  "ok": true,$' "$out"; then
   echo "smoke: failed (exit $status)." >&2
+  exit 1
+fi
+if [ "${#full[@]}" -eq 0 ] && [ "$front" -gt 0 ]; then
+  echo "smoke: failed: a default run must not come to the front, and it did." >&2
   exit 1
 fi

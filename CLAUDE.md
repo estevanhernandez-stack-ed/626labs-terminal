@@ -130,7 +130,7 @@ Cargo is in `~/.cargo/bin`. Run the same checks from the repo root:
 - Test: `cargo test --workspace`
 - Format check: `cargo fmt --all --check`
 - Lint: `cargo clippy --workspace --all-targets -- -D warnings`
-- Smoke run of the Terminal's window: `bash scripts/smoke-mac.sh`. It builds the debug Terminal, shows its window for a few seconds with a temporary `HOME`, prints one JSON result and fails when a step failed. Close a Terminal that is already open: it would take the launch over. This default run posts no key, leaves the clipboard alone and does not bring itself to the front, and reports the steps that need that as skipped. Run it for every change.
+- Smoke run of the Terminal's window: `bash scripts/smoke-mac.sh`. It builds the debug Terminal, shows its window for a few seconds with a temporary `HOME`, prints one JSON result and fails when a step failed. Close a Terminal that is already open: it would take the launch over. This default run posts no key, leaves the clipboard alone and does not bring itself to the front, and reports the steps that need that as skipped. Run it for every change. In it the app cannot be activated (activation policy Prohibited), and the script samples `lsappinfo front` and fails the run if the window was in front.
 - Full smoke run: `bash scripts/smoke-mac.sh --full`. Run it for a change to keys, paste, copy or the menu. Warning: it takes the keyboard focus and uses the clipboard for a few seconds, so leave the Mac alone until it ends.
 
 On Unix the profile folder is `HOME`, so the Agent home is `~/.626labs/agent`. Start an app under test with a temporary `HOME`. Tests of Windows path forms and Windows programs are `#[cfg(windows)]`, with a comment that names the port item that owns the macOS form.

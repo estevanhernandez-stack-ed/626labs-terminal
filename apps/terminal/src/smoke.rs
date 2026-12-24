@@ -252,6 +252,13 @@ pub fn full_only() -> Result<(), String> {
     full_run(run())
 }
 
+/// True in a default smoke run: the app must not take the keyboard from the
+/// person at the Mac (`main.rs`).
+#[cfg(target_os = "macos")]
+pub fn quiet() -> bool {
+    run().is_some_and(|run| !run.full)
+}
+
 /// Whether the window is to run the full scenario.
 #[tauri::command]
 pub fn smoke_full() -> bool {

@@ -803,6 +803,18 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("the terminal window could not be built");
+    // A default smoke run leaves the person's keyboard alone. The framework
+    // activates the app at launch and again when the web view is made, and
+    // neither can be turned off from here, so the app is one that cannot be
+    // activated. An accessory app still came to the front.
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    let app = {
+        let mut app = app;
+        if smoke::quiet() {
+            app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
+        }
+        app
+    };
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
             handle.state::<Sessions>().kill_all();
