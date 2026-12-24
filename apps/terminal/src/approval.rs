@@ -600,9 +600,6 @@ pub fn decide_and_send<W: std::io::Write>(
 }
 
 #[cfg(test)]
-// Off Windows the helpers of the Windows-only tests are unused until item 5
-// of the macOS port list.
-#[cfg_attr(not(windows), allow(dead_code, unused_imports))]
 mod tests {
     use super::*;
 
@@ -651,7 +648,6 @@ mod tests {
             .is_some());
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn a_finished_recipe_reports_once_scrubbed_and_capped() {
         let mut m = Machine::default();
@@ -674,7 +670,6 @@ mod tests {
         assert_eq!(m.on_finished(7, NONCE, 3, "again"), None);
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn a_finish_needs_the_right_tab_and_nonce() {
         let mut m = Machine::default();
@@ -686,7 +681,6 @@ mod tests {
         assert!(m.on_finished(7, NONCE, 0, "x").is_some());
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn a_finish_before_the_run_is_refused() {
         let mut m = Machine::default();
@@ -704,7 +698,6 @@ mod tests {
         assert_eq!(m.on_finished(9, NONCE, 0, "x"), None);
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn typing_in_the_tab_means_nothing_is_sent() {
         // After the run started.
@@ -727,7 +720,6 @@ mod tests {
         assert!(m.on_finished(7, NONCE, 0, "x").is_some());
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn without_the_flag_nothing_is_sent() {
         let mut m = Machine::default();
@@ -747,7 +739,6 @@ mod tests {
         assert!(!m.returns_result("b"));
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn a_run_that_changes_the_flag_is_withdrawn() {
         // The bar did not say that output goes back.
@@ -758,7 +749,6 @@ mod tests {
         assert_eq!(m.state_of("a"), Some(State::Withdrawn));
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn a_timed_run_reports_only_with_the_flag() {
         let mut m = Machine::default();
@@ -775,7 +765,6 @@ mod tests {
         assert_eq!(m.on_finished(5, NONCE, 1, "x"), None);
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn an_exit_code_or_an_output_out_of_range_is_refused() {
         let mut m = Machine::default();
@@ -795,7 +784,6 @@ mod tests {
         m.bind_tab(id, 7);
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn a_phones_answer_moves_the_bar_but_runs_nothing_by_itself() {
         let mut m = Machine::default();
@@ -823,7 +811,6 @@ mod tests {
             .is_none());
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn a_phones_deny_always_wins_and_its_once_never_undoes_a_deny() {
         let mut m = Machine::default();
@@ -840,7 +827,6 @@ mod tests {
         assert!(!m.view("b").unwrap().by_phone);
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn a_phone_cannot_answer_late_with_a_timed_choice_or_for_an_unknown_id() {
         let mut m = Machine::default();
@@ -855,7 +841,6 @@ mod tests {
         assert!(!m.view("a").unwrap().by_phone);
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn happy_path_runs_the_original_command_once() {
         let mut m = Machine::default();
@@ -878,7 +863,6 @@ mod tests {
         assert_eq!(m.on_run_approved("a", &tmp(), "npm test", NOW, false), None);
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn waiting_holds_only_while_a_proposal_awaits_an_answer() {
         let mut m = Machine::default();
@@ -895,7 +879,6 @@ mod tests {
         assert!(!m.any_waiting(), "an expired proposal does not wait");
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn decide_twice_is_refused() {
         let mut m = Machine::default();
@@ -905,7 +888,6 @@ mod tests {
         assert_eq!(m.state_of("a"), Some(State::Decided("once".into())));
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn a_choice_not_offered_is_refused() {
         let mut m = Machine::default();
@@ -921,7 +903,6 @@ mod tests {
         assert!(m.decide("b", "deny", NOW).is_ok());
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn run_before_decide_is_refused() {
         let mut m = Machine::default();
@@ -930,7 +911,6 @@ mod tests {
         assert_eq!(m.state_of("a"), Some(State::Proposed));
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn run_after_deny_is_refused() {
         let mut m = Machine::default();
@@ -941,7 +921,6 @@ mod tests {
         assert_eq!(m.state_of("a"), Some(State::Denied));
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn run_after_expiry_is_refused() {
         let mut m = Machine::default();
@@ -961,7 +940,6 @@ mod tests {
         assert_eq!(m.state_of("b"), Some(State::Expired));
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn proposed_expires_and_cannot_be_decided() {
         let mut m = Machine::default();
@@ -975,7 +953,6 @@ mod tests {
         assert!(m.tick(LATER + 1).is_empty());
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn a_running_or_denied_proposal_never_expires() {
         let mut m = Machine::default();
@@ -990,7 +967,6 @@ mod tests {
         assert_eq!(m.state_of("b"), Some(State::Denied));
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn mismatched_command_or_folder_withdraws() {
         for (folder, command) in [
@@ -1008,7 +984,6 @@ mod tests {
         }
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn withdraw_ends_open_proposals_only() {
         let mut m = Machine::default();
@@ -1043,7 +1018,6 @@ mod tests {
         assert!(m.view("zz").is_none());
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn closing_the_tab_withdraws_what_waited_on_it() {
         let mut m = Machine::default();
@@ -1054,7 +1028,6 @@ mod tests {
         assert!(m.on_tab_closed(7).is_empty());
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn run_without_a_bound_tab_is_refused() {
         let mut m = Machine::default();
@@ -1098,7 +1071,6 @@ mod tests {
             .is_none());
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn a_duplicate_id_is_ignored() {
         let mut m = Machine::default();
@@ -1108,7 +1080,6 @@ mod tests {
         assert_eq!(m.state_of("a"), Some(State::Denied));
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn too_many_open_proposals_are_refused() {
         let mut m = Machine::default();
@@ -1121,7 +1092,6 @@ mod tests {
         );
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn spawn_failure_denies() {
         let mut m = Machine::default();
@@ -1131,7 +1101,6 @@ mod tests {
         assert!(!m.on_spawn_failed("a"));
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn timed_run_opens_for_unknown_ids_only() {
         let mut m = Machine::default();
@@ -1171,7 +1140,6 @@ mod tests {
         assert!(!m.knows("a"));
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn a_pruned_id_never_becomes_a_timed_run() {
         let mut m = Machine::default();
@@ -1185,7 +1153,6 @@ mod tests {
         assert!(m.on_timed_run("t0", &tmp(), "ls", "l", false).is_none());
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn the_view_has_words_and_choices() {
         let mut m = Machine::default();
@@ -1205,7 +1172,6 @@ mod tests {
         assert_eq!(sender_words("x"), "an unknown sender");
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn decide_and_send_writes_one_decision_frame() {
         let a = Approvals::default();

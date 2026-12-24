@@ -13,7 +13,9 @@
   var notice = document.getElementById("notice");
 
   function lastSegment(folder) {
-    var parts = String(folder).split(/[\\/]/).filter(function (p) {
+    // On macOS a backslash is a plain character of a name.
+    var between = window.Keys.isMac() ? /\// : /[\\/]/;
+    var parts = String(folder).split(between).filter(function (p) {
       return p.length > 0;
     });
     return parts.length ? parts[parts.length - 1] : String(folder);

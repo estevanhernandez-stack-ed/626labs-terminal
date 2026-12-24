@@ -41,11 +41,12 @@ fn is_idle_glyph(c: char) -> bool {
 
 /// The last part of a folder path, as the tab's fallback name.
 pub fn folder_name(folder: &str) -> String {
-    folder
-        .split(['\\', '/'])
-        .rfind(|p| !p.is_empty())
-        .unwrap_or(folder)
-        .to_owned()
+    #[cfg(windows)]
+    let mut parts = folder.split(['\\', '/']);
+    // On Unix a backslash is a plain character of a name.
+    #[cfg(not(windows))]
+    let mut parts = folder.split('/');
+    parts.rfind(|p| !p.is_empty()).unwrap_or(folder).to_owned()
 }
 
 /// A title that names a program and not a piece of work: a shell sets its
@@ -123,7 +124,10 @@ pub fn tab_title(raw: &str, folder: &str) -> TabTitle {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     const FOLDER: &str = r"C:\Users\me\Projects\my-app";
+    #[cfg(not(windows))]
+    const FOLDER: &str = "/Users/someone/Projects/my-app";
 
     fn t(raw: &str) -> TabTitle {
         tab_title(raw, FOLDER)
@@ -236,6 +240,23 @@ mod tests {
         assert_eq!(t(&over).text.chars().count(), MAX_TITLE_CHARS);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn the_folder_name_is_the_last_part_of_a_unix_path() {
+        for (folder, name) in [
+            ("/Users/you/Projects/app", "app"),
+            ("/Users/you/Projects/app/", "app"),
+            ("/Users/you//app//", "app"),
+            (r"/Users/you/a\b", r"a\b"),
+            ("solo", "solo"),
+            ("/", "/"),
+            ("", ""),
+        ] {
+            assert_eq!(folder_name(folder), name, "{folder:?}");
+        }
+    }
+
+    #[cfg(windows)]
     #[test]
     fn the_folder_name_is_the_last_part() {
         for (folder, name) in [

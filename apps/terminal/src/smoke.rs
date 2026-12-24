@@ -14,6 +14,12 @@
 //! exactly `1`. Run the default for every change, and the full one for a
 //! change to keys, paste, copy or the menu.
 //!
+//! When `LABS_SMOKE_SECOND` is exactly `1`, the run also waits for the tab
+//! that a second launch with `--dir` opens. Only the script can start that
+//! launch, so the window says when it waits: an empty file beside the result,
+//! its name with `.waiting` at the end. With no such variable the step is
+//! skipped, and a run with the output path alone needs no script.
+//!
 //! This module is compiled with `debug_assertions` only. A release build has
 //! no result command, no read of the variable and no write of a file; the
 //! command `smoke_scenario` in `main.rs` is always there and answers null in
@@ -30,6 +36,8 @@ use tauri::AppHandle;
 
 const VARIABLE: &str = "LABS_SMOKE_OUT";
 const FULL_VARIABLE: &str = "LABS_SMOKE_FULL";
+const SECOND_VARIABLE: &str = "LABS_SMOKE_SECOND";
+const WAITING_END: &str = ".waiting";
 /// The name of the one scenario. `ui/smoke.js` runs nothing else.
 const SCENARIO: &str = "v1";
 /// The window has 45 s for the scenario. After this long it is taken for dead.
@@ -159,6 +167,8 @@ fn write_new(path: &Path, report: &Report) -> std::io::Result<()> {
 struct Run {
     out: PathBuf,
     full: bool,
+    /// The script will start a second launch.
+    second: bool,
     taken: AtomicBool,
 }
 
@@ -170,6 +180,7 @@ impl Run {
             Some(Ok(out)) => Some(Run {
                 out,
                 full: full == Some(OsStr::new("1")),
+                second: false,
                 taken: AtomicBool::new(false),
             }),
             Some(Err(why)) => {
@@ -181,6 +192,26 @@ impl Run {
                 None
             }
         }
+    }
+
+    fn with_second(mut self, value: Option<&OsStr>) -> Run {
+        self.second = value == Some(OsStr::new("1"));
+        self
+    }
+
+    /// Says that the window waits for the second launch's tab: false in a
+    /// run that has none. The file is new, as the result is.
+    fn waiting(&self) -> std::io::Result<bool> {
+        if !self.second {
+            return Ok(false);
+        }
+        let mut name = self.out.clone().into_os_string();
+        name.push(WAITING_END);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(name)?;
+        Ok(true)
     }
 
     /// Writes the result and gives the exit code, the first time only.
@@ -219,6 +250,7 @@ fn run() -> Option<&'static Run> {
             std::env::var_os(VARIABLE).as_deref(),
             std::env::var_os(FULL_VARIABLE).as_deref(),
         )
+        .map(|run| run.with_second(std::env::var_os(SECOND_VARIABLE).as_deref()))
     })
     .as_ref()
 }
@@ -263,6 +295,14 @@ pub fn quiet() -> bool {
 #[tauri::command]
 pub fn smoke_full() -> bool {
     full_run(run()).is_ok()
+}
+
+/// Whether the window is to wait for a second launch's tab. Asked once, when
+/// it starts to wait.
+#[tauri::command]
+pub fn smoke_second() -> Result<bool, String> {
+    let run = run().ok_or("This is not a smoke run.")?;
+    run.waiting().map_err(|e| e.kind().to_string())
 }
 
 fn end(app: &AppHandle, code: i32) {
@@ -343,6 +383,24 @@ mod tests {
         }
         // With no output path there is no run, full or not.
         assert!(Run::from_value(None, Some(OsStr::new("1"))).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_1_asks_for_a_second_launch() {
+        let dir = folder("second");
+        let out = dir.join("smoke.json");
+        let marker = dir.join("smoke.json.waiting");
+        for value in [None, Some(""), Some("0"), Some("true")] {
+            let run = run_to(&out).with_second(value.map(OsStr::new));
+            assert!(!run.waiting().unwrap(), "{value:?}");
+            assert!(!marker.exists(), "{value:?}");
+        }
+        let run = run_to(&out).with_second(Some(OsStr::new("1")));
+        assert!(run.waiting().unwrap());
+        assert!(marker.exists());
+        // A file that is there is not replaced.
+        assert!(run.waiting().is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

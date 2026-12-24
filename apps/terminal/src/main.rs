@@ -710,7 +710,12 @@ fn main() {
         // opens a tab there and with --md a file in the panel, after the
         // same checks.
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
-            if let Some(w) = app.get_webview_window("main") {
+            #[cfg(not(all(debug_assertions, target_os = "macos")))]
+            let window = app.get_webview_window("main");
+            // A default smoke run keeps its window out of the front.
+            #[cfg(all(debug_assertions, target_os = "macos"))]
+            let window = app.get_webview_window("main").filter(|_| !smoke::quiet());
+            if let Some(w) = window {
                 let _ = w.unminimize();
                 let _ = w.show();
                 let _ = w.set_focus();
@@ -775,6 +780,8 @@ fn main() {
             smoke::smoke_report,
             #[cfg(debug_assertions)]
             smoke::smoke_full,
+            #[cfg(debug_assertions)]
+            smoke::smoke_second,
             approval_decide,
             run_finished,
             tab_title,
@@ -834,7 +841,6 @@ fn main() {
 mod tests {
     use super::*;
 
-    #[cfg(windows)] // mac-port item 5: Windows path form only
     #[test]
     fn an_agent_folder_gets_the_dir_checks() {
         let dir = std::env::temp_dir();
@@ -888,7 +894,6 @@ mod tests {
         );
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form only
     #[test]
     fn startup_from_args() {
         let none = startup_from(&[], None);
@@ -1017,6 +1022,7 @@ mod tests {
         list.iter().map(|s| (*s).to_owned()).collect()
     }
 
+    #[cfg(windows)] // mac-port item 6: the --md path is a Windows path
     #[test]
     fn a_launch_with_md_asks_for_the_file() {
         // A full path: no folder needed. The file need not exist yet; the
@@ -1056,7 +1062,20 @@ mod tests {
         assert!(s.folder.is_none() && s.doc.is_none() && s.message.is_some());
     }
 
-    #[cfg(windows)] // mac-port item 5: Windows path form only
+    #[cfg(unix)]
+    #[test]
+    fn a_launch_leads_to_the_tab_then_the_message() {
+        let tmp = std::env::temp_dir().to_string_lossy().into_owned();
+        let s = startup_from(&args(&["--dir", &tmp, "--md", "x.txt"]), Some(&tmp));
+        let held = held_from(s);
+        assert_eq!(held.len(), 2);
+        assert_eq!(held[0], Held::OpenTab(tmp));
+        assert!(matches!(held[1], Held::Notice(_)));
+        assert!(held_from(startup_from(&[], None)).is_empty());
+    }
+
+    // The Markdown file's path has its Unix form in that item.
+    #[cfg(windows)] // mac-port item 6: the --md path is a Windows path
     #[test]
     fn a_launch_leads_to_the_tab_then_the_file_then_the_message() {
         let tmp = std::env::temp_dir().to_string_lossy().into_owned();

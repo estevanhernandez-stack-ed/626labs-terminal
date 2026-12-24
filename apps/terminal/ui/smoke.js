@@ -192,6 +192,47 @@
       });
   }
 
+  // The folder that the tab's shell is in, links resolved, and the name the
+  // tab shows. The shell is asked the way echoStep types. The typed line
+  // holds "dir-%s", so only the output can match.
+  function folderOf(tab) {
+    var term = tab.term;
+    var start = "dir-626=";
+    function answer() {
+      var found = rows(term).filter(function (l) {
+        return l.indexOf(start) === 0;
+      })[0];
+      return found ? found.slice(start.length).trim() : null;
+    }
+    return until(function () {
+      return rows(term).some(function (l) {
+        return l.trim() !== "";
+      });
+    }, 5000)
+      .then(function () {
+        term.input("printf 'dir-%s=%s\\n' 626 \"$(pwd -P)\"\r", true);
+        return until(answer, 10000);
+      })
+      .then(function (folder) {
+        if (!folder) return failed("the shell named no folder in 10 s. Last lines: " + tail(term));
+        return passed("folder " + folder + ", title " + tab.titleEl.textContent);
+      });
+  }
+
+  // The tab that a second launch with --dir opens. The script starts that
+  // launch when Rust says that the window waits, and it compares the folder.
+  function secondLaunchStep() {
+    return invoke("smoke_second").then(function (asked) {
+      if (!asked) return skipped("no second launch in this run");
+      return until(function () {
+        var tab = page.tabs()[1];
+        return ready(tab) && tab;
+      }, 15000).then(function (tab) {
+        return tab ? folderOf(tab) : failed("no tab arrived in 15 s");
+      });
+    });
+  }
+
   // A second tab by the + button's function, closed by the x's function.
   function secondTabStep() {
     var second = page.newTab();
@@ -565,6 +606,9 @@
         return step("echo", onFirst(echoStep));
       })
       .then(function () {
+        return step("dir", onFirst(folderOf));
+      })
+      .then(function () {
         return invoke("smoke_full").then(function (answer) {
           full = answer === true;
         });
@@ -600,6 +644,10 @@
       })
       .then(function () {
         return step("tab-count", onFirst(countStep));
+      })
+      // Last: its tab stays open.
+      .then(function () {
+        return step("second-launch", onFirst(secondLaunchStep));
       })
       .then(function () {
         // What the last step set off has time to fail aloud.
