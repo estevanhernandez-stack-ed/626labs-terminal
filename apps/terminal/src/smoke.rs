@@ -315,6 +315,39 @@ fn end(app: &AppHandle, code: i32) {
     app.exit(code);
 }
 
+/// The folder that the first tab opened in: the one `--dir` gave. The three
+/// commands below take no path from the window.
+#[cfg(unix)]
+fn first_folder(startup: &crate::Startup) -> Result<PathBuf, String> {
+    run().ok_or("This is not a smoke run.")?;
+    let folder = startup.folder.as_ref().ok_or("The run has no folder.")?;
+    Ok(PathBuf::from(folder))
+}
+
+/// The text of `smoke.md` in that folder, as it is on disk now.
+#[cfg(unix)]
+#[tauri::command]
+pub fn smoke_disk(startup: tauri::State<'_, crate::Startup>) -> Result<String, String> {
+    std::fs::read_to_string(first_folder(&startup)?.join("smoke.md"))
+        .map_err(|e| e.kind().to_string())
+}
+
+/// Whether the file that a quoted line would make, if it ran, is there.
+#[cfg(unix)]
+#[tauri::command]
+pub fn smoke_marker(startup: tauri::State<'_, crate::Startup>) -> Result<bool, String> {
+    Ok(first_folder(&startup)?.join("quote-ran").exists())
+}
+
+/// Closes the window by the call that Quit and Close Window of the menu make
+/// (`menu.rs`), so the run proves that unsaved text holds it.
+#[cfg(unix)]
+#[tauri::command]
+pub fn smoke_close(window: tauri::WebviewWindow) -> Result<(), String> {
+    run().ok_or("This is not a smoke run.")?;
+    window.close().map_err(|e| e.to_string())
+}
+
 /// Ends a smoke run whose window never sends a result.
 pub fn watch(app: AppHandle) {
     let Some(run) = run() else {

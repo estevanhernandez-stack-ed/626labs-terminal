@@ -351,6 +351,157 @@
     });
   }
 
+  // ---- Save, `mdv` and Quote to tab, in the first tab. For a Unix shell.
+
+  // The new text of smoke.md. Its last line would make a file if a shell ran
+  // it (smoke_marker looks for that file).
+  var EDITED = "# Saved 626\n\ntouch quote-ran\n";
+  var LINE = "touch quote-ran";
+
+  function unixDocs(run) {
+    return function (tab) {
+      if (!window.Keys.isMac()) return skipped("for macOS");
+      return noDocs ? skipped(noDocs) : run(tab);
+    };
+  }
+
+  // The Edit button, the editor's own setValue, a close of the window (it
+  // must be held and asked about), the Save button, the file on disk.
+  function editSaveStep(tab) {
+    var doc = tab.doc;
+    function find(sel) {
+      return doc.el.querySelector(sel);
+    }
+    function editor() {
+      var box = find(".doc-edit-code .CodeMirror");
+      return doc.edit.active() && box && box.CodeMirror;
+    }
+    function asked() {
+      var ask = find(".doc-edit-ask");
+      return !ask.hidden && ask.querySelector(".doc-edit-ask-text").textContent === "This file has unsaved text.";
+    }
+    function status() {
+      return find(".doc-edit-status").textContent;
+    }
+    doc.editBtn.click();
+    return until(editor, 10000).then(function (cm) {
+      if (!cm) return failed("no editor: " + said(doc));
+      cm.setValue(EDITED);
+      if (!doc.edit.unsaved()) return failed("the new text does not count as unsaved");
+      return invoke("smoke_close")
+        .then(function () {
+          return until(asked, 5000);
+        })
+        .then(function (held) {
+          if (!held) return failed("a close of the window did not ask about the unsaved text");
+          var cancel = [].filter.call(find(".doc-edit-ask").querySelectorAll("button"), function (b) {
+            return b.textContent === "Cancel";
+          })[0];
+          cancel.click();
+          find(".doc-edit-bar .doc-edit-save").click();
+          return until(function () {
+            return !doc.edit.unsaved() && status() === "Saved.";
+          }, 10000).then(function (saved) {
+            if (!saved) return failed("no save: " + status());
+            return invoke("smoke_disk").then(function (disk) {
+              doc.editBtn.click();
+              if (disk !== EDITED) return failed("on disk " + JSON.stringify(disk));
+              return until(function () {
+                return !doc.editing && doc.body.textContent.indexOf(LINE) !== -1;
+              }, 10000).then(function (back) {
+                if (!back) return failed("the panel did not show the saved text");
+                return passed("disk holds the new text " + JSON.stringify(disk) + "; a close was held and asked first");
+              });
+            });
+          });
+        });
+    });
+  }
+
+  // `mdv` typed in the shell: the script on PATH, its two variables and the
+  // second launch with --md and --tab.
+  function mdvStep(tab) {
+    if (tab.doc.view.name !== "smoke.md") return failed("the panel shows " + tab.doc.view.name);
+    tab.term.input("mdv second.md\r", true);
+    return showing(tab, "second.md").then(function (shown) {
+      if (!shown) return failed("second.md did not show. " + said(tab.doc) + " Last lines: " + tail(tab.term));
+      return passed("mdv showed second.md in the first tab's panel");
+    });
+  }
+
+  // The buffer's lines from the last prompt on, wrapped rows joined.
+  function inputLine(term) {
+    var buf = term.buffer.active;
+    var all = [];
+    for (var y = 0; y < buf.length; y++) {
+      var row = buf.getLine(y);
+      if (!row) continue;
+      if (row.isWrapped && all.length) all[all.length - 1] += row.translateToString(true);
+      else all.push(row.translateToString(true));
+    }
+    while (all.length && all[all.length - 1] === "") all.pop();
+    var at = -1;
+    all.forEach(function (l, i) {
+      if (l.indexOf("smoke$") === 0) at = i;
+    });
+    if (at === -1) return "";
+    return [all[at].slice("smoke$".length).replace(/^ /, "")].concat(all.slice(at + 1)).join("\n");
+  }
+
+  // The fixed line is selected in the panel, then the Quote button and the
+  // "Quote to tab" button. Then Enter, as a person would press it.
+  function quoteStep(tab) {
+    var term = tab.term;
+    var doc = tab.doc;
+    window.DocPanel.open(tab, "smoke.md", tab.folder || null);
+    function atPrompt() {
+      return inputLine(term) === "";
+    }
+    return showing(tab, "smoke.md")
+      .then(function (shown) {
+        return shown && until(atPrompt, 5000);
+      })
+      .then(function (ready) {
+        if (!ready) return failed("no empty prompt with smoke.md on show. Last lines: " + tail(term));
+        var line = [].filter.call(doc.body.querySelectorAll("p"), function (p) {
+          return p.textContent === LINE;
+        })[0];
+        if (!line) return failed("no line " + LINE + " in the panel");
+        var range = document.createRange();
+        range.selectNodeContents(line);
+        window.getSelection().removeAllRanges();
+        window.getSelection().addRange(range);
+        doc.quoteBtn.click();
+        var send = doc.el.querySelector(".doc-quotes-send");
+        if (!send) return failed("no quote in the list: " + said(doc));
+        send.click();
+        return until(function () {
+          return inputLine(term).indexOf(LINE) !== -1;
+        }, 10000).then(function (came) {
+          if (!came) return failed("the quote did not come. Last lines: " + tail(term));
+          return pause(500).then(function () {
+            var got = inputLine(term);
+            return invoke("smoke_marker").then(function (ran) {
+              if (ran || got.indexOf("| ") !== 0) return failed("ran: " + ran + ", line " + JSON.stringify(got));
+              term.input("\r", true);
+              term.input("printf 'quote-%s\\n' 626\r", true);
+              return until(function () {
+                return rows(term).some(function (l) {
+                  return l.trim() === "quote-626";
+                });
+              }, 10000).then(function (done) {
+                if (!done) return failed("the shell did not come back. Last lines: " + tail(term));
+                return invoke("smoke_marker").then(function (after) {
+                  if (after) return failed("Enter ran the quoted line");
+                  return passed("nothing ran, also after Enter; the input line held " + JSON.stringify(got));
+                });
+              });
+            });
+          });
+        });
+      });
+  }
+
   // A second tab by the + button's function, closed by the x's function.
   function secondTabStep() {
     var second = page.newTab();
@@ -774,6 +925,15 @@
         return step("md-path", onFirst(function (tab) {
           return noDocs ? skipped(noDocs) : mdPathStep(tab);
         }));
+      })
+      .then(function () {
+        return step("edit-save", onFirst(unixDocs(editSaveStep)));
+      })
+      .then(function () {
+        return step("mdv", onFirst(unixDocs(mdvStep)));
+      })
+      .then(function () {
+        return step("quote", onFirst(unixDocs(quoteStep)));
       })
       .then(function () {
         return step("second-tab", onFirst(secondTabStep));
