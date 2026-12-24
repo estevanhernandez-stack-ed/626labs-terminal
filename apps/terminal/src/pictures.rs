@@ -39,7 +39,7 @@ mod tests {
     fn a_tab_draws_pictures_on_the_newer_host_only() {
         let js = packed(include_str!("../ui/main.js"));
         assert!(js.contains(
-            "functionpictures(term,host){if(host!==\"new\")return;try{term.loadAddon(newwindow.ImageAddon.ImageAddon(PICTURES));}catch(e){"
+            "functionpictures(term,host){if(host!==\"new\"&&host!==\"unix\")return;try{term.loadAddon(newwindow.ImageAddon.ImageAddon(PICTURES));}catch(e){"
         ));
         // One definition and two calls: a tab the page starts, and a tab
         // that Rust started.
