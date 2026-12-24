@@ -113,7 +113,7 @@
         return failed("threw: " + e);
       })
       .then(function (r) {
-        steps.push({ name: name, ok: r.ok === true, detail: String(r.detail) });
+        steps.push({ name: name, ok: r.ok === true, skipped: r.skipped === true, detail: String(r.detail) });
       });
   }
 
@@ -287,7 +287,18 @@
   // ---- Copy and paste, by real key presses (smoke_mac.rs), so a Cmd key
   // goes the way of a person's: the page first, then the menu.
 
-  var noClipboard = null; // why the clipboard steps are skipped
+  var full = false; // Rust says: the run may take the focus and the clipboard
+  var noClipboard = null; // why a full run skips the clipboard steps
+
+  function skipped(why) {
+    return { ok: true, skipped: true, detail: why };
+  }
+
+  // Why a step that needs a key press or the clipboard is not run, or null.
+  function notNow() {
+    if (!window.Keys.isMac()) return "the key presses are for macOS";
+    return full ? null : "full run only";
+  }
 
   function clip(op, value) {
     return invoke("smoke_clipboard", { op: op, value: value });
@@ -320,8 +331,8 @@
 
   function skippable(run) {
     return function (tab) {
-      if (noClipboard) return passed("skipped: " + noClipboard);
-      return run(tab);
+      var why = notNow() || noClipboard;
+      return why ? skipped(why) : run(tab);
     };
   }
 
@@ -554,10 +565,12 @@
         return step("echo", onFirst(echoStep));
       })
       .then(function () {
-        if (!window.Keys.isMac()) {
-          noClipboard = "the key presses are for macOS";
-          return;
-        }
+        return invoke("smoke_full").then(function (answer) {
+          full = answer === true;
+        });
+      })
+      .then(function () {
+        if (notNow()) return;
         return clip("keep").then(function (kept) {
           if (kept === null) noClipboard = "the clipboard holds something that is not plain text";
         });
@@ -575,11 +588,11 @@
         return step("text-box", onFirst(skippable(textBoxStep)));
       })
       .then(function () {
-        if (window.Keys.isMac()) return clip("restore").catch(function () {});
+        if (!notNow() && !noClipboard) return clip("restore").catch(function () {});
       })
       .then(function () {
         return step("shortcuts", onFirst(function (tab) {
-          return window.Keys.isMac() ? shortcutStep(tab) : passed("skipped: macOS only");
+          return notNow() ? skipped(notNow()) : shortcutStep(tab);
         }));
       })
       .then(function () {

@@ -1,7 +1,8 @@
 //! What the smoke run needs on macOS (`smoke.rs`): a real key press, so a
 //! Cmd key takes the same way through the web view and the menu as a
 //! person's, and the clipboard. Debug builds only, and each command refuses
-//! outside a smoke run.
+//! outside a full smoke run (`LABS_SMOKE_FULL`, see `smoke.rs`): both take
+//! something from the person at the Mac.
 //!
 //! The person's clipboard text is kept and put back. With anything on it
 //! that is more than text nothing is touched. What the person copies during
@@ -104,9 +105,7 @@ pub fn restore() {
 /// `keep` need a kept clipboard.
 #[tauri::command]
 pub fn smoke_clipboard(op: String, value: Option<String>) -> Result<Option<String>, String> {
-    if !smoke::running() {
-        return Err("This is not a smoke run.".to_owned());
-    }
+    smoke::full_only()?;
     if op == "keep" {
         return Ok(keep().then(String::new));
     }
@@ -133,9 +132,7 @@ pub fn smoke_clipboard(op: String, value: Option<String>) -> Result<Option<Strin
 /// scenario uses.
 #[tauri::command]
 pub fn smoke_key(window: tauri::WebviewWindow, key: String) -> Result<(), String> {
-    if !smoke::running() {
-        return Err("This is not a smoke run.".to_owned());
-    }
+    smoke::full_only()?;
     // The key codes of a US keyboard.
     let code: u16 = match key.as_str() {
         "c" => 8,

@@ -773,6 +773,8 @@ fn main() {
             smoke_scenario,
             #[cfg(debug_assertions)]
             smoke::smoke_report,
+            #[cfg(debug_assertions)]
+            smoke::smoke_full,
             approval_decide,
             run_finished,
             tab_title,

@@ -6,6 +6,14 @@
 //! failed or the file could not be written, 2 when the window never sent a
 //! result. The variable gives the output path and nothing else.
 //!
+//! There are two runs. The default one leaves the person at the Mac alone:
+//! it never brings itself to the front, never touches the clipboard and
+//! never posts a key, and the steps that need one of those are reported as
+//! skipped. The full run does every step, and takes the keyboard focus and
+//! the clipboard for a few seconds. It is on only when `LABS_SMOKE_FULL` is
+//! exactly `1`. Run the default for every change, and the full one for a
+//! change to keys, paste, copy or the menu.
+//!
 //! This module is compiled with `debug_assertions` only. A release build has
 //! no result command, no read of the variable and no write of a file; the
 //! command `smoke_scenario` in `main.rs` is always there and answers null in
@@ -21,6 +29,7 @@ use std::time::Duration;
 use tauri::AppHandle;
 
 const VARIABLE: &str = "LABS_SMOKE_OUT";
+const FULL_VARIABLE: &str = "LABS_SMOKE_FULL";
 /// The name of the one scenario. `ui/smoke.js` runs nothing else.
 const SCENARIO: &str = "v1";
 /// The window has 45 s for the scenario. After this long it is taken for dead.
@@ -50,6 +59,9 @@ pub enum Refusal {
 pub struct Step {
     name: String,
     ok: bool,
+    /// Not run, and why is in `detail`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    skipped: bool,
     detail: String,
 }
 
@@ -58,6 +70,7 @@ pub struct Step {
 struct Report {
     version: u32,
     ok: bool,
+    full: bool,
     platform: &'static str,
     steps: Vec<Step>,
     errors: Vec<String>,
@@ -106,11 +119,12 @@ fn cut(text: &str, max: usize) -> String {
 
 /// The result file's content. Rust decides `ok`, not the window: a run
 /// with no step is not a passed run.
-fn report(steps: Vec<Step>, errors: Vec<String>) -> Report {
+fn report(steps: Vec<Step>, errors: Vec<String>, full: bool) -> Report {
     let ok = !steps.is_empty() && steps.iter().all(|s| s.ok);
     Report {
         version: 1,
         ok,
+        full,
         platform: std::env::consts::OS,
         steps: steps
             .into_iter()
@@ -118,6 +132,7 @@ fn report(steps: Vec<Step>, errors: Vec<String>) -> Report {
             .map(|s| Step {
                 name: cut(&s.name, MAX_NAME_CHARS),
                 ok: s.ok,
+                skipped: s.skipped,
                 detail: cut(&s.detail, MAX_DETAIL_CHARS),
             })
             .collect(),
@@ -143,16 +158,18 @@ fn write_new(path: &Path, report: &Report) -> std::io::Result<()> {
 /// A launch that asked for a smoke run.
 struct Run {
     out: PathBuf,
+    full: bool,
     taken: AtomicBool,
 }
 
 impl Run {
-    /// The run that the variable's value asks for, or none.
-    fn from_value(value: Option<&OsStr>) -> Option<Run> {
+    /// The run that the two variables' values ask for, or none.
+    fn from_value(value: Option<&OsStr>, full: Option<&OsStr>) -> Option<Run> {
         let value = value?;
         match value.to_str().map(check) {
             Some(Ok(out)) => Some(Run {
                 out,
+                full: full == Some(OsStr::new("1")),
                 taken: AtomicBool::new(false),
             }),
             Some(Err(why)) => {
@@ -171,7 +188,7 @@ impl Run {
         if self.taken.swap(true, Ordering::SeqCst) {
             return None;
         }
-        let report = report(steps, errors);
+        let report = report(steps, errors, self.full);
         match write_new(&self.out, &report) {
             Ok(()) => Some(if report.ok { 0 } else { 1 }),
             Err(e) => {
@@ -187,17 +204,23 @@ impl Run {
         let step = Step {
             name: "report".to_owned(),
             ok: false,
+            skipped: false,
             detail: "The page never reported.".to_owned(),
         };
         self.take(vec![step], Vec::new()).map(|_| 2)
     }
 }
 
-/// The run of this process. The variable is read once.
+/// The run of this process. The variables are read once.
 fn run() -> Option<&'static Run> {
     static RUN: OnceLock<Option<Run>> = OnceLock::new();
-    RUN.get_or_init(|| Run::from_value(std::env::var_os(VARIABLE).as_deref()))
-        .as_ref()
+    RUN.get_or_init(|| {
+        Run::from_value(
+            std::env::var_os(VARIABLE).as_deref(),
+            std::env::var_os(FULL_VARIABLE).as_deref(),
+        )
+    })
+    .as_ref()
 }
 
 /// The scenario the window is to run, or none.
@@ -214,10 +237,25 @@ pub fn exit_code() -> Option<i32> {
     CODE.get().copied()
 }
 
-/// True in a launch that asked for a smoke run.
+/// Refuses everything but a full run.
+fn full_run(run: Option<&Run>) -> Result<(), String> {
+    match run {
+        Some(run) if run.full => Ok(()),
+        _ => Err("This is not a full smoke run.".to_owned()),
+    }
+}
+
+/// The gate of the commands that take the focus or the clipboard
+/// (`smoke_mac.rs`).
 #[cfg(target_os = "macos")]
-pub fn running() -> bool {
-    run().is_some()
+pub fn full_only() -> Result<(), String> {
+    full_run(run())
+}
+
+/// Whether the window is to run the full scenario.
+#[tauri::command]
+pub fn smoke_full() -> bool {
+    full_run(run()).is_ok()
 }
 
 fn end(app: &AppHandle, code: i32) {
@@ -271,12 +309,53 @@ mod tests {
         Step {
             name: name.to_owned(),
             ok,
+            skipped: false,
             detail: "d".to_owned(),
         }
     }
 
     fn run_to(path: &Path) -> Run {
-        Run::from_value(Some(path.as_os_str())).expect("a run")
+        Run::from_value(Some(path.as_os_str()), None).expect("a run")
+    }
+
+    #[test]
+    fn only_1_asks_for_the_full_run() {
+        let dir = folder("full");
+        let out = dir.join("smoke.json");
+        for (value, full) in [
+            (None, false),
+            (Some(""), false),
+            (Some("0"), false),
+            (Some("1"), true),
+            (Some("true"), false),
+            (Some("11"), false),
+            (Some("1 "), false),
+        ] {
+            let run = Run::from_value(Some(out.as_os_str()), value.map(OsStr::new)).unwrap();
+            assert_eq!(run.full, full, "{value:?}");
+        }
+        // With no output path there is no run, full or not.
+        assert!(Run::from_value(None, Some(OsStr::new("1"))).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_key_and_clipboard_commands_refuse_outside_a_full_run() {
+        let dir = folder("gate");
+        let out = dir.join("smoke.json");
+        assert!(full_run(None).is_err());
+        assert!(full_run(Some(&run_to(&out))).is_err());
+        let full = Run::from_value(Some(out.as_os_str()), Some(OsStr::new("1"))).unwrap();
+        assert_eq!(full_run(Some(&full)), Ok(()));
+        // Both commands ask first, before they do anything.
+        let mac: String = include_str!("smoke_mac.rs").split_whitespace().collect();
+        assert!(mac.contains(
+            "pubfnsmoke_clipboard(op:String,value:Option<String>)->Result<Option<String>,String>{smoke::full_only()?;"
+        ));
+        assert!(mac.contains(
+            "pubfnsmoke_key(window:tauri::WebviewWindow,key:String)->Result<(),String>{smoke::full_only()?;"
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -320,9 +399,10 @@ mod tests {
             ),
         ] {
             assert_eq!(check(&raw), Err(why), "{raw:?}");
-            assert!(Run::from_value(Some(OsStr::new(&raw))).is_none(), "{raw:?}");
+            let value = Some(OsStr::new(&raw));
+            assert!(Run::from_value(value, None).is_none(), "{raw:?}");
         }
-        assert!(Run::from_value(None).is_none());
+        assert!(Run::from_value(None, None).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -358,6 +438,7 @@ mod tests {
             serde_json::json!({
                 "version": 1,
                 "ok": true,
+                "full": false,
                 "platform": std::env::consts::OS,
                 "steps": [
                     { "name": "faces", "ok": true, "detail": "d" },
@@ -371,8 +452,8 @@ mod tests {
 
     #[test]
     fn a_failed_step_or_no_step_is_not_ok() {
-        assert!(!report(vec![step("a", true), step("b", false)], Vec::new()).ok);
-        assert!(!report(Vec::new(), Vec::new()).ok);
+        assert!(!report(vec![step("a", true), step("b", false)], Vec::new(), false).ok);
+        assert!(!report(Vec::new(), Vec::new(), false).ok);
         let dir = folder("failed");
         let out = dir.join("smoke.json");
         assert_eq!(
@@ -382,6 +463,7 @@ mod tests {
         let long = report(
             (0..50).map(|_| step(&"n".repeat(90), true)).collect(),
             (0..50).map(|i| i.to_string()).collect(),
+            false,
         );
         assert_eq!((long.steps.len(), long.errors.len()), (32, 20));
         assert_eq!(long.steps[0].name.len(), 40);
