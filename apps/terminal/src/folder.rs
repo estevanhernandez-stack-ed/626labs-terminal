@@ -116,8 +116,15 @@ pub fn check_folder_text(raw: &str) -> Result<PathBuf, Refusal> {
     Ok(PathBuf::from(unified))
 }
 
+/// Names at the top of a Mac's disk that are not folders: they tell the
+/// system how to look up what follows. `/.nofollow/Users/x` opens the same
+/// folder as `/Users/x`, and the disk gives the long form back as it is.
+#[cfg(unix)]
+const LOOKUP_PREFIXES: [&str; 4] = [".file", ".nofollow", ".resolve", ".vol"];
+
 /// The text-only checks of a Unix path. No filesystem access. `~` is never
-/// expanded here, so a path that starts with it is not a full path.
+/// expanded here, so a path that starts with it is not a full path. The
+/// Agent's `check_path_text` has the same rules.
 #[cfg(unix)]
 pub fn check_folder_text(raw: &str) -> Result<PathBuf, Refusal> {
     if raw.trim().is_empty() {
@@ -141,7 +148,12 @@ pub fn check_folder_text(raw: &str) -> Result<PathBuf, Refusal> {
     // The first real name, so `/./dev` is caught too. Without case, as the
     // usual Mac disk reads names.
     let top = raw.split('/').find(|p| !p.is_empty() && *p != ".");
-    if top.is_some_and(|t| t.eq_ignore_ascii_case("dev") || t.eq_ignore_ascii_case("proc")) {
+    if top.is_some_and(|t| {
+        ["dev", "proc"]
+            .iter()
+            .chain(&LOOKUP_PREFIXES)
+            .any(|name| t.eq_ignore_ascii_case(name))
+    }) {
         return Err(Refusal::DevicePath);
     }
     Ok(PathBuf::from(raw))

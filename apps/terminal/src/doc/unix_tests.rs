@@ -49,6 +49,26 @@ fn the_kind_comes_from_the_end_of_the_name() {
     }
 }
 
+/// A look-up prefix opens what is behind it under a name no rule knows.
+#[test]
+fn a_look_up_prefix_never_opens() {
+    for (base, raw) in [
+        (None, "/.nofollow/Users/someone/x.md"),
+        (None, "/.resolve/1/Users/someone/x.md"),
+        (None, "/.VOL/1/2/x.md"),
+        (None, "/./.file/x.md"),
+        // Worked out on the text first.
+        (BASE, "../../../.nofollow/x.md"),
+        (Some("/.nofollow/Users/someone"), "x.md"),
+    ] {
+        assert_eq!(
+            check_text(base, raw),
+            Err(Refusal::Path(F::DevicePath)),
+            "{raw}"
+        );
+    }
+}
+
 #[test]
 fn a_path_is_made_whole_on_its_text() {
     for (raw, want) in [
