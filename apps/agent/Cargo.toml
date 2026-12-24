@@ -45,6 +45,12 @@ libc = "0.2"
 keyring = { version = "3", features = ["apple-native"] }
 # Only for the status code of a Keychain error. keyring already takes it.
 security-framework = "3"
+# The notifications of mac_desktop.rs. The versions are the ones Tauri
+# already takes, or their match for the locked objc2.
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSArray", "NSBundle", "NSError", "NSString"] }
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 
 [target.'cfg(windows)'.dependencies]
 # The machine key and the phone seal keys, in Credential Manager.

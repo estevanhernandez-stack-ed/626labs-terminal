@@ -24,7 +24,7 @@ use tauri::menu::{Menu, MenuItemKind};
 use tauri::{AppHandle, Wry};
 
 use crate::lane::{self, Lane};
-use crate::{enrollment, files, paths, startup};
+use crate::{enrollment, files, mac_desktop, paths, startup};
 
 const OUT_VAR: &str = "LABS_AGENT_SMOKE_OUT";
 const SECOND_VAR: &str = "LABS_AGENT_SMOKE_SECOND";
@@ -77,6 +77,8 @@ struct Report {
     launch_agent_written: bool,
     hosts: Vec<String>,
     second_launch: bool,
+    /// Seconds since the last input, as the approval wait reads it.
+    idle_seconds: Option<u64>,
     errors: Vec<&'static str>,
 }
 
@@ -259,6 +261,10 @@ fn report(app: &AppHandle, run: &Run) -> Report {
     if run.second && !second_launch {
         errors.push("the second launch did not hand over");
     }
+    let idle_seconds = mac_desktop::system_idle().map(|d| d.as_secs_f64().round() as u64);
+    if idle_seconds.is_none() {
+        errors.push("the idle time is not a number");
+    }
     Report {
         version: 1,
         ok: errors.is_empty(),
@@ -273,6 +279,7 @@ fn report(app: &AppHandle, run: &Run) -> Report {
         launch_agent_written,
         hosts,
         second_launch,
+        idle_seconds,
         errors,
     }
 }

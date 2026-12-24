@@ -148,6 +148,8 @@ check "the result says ok (exit $status)" \
   test "$status" -eq 0 -a "$(grep -c '^  "ok": true,$' "$out" || true)" = 1
 check "the system calls it a menu bar app (${kind:-no answer})" test "$kind" = UIElement
 check "the second launch handed over and exited ($second_status)" test "$second_status" = 0
+check "the idle time is a number, 0 or more" \
+  test "$(grep -cE '^  "idleSeconds": [0-9]+,$' "$out" || true)" = 1
 check "it was never in front" test "$front" -eq 0
 check "the real ~/.626labs does not exist" absent "$HOME/.626labs"
 check "the real LaunchAgents folder has no dev.626labs.agent.plist" \

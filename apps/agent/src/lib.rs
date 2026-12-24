@@ -21,6 +21,8 @@ pub mod identity;
 pub mod keystore;
 pub mod lane;
 #[cfg(target_os = "macos")]
+pub mod mac_desktop;
+#[cfg(target_os = "macos")]
 pub mod mac_menu;
 pub mod machine_call;
 pub mod menu_package;
@@ -106,6 +108,9 @@ fn open_report_window(app: &AppHandle, id: &str) {
         if let Some(w) = window {
             // The page asks for the current report again on this event.
             let _ = w.eval("window.dispatchEvent(new Event('report-changed'));");
+            // A hidden app (Cmd+H) shows no window until the app is shown.
+            #[cfg(target_os = "macos")]
+            let _ = handle.show();
             let _ = w.show();
             let _ = w.unminimize();
             let _ = w.set_focus();
@@ -181,12 +186,20 @@ fn connect(app: &AppHandle, home: &Path) {
 
 /// The four actions when the policy loaded; otherwise refuse everything.
 fn executor_for(app: &AppHandle) -> Arc<dyn Executor> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if let Some(policy) = app.try_state::<Arc<RwLock<policy::Loaded>>>() {
         let questions = Arc::clone(app.state::<Arc<QuestionBox>>().inner());
         let handle = app.clone();
+        #[cfg(windows)]
         let report_handle = app.clone();
+        #[cfg(windows)]
         let missed_handle = app.clone();
+        #[cfg(target_os = "macos")]
+        let desktop = mac_desktop::MacDesktop::system(
+            questions,
+            Box::new(move || tray::show_view(&handle, tray::View::Question)),
+        );
+        #[cfg(windows)]
         let desktop = desktop::WindowsDesktop::new(
             startup::TOAST_APP_ID,
             questions,
@@ -220,18 +233,24 @@ fn executor_for(app: &AppHandle) -> Arc<dyn Executor> {
                     Arc::clone(hub.inner()) as Arc<dyn pipe_hub::Terminal>,
                     pipe_hub::terminal_exe_beside,
                 ));
-                let mut proposals = propose::Proposals::new(
-                    home,
-                    Arc::clone(hub.inner()) as Arc<dyn pipe_hub::Terminal>,
-                    log,
-                );
-                if let Some(r) = app.try_state::<Arc<run_result::RunResults>>() {
-                    proposals = proposals.with_results(Arc::clone(r.inner()));
+                // mac-port item 17: proposeCommand and runRecipe stay
+                // refused on macOS until a recipe is quoted for zsh and bash
+                // and the Terminal there has its approval bar.
+                #[cfg(windows)]
+                {
+                    let mut proposals = propose::Proposals::new(
+                        home,
+                        Arc::clone(hub.inner()) as Arc<dyn pipe_hub::Terminal>,
+                        log,
+                    );
+                    if let Some(r) = app.try_state::<Arc<run_result::RunResults>>() {
+                        proposals = proposals.with_results(Arc::clone(r.inner()));
+                    }
+                    if let Some(p) = app.try_state::<Arc<phone_answer::PhoneAnswers>>() {
+                        proposals = proposals.with_phones(Arc::clone(p.inner()));
+                    }
+                    actions = actions.with_proposals(proposals);
                 }
-                if let Some(p) = app.try_state::<Arc<phone_answer::PhoneAnswers>>() {
-                    proposals = proposals.with_phones(Arc::clone(p.inner()));
-                }
-                actions = actions.with_proposals(proposals);
             }
         }
         return Arc::new(actions);
@@ -1024,6 +1043,51 @@ mod tests {
             assert!(!line.contains("::quit("), "{line}");
             assert!(!line.contains("Cmd+Q"), "{line}");
         }
+    }
+
+    /// The Mac desktop starts one program, in one place, and never a shell.
+    #[test]
+    fn the_mac_desktop_starts_one_program_and_no_shell() {
+        let src = include_str!("mac_desktop.rs").replace("\r\n", "\n");
+        let code = &src[..src.find("\n#[cfg(test)]\n").unwrap()];
+        assert_eq!(code.matches("Command::new").count(), 1);
+        let runner = &code[code.find("impl Runner for Spawn {").unwrap()..];
+        let runner = &runner[..runner.find("\n}\n").unwrap()];
+        assert!(runner.contains("Command::new(call.program)"), "{runner}");
+        assert!(code.contains("pub const OPEN: &str = \"/usr/bin/open\";"));
+        assert_eq!(code.matches("program: OPEN,").count(), 1);
+        assert_eq!(
+            code.matches("program: ").count(),
+            2,
+            "the field and one use"
+        );
+        // The list of refused types names the shells; nothing else may.
+        let list = code.find("pub const NEVER_TYPES").unwrap();
+        let end = list + code[list..].find("];").unwrap();
+        let rest = [&code[..list], &code[end..]].concat();
+        for word in [
+            "\"sh\"",
+            "\"bash\"",
+            "\"zsh\"",
+            "osascript",
+            "/bin/sh",
+            "/bin/bash",
+            "/bin/zsh",
+            "\"-c\"",
+        ] {
+            assert!(!rest.contains(word), "{word}");
+        }
+    }
+
+    /// An approval prompt comes to the front on macOS while the person may be
+    /// typing elsewhere, so no button has the focus there.
+    #[test]
+    fn no_answer_button_is_focused_on_a_mac() {
+        let src = include_str!("../ui/question.js").replace("\r\n", "\n");
+        let guarded =
+            "if (box.firstChild && !/^Mac/.test(navigator.platform)) box.firstChild.focus();";
+        assert_eq!(src.matches(guarded).count(), 1);
+        assert_eq!(src.matches("firstChild.focus()").count(), 1);
     }
 
     /// The lane is checked before the app, its tray, its pipe or its store

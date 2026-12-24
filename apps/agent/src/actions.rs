@@ -593,8 +593,13 @@ impl Actions {
             fell_back = true;
         }
         match self.desktop.open_terminal(folder) {
+            #[cfg(not(target_os = "macos"))]
             Ok(()) if fell_back => answered(&format!(
                 "Opened in Windows Terminal; the 626 Labs Terminal did not start.{note}"
+            )),
+            #[cfg(target_os = "macos")]
+            Ok(()) if fell_back => answered(&format!(
+                "Opened in Terminal; the 626 Labs Terminal did not start.{note}"
             )),
             Ok(()) => answered(&format!("Terminal opened.{note}")),
             Err(_) => failed("Opening the terminal"),
@@ -731,8 +736,58 @@ mod tests {
         actions: Actions,
     }
 
+    /// The policy of these tests: the folder `Projects` of `home` is allowed.
+    #[cfg(windows)]
+    fn usual(home: &Path) -> Policy {
+        Policy::default_for(home)
+    }
+
+    /// A new Mac allows no folder, so the tests name theirs.
+    #[cfg(unix)]
+    fn usual(home: &Path) -> Policy {
+        Policy {
+            allowed_folders: vec![home.join("Projects")],
+            ..Policy::default_for(home)
+        }
+    }
+
+    /// A temporary folder that may be an allowed folder.
+    #[cfg(windows)]
+    fn temp() -> tempfile::TempDir {
+        tempfile::tempdir().unwrap()
+    }
+
+    /// The system's own temporary folder on a Mac is under `/private`, which
+    /// is never an allowed folder, so this one is beside the test program.
+    #[cfg(unix)]
+    fn temp() -> tempfile::TempDir {
+        let exe = std::env::current_exe().unwrap();
+        tempfile::Builder::new()
+            .prefix("626labs-actions-")
+            .tempdir_in(exe.parent().unwrap())
+            .unwrap()
+    }
+
+    /// A profile that holds none of the test folders.
+    #[cfg(windows)]
+    const NOBODY: &str = r"C:\Users\nobody-626";
+    #[cfg(unix)]
+    const NOBODY: &str = "/Users/nobody-626";
+
+    /// The reply when the Mac or PC terminal stood in.
+    #[cfg(not(target_os = "macos"))]
+    const FELL_BACK: &str = "Opened in Windows Terminal; the 626 Labs Terminal did not start.";
+    #[cfg(target_os = "macos")]
+    const FELL_BACK: &str = "Opened in Terminal; the 626 Labs Terminal did not start.";
+
+    /// Makes `link` lead to the folder `target`.
+    #[cfg(unix)]
+    fn link_to(target: &Path, link: &Path) {
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
     fn setup_with(policy: impl FnOnce(&Path) -> Policy, desktop: FakeDesktop) -> Setup {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = temp();
         let root = dir.path().join("Projects");
         fs::create_dir_all(root.join("app")).unwrap();
         fs::write(root.join("app").join("PLAN.md"), "# plan").unwrap();
@@ -752,7 +807,7 @@ mod tests {
     }
 
     fn setup() -> Setup {
-        setup_with(Policy::default_for, FakeDesktop::default())
+        setup_with(usual, FakeDesktop::default())
     }
 
     fn cmd(name: &str, kind: &str, args: Value) -> Command {
@@ -824,12 +879,11 @@ mod tests {
         assert!(done(&s).is_empty());
     }
 
-    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn an_action_turned_off_in_policy_is_refused() {
         let s = setup_with(
             |home| {
-                let mut p = Policy::default_for(home);
+                let mut p = usual(home);
                 p.senders.connected_apps.open_terminal = false;
                 p
             },
@@ -920,7 +974,6 @@ mod tests {
         assert!(done(&s).is_empty());
     }
 
-    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn opens_a_document_in_the_default_app() {
         let s = setup();
@@ -937,7 +990,6 @@ mod tests {
         assert!(!d[0].contains(r"\\?\"));
     }
 
-    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn a_program_or_script_never_opens_in_the_default_app() {
         let s = setup();
@@ -952,7 +1004,6 @@ mod tests {
         assert!(done(&s).is_empty());
     }
 
-    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn any_file_type_opens_in_vscode_when_asked() {
         let s = setup();
@@ -966,11 +1017,10 @@ mod tests {
         assert!(done(&s)[0].ends_with("main.rs|Some(3)"));
     }
 
-    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn vscode_missing_is_a_failure_not_a_fallback() {
         let s = setup_with(
-            Policy::default_for,
+            usual,
             FakeDesktop {
                 no_vscode: true,
                 ..Default::default()
@@ -1012,7 +1062,7 @@ mod tests {
         assert!(done(&s).is_empty());
     }
 
-    #[cfg(windows)] // mac-port item 15: needs cmd mklink
+    #[cfg(windows)]
     #[test]
     fn a_junction_out_of_the_allowed_folder_is_refused() {
         let s = setup();
@@ -1042,7 +1092,26 @@ mod tests {
         assert!(done(&s).is_empty());
     }
 
-    #[cfg(windows)] // mac-port item 15: Windows path form
+    #[cfg(unix)]
+    #[test]
+    fn a_link_out_of_the_allowed_folder_is_refused() {
+        let s = setup();
+        let link = s.root.join("app").join("escape");
+        link_to(&s.root.parent().unwrap().join("Secret"), &link);
+        let file = link.join("notes.md");
+        let r = s
+            .actions
+            .run(&cmd("openFile", "oauth", json!({ "path": path(&file) })));
+        assert_eq!(r.outcome, Outcome::Refused);
+        let r = s.actions.run(&cmd(
+            "openTerminal",
+            "oauth",
+            json!({ "path": path(&link) }),
+        ));
+        assert_eq!(r.outcome, Outcome::Refused);
+        assert!(done(&s).is_empty());
+    }
+
     #[test]
     fn a_terminal_opens_at_an_allowed_folder_with_nothing_else() {
         let s = setup();
@@ -1097,13 +1166,17 @@ mod tests {
     }
 
     fn bar_with(answer: Option<&str>, policy: impl FnOnce(&Path) -> Policy, idle: u64) -> Bar {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = temp();
         let root = dir.path().join("Projects");
         fs::create_dir_all(root.join("app")).unwrap();
         fs::write(root.join("app").join("PLAN.md"), "# plan").unwrap();
         fs::create_dir_all(dir.path().join("Secret")).unwrap();
         fs::write(dir.path().join("Secret").join("notes.md"), "x").unwrap();
         fs::write(dir.path().join("Secret").join("run.bat"), "x").unwrap();
+        // The test folder can sit inside a checkout. This keeps the repo
+        // name of the outside folder its own.
+        #[cfg(unix)]
+        fs::create_dir_all(dir.path().join("Secret").join(".git")).unwrap();
         let desktop = Arc::new(FakeDesktop {
             answer: Mutex::new(answer.map(str::to_owned)),
             idle: Duration::from_secs(idle),
@@ -1112,7 +1185,7 @@ mod tests {
         let policy = Arc::new(RwLock::new(Loaded::Read(policy(dir.path()))));
         let actions = Actions::new(policy.clone(), desktop.clone()).with_approvals(Approvals::new(
             dir.path().join("home"),
-            PathBuf::from(r"C:\Users\nobody-626"),
+            PathBuf::from(NOBODY),
             None,
         ));
         Bar {
@@ -1125,7 +1198,7 @@ mod tests {
     }
 
     fn bar(answer: Option<&str>) -> Bar {
-        bar_with(answer, Policy::default_for, 0)
+        bar_with(answer, usual, 0)
     }
 
     fn secret(b: &Bar) -> PathBuf {
@@ -1164,9 +1237,7 @@ mod tests {
         let home = s._dir.path().join("home");
         let m = Arc::new(Missed::new(home.clone()));
         let actions = Actions::new(
-            Arc::new(RwLock::new(Loaded::Read(Policy::default_for(
-                s._dir.path(),
-            )))),
+            Arc::new(RwLock::new(Loaded::Read(usual(s._dir.path())))),
             s.desktop.clone(),
         )
         .with_missed(m.clone());
@@ -1199,7 +1270,7 @@ mod tests {
     #[test]
     fn an_answered_question_is_not_missed() {
         let s = setup_with(
-            Policy::default_for,
+            usual,
             FakeDesktop {
                 answer: Mutex::new(Some("yes".into())),
                 ..FakeDesktop::default()
@@ -1207,9 +1278,7 @@ mod tests {
         );
         let m = Arc::new(Missed::new(s._dir.path().join("home")));
         let actions = Actions::new(
-            Arc::new(RwLock::new(Loaded::Read(Policy::default_for(
-                s._dir.path(),
-            )))),
+            Arc::new(RwLock::new(Loaded::Read(usual(s._dir.path())))),
             s.desktop.clone(),
         )
         .with_missed(m.clone());
@@ -1219,7 +1288,6 @@ mod tests {
         assert!(missed_toasts(&s.desktop).is_empty());
     }
 
-    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn an_unanswered_approval_is_missed_with_the_repo_never_the_path() {
         let b = bar(None);
@@ -1227,7 +1295,7 @@ mod tests {
         let actions = Actions::new(b.policy.clone(), b.desktop.clone())
             .with_approvals(Approvals::new(
                 b.dir.path().join("home"),
-                PathBuf::from(r"C:\Users\nobody-626"),
+                PathBuf::from(NOBODY),
                 None,
             ))
             .with_missed(m.clone());
@@ -1256,7 +1324,7 @@ mod tests {
         let actions = Actions::new(b.policy.clone(), b.desktop.clone())
             .with_approvals(Approvals::new(
                 b.dir.path().join("home"),
-                PathBuf::from(r"C:\Users\nobody-626"),
+                PathBuf::from(NOBODY),
                 None,
             ))
             .with_missed(m.clone());
@@ -1268,7 +1336,6 @@ mod tests {
         assert!(m.list().is_empty());
     }
 
-    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn allow_once_opens_the_outside_file_and_saves_nothing() {
         let b = bar(Some("Allow once"));
@@ -1303,7 +1370,6 @@ mod tests {
         assert!(!text.contains("notes.md"), "{text}");
     }
 
-    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn always_allow_adds_the_folder_and_the_next_one_runs_with_no_prompt() {
         let b = bar(Some("Always allow"));
@@ -1319,7 +1385,6 @@ mod tests {
         assert_eq!(live, 2);
     }
 
-    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn an_action_turned_off_is_refused_with_no_prompt() {
         let b = bar_with(
@@ -1329,7 +1394,7 @@ mod tests {
                     connected_apps: crate::policy::ActionSet::ALL,
                     agent_keys: crate::policy::ActionSet::NONE,
                 },
-                ..Policy::default_for(d)
+                ..usual(d)
             },
             0,
         );
@@ -1369,7 +1434,6 @@ mod tests {
         );
     }
 
-    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn deny_and_no_answer_refuse_and_save_nothing() {
         for (answer, reply) in [
@@ -1430,7 +1494,7 @@ mod tests {
         assert!(asks(&b).is_empty());
     }
 
-    #[cfg(windows)] // mac-port item 15: needs cmd mklink
+    #[cfg(windows)]
     #[test]
     fn a_junction_out_of_an_allowed_folder_never_opens_a_prompt() {
         let b = bar(Some("Always allow"));
@@ -1445,6 +1509,21 @@ mod tests {
         if !ok {
             return;
         }
+        let r = b.actions.run(&cmd(
+            "openFile",
+            "agent",
+            json!({ "path": path(&link.join("notes.md")) }),
+        ));
+        assert_eq!(r.outcome, Outcome::Refused);
+        assert!(asks(&b).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_out_of_an_allowed_folder_never_opens_a_prompt() {
+        let b = bar(Some("Always allow"));
+        let link = b.root.join("app").join("escape");
+        link_to(&b.dir.path().join("Secret"), &link);
         let r = b.actions.run(&cmd(
             "openFile",
             "agent",
@@ -1481,7 +1560,6 @@ mod tests {
         assert!(saved_policy(&b).is_none());
     }
 
-    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn a_fourth_prompt_in_a_minute_is_refused_without_asking() {
         let b = bar(Some("Deny"));
@@ -1498,10 +1576,9 @@ mod tests {
         assert_eq!(asks(&b).len(), 3);
     }
 
-    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn the_wait_is_80_s_when_the_person_is_away() {
-        let b = bar_with(Some("Deny"), Policy::default_for, 600);
+        let b = bar_with(Some("Deny"), usual, 600);
         b.actions.run(&cmd(
             "openFile",
             "agent",
@@ -1510,10 +1587,9 @@ mod tests {
         assert_eq!(*b.desktop.waits.lock().unwrap(), vec![approval::WAIT_AWAY]);
     }
 
-    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn a_file_in_the_profile_itself_offers_no_always_allow() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = temp();
         let profile = dir.path().join("someone");
         fs::create_dir_all(profile.join("Projects")).unwrap();
         fs::write(profile.join("notes.md"), "x").unwrap();
@@ -1521,7 +1597,7 @@ mod tests {
             answer: Mutex::new(Some("Always allow".into())),
             ..FakeDesktop::default()
         });
-        let policy = Arc::new(RwLock::new(Loaded::Read(Policy::default_for(&profile))));
+        let policy = Arc::new(RwLock::new(Loaded::Read(usual(&profile))));
         let actions = Actions::new(policy.clone(), desktop.clone()).with_approvals(Approvals::new(
             dir.path().join("home"),
             profile.clone(),
@@ -1565,7 +1641,7 @@ mod tests {
 
     #[test]
     fn a_report_is_stored_announced_and_answered() {
-        let (dir, desktop, actions) = reporting(Policy::default_for);
+        let (dir, desktop, actions) = reporting(usual);
         let r = actions.run(&report_cmd(
             "abc123",
             "oauth",
@@ -1592,7 +1668,7 @@ mod tests {
 
     #[test]
     fn bad_reports_are_refused_and_nothing_is_stored() {
-        let (dir, desktop, actions) = reporting(Policy::default_for);
+        let (dir, desktop, actions) = reporting(usual);
         for args in [
             json!({ "markdown": "x" }),
             json!({ "title": "x" }),
@@ -1611,7 +1687,7 @@ mod tests {
     #[test]
     fn a_report_switched_off_is_refused_before_its_args_are_read() {
         let (dir, desktop, actions) = reporting(|d| {
-            let mut p = Policy::default_for(d);
+            let mut p = usual(d);
             p.senders.connected_apps.show_report = false;
             p
         });
@@ -1638,7 +1714,7 @@ mod tests {
 
     #[test]
     fn an_eleventh_report_in_a_minute_is_refused() {
-        let (_dir, _desktop, actions) = reporting(Policy::default_for);
+        let (_dir, _desktop, actions) = reporting(usual);
         for i in 0..REPORTS_PER_MINUTE {
             let r = actions.run(&report_cmd(
                 &format!("r{i}"),
@@ -1724,7 +1800,6 @@ mod tests {
         cmd("openTerminal", "agent", json!({ "path": p }))
     }
 
-    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn the_626_terminal_opens_a_tab_at_the_resolved_folder() {
         let mut b = bar(None);
@@ -1745,7 +1820,6 @@ mod tests {
         assert_eq!(terminal_calls(&b), 0);
     }
 
-    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn without_the_sibling_exe_wt_opens_as_before() {
         let mut b = bar(None);
@@ -1760,7 +1834,6 @@ mod tests {
         assert_eq!(*term.ensures.lock().unwrap(), 0);
     }
 
-    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn a_terminal_that_does_not_start_falls_back_to_wt() {
         let mut b = bar(None);
@@ -1770,15 +1843,11 @@ mod tests {
             .actions
             .run(&open_terminal_cmd(&path(&b.root.join("app"))));
         assert_eq!(r.outcome, Outcome::Answered);
-        assert_eq!(
-            r.response,
-            "Opened in Windows Terminal; the 626 Labs Terminal did not start."
-        );
+        assert_eq!(r.response, FELL_BACK);
         assert_eq!(terminal_calls(&b), 1);
         assert!(term.sent().is_empty());
     }
 
-    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn a_failed_send_falls_back_to_wt() {
         let mut b = bar(None);
@@ -1787,10 +1856,7 @@ mod tests {
         let r = b
             .actions
             .run(&open_terminal_cmd(&path(&b.root.join("app"))));
-        assert_eq!(
-            r.response,
-            "Opened in Windows Terminal; the 626 Labs Terminal did not start."
-        );
+        assert_eq!(r.response, FELL_BACK);
         assert_eq!(terminal_calls(&b), 1);
         assert_eq!(term.sent().len(), 1);
     }
@@ -1823,7 +1889,7 @@ mod tests {
                     connected_apps: crate::policy::ActionSet::ALL,
                     agent_keys: crate::policy::ActionSet::NONE,
                 },
-                ..Policy::default_for(d)
+                ..usual(d)
             },
             0,
         );
@@ -1837,7 +1903,6 @@ mod tests {
         assert_eq!(terminal_calls(&b), 0);
     }
 
-    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn an_approved_outside_folder_opens_a_tab_in_the_626_terminal() {
         let mut b = bar(Some("Allow once"));
