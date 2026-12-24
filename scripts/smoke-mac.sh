@@ -19,6 +19,12 @@
 # --bundle <path to .app> makes no build: it runs the program inside that
 # bundle (scripts/build-mac.sh --debug makes one), in the default run.
 #
+# The window also opens a folder and a Markdown file by the function that a
+# macOS open event calls. With --bundle this also sends one real open event,
+# with `open -g` (in the background) to the bundle, once. `open` gets the
+# same temporary HOME and variables, so that a second copy, if macOS starts
+# one, is a quiet smoke run too and hands over to the first.
+#
 # While the Terminal runs, this asks macOS about 4 times a second which app is
 # in front (lsappinfo). A default run that was in front fails.
 set -euo pipefail
@@ -86,10 +92,13 @@ finish() {
 trap finish EXIT
 trap 'exit 130' INT TERM
 
-mkdir "$work/home" "$work/out" "$work/proj-626" "$work/second-626"
+mkdir "$work/home" "$work/out" "$work/proj-626" "$work/second-626" \
+  "$work/opened-626" "$work/event-626"
 # /tmp is a link: these are the folders as a shell in them names them.
 first_real="$(cd "$work/proj-626" && pwd -P)"
 second_real="$(cd "$work/second-626" && pwd -P)"
+opened_real="$(cd "$work/opened-626" && pwd -P)"
+event_real="$(cd "$work/event-626" && pwd -P)"
 # A prompt that names no person and no machine, so a failed step that quotes
 # the screen holds neither. The files also keep zsh from asking a new user to
 # set it up.
@@ -106,10 +115,20 @@ printf '%s\n' '# Second 626' > "$work/proj-626/second.md"
 # variables that point a shell past HOME are dropped. CFFIXED_USER_HOME asks
 # macOS to take the temporary folder for the home folder too.
 # An exported LABS_SMOKE_FULL does not make a default run a full one.
+# The real open event is for the default run of a bundle alone.
+variables=(HOME="$work/home" CFFIXED_USER_HOME="$work/home" LABS_SMOKE_OUT="$out" LABS_SMOKE_SECOND=1)
+if [ -n "$app" ]; then
+  variables+=(LABS_SMOKE_EVENT=1)
+fi
 launch=(env -u ZDOTDIR -u BASH_ENV -u ENV -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u LABS_SMOKE_FULL
-  HOME="$work/home" CFFIXED_USER_HOME="$work/home" LABS_SMOKE_OUT="$out" LABS_SMOKE_SECOND=1
+  -u LABS_SMOKE_EVENT "${variables[@]}"
   ${full[@]+"${full[@]}"}
   "$bin" --dir)
+opened=()
+for one in "${variables[@]}"; do
+  opened+=(--env "$one")
+done
+event_sent=""
 "${launch[@]}" "$work/proj-626" &
 pid=$!
 
@@ -133,6 +152,11 @@ while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$end" ]; do
   if [ -z "$second" ] && [ -f "$out.waiting" ]; then
     "${launch[@]}" "$work/second-626" &
     second=$!
+  fi
+  if [ -z "$event_sent" ] && [ -n "$app" ] && [ -f "$out.event" ]; then
+    event_sent=1
+    /usr/bin/open -g -a "$app" "${opened[@]}" "$work/event-626" ||
+      echo "smoke: open did not send the event." >&2
   fi
   sleep 0.25
 done
@@ -185,6 +209,17 @@ fi
 for want in "$first_real, title proj-626" "$second_real, title second-626"; do
   if ! grep -qF -- "\"detail\": \"folder $want\"" "$out"; then
     echo "smoke: failed: no tab reported the folder $want." >&2
+    exit 1
+  fi
+done
+# The opens, which only a bundle run also proves with a real event.
+wanted=("folder $opened_real, title opened-626" "folder $first_real, title proj-626, panel second.md")
+if [ -n "$app" ]; then
+  wanted+=("folder $event_real, title event-626")
+fi
+for want in "${wanted[@]}"; do
+  if ! grep -qF -- "\"detail\": \"$want\"" "$out"; then
+    echo "smoke: failed: no open reported: $want" >&2
     exit 1
   fi
 done

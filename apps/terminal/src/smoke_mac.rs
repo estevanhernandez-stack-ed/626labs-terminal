@@ -5,6 +5,10 @@
 //! full smoke run (`LABS_SMOKE_FULL`, see `smoke.rs`): both take something
 //! from the person at the Mac. The bundle's name is only read.
 //!
+//! It also stands in for an open from Finder: a fixed address goes to the
+//! function that an open event calls, and the window says when it waits for
+//! a real one.
+//!
 //! The person's clipboard text is kept and put back. With anything on it
 //! that is more than text nothing is touched. What the person copies during
 //! the run stays: the old text goes back only over what the run put there.
@@ -16,6 +20,7 @@ use objc2_app_kit::{
     NSPasteboardTypeString, NSWindow,
 };
 use objc2_foundation::{NSBundle, NSData, NSPoint, NSString};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// The types that a copy of plain text leaves.
@@ -123,6 +128,66 @@ pub fn smoke_bundle() -> String {
         .and_then(|v| v.downcast::<NSString>().ok())
         .map(|s| s.to_string());
     bundle_words(identifier.as_deref(), version.as_deref(), tauri::is_dev())
+}
+
+/// A folder that the script made beside the first tab's folder, or none
+/// when it is not there.
+fn beside(first: &Path, name: &str) -> Option<PathBuf> {
+    let folder = first.parent()?.join(name);
+    folder.is_dir().then_some(folder)
+}
+
+/// Feeds a fixed address to the function that an open event calls
+/// (`main.rs`): `folder` is the script's `opened-626`, `md` is `second.md`
+/// in the first tab's folder. The answer is the folder that a tab is to
+/// open in, or none when the script made no such thing.
+#[tauri::command]
+pub fn smoke_open(
+    app: tauri::AppHandle,
+    startup: tauri::State<'_, crate::Startup>,
+    which: String,
+) -> Result<Option<String>, String> {
+    let first = smoke::first_folder(&startup)?;
+    let (target, folder) = match which.as_str() {
+        "folder" => match beside(&first, "opened-626") {
+            Some(folder) => (folder.clone(), folder),
+            None => return Ok(None),
+        },
+        "md" => {
+            let file = first.join("second.md");
+            if !file.is_file() {
+                return Ok(None);
+            }
+            (file, first)
+        }
+        _ => return Err("No such step.".to_owned()),
+    };
+    let address = tauri::Url::from_file_path(&target).map_err(|()| "No address.".to_owned())?;
+    crate::open_addresses(&app, &[address.as_str()]);
+    Ok(Some(folder.to_string_lossy().into_owned()))
+}
+
+/// Says that the window waits for a real open event of `event-626`: false
+/// when the script sends none (`LABS_SMOKE_EVENT`). Only the script can
+/// send it, when it sees the file that this makes beside the result.
+#[tauri::command]
+pub fn smoke_event(startup: tauri::State<'_, crate::Startup>) -> Result<bool, String> {
+    let first = smoke::first_folder(&startup)?;
+    if std::env::var_os("LABS_SMOKE_EVENT").as_deref() != Some("1".as_ref())
+        || beside(&first, "event-626").is_none()
+    {
+        return Ok(false);
+    }
+    let mut mark = smoke::out_path()
+        .ok_or("This is not a smoke run.")?
+        .into_os_string();
+    mark.push(".event");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(mark)
+        .map_err(|e| e.kind().to_string())?;
+    Ok(true)
 }
 
 /// `keep`, `read`, `text` (with `value`), `image` or `restore`. All but

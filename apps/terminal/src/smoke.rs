@@ -291,6 +291,13 @@ pub fn quiet() -> bool {
     run().is_some_and(|run| !run.full)
 }
 
+/// The result file of this run, or none. `smoke_mac.rs` marks beside it
+/// that the window waits for an open event.
+#[cfg(target_os = "macos")]
+pub fn out_path() -> Option<PathBuf> {
+    run().map(|run| run.out.clone())
+}
+
 /// Whether the window is to run the full scenario.
 #[tauri::command]
 pub fn smoke_full() -> bool {
@@ -318,7 +325,7 @@ fn end(app: &AppHandle, code: i32) {
 /// The folder that the first tab opened in: the one `--dir` gave. The three
 /// commands below take no path from the window.
 #[cfg(unix)]
-fn first_folder(startup: &crate::Startup) -> Result<PathBuf, String> {
+pub(crate) fn first_folder(startup: &crate::Startup) -> Result<PathBuf, String> {
     run().ok_or("This is not a smoke run.")?;
     let folder = startup.folder.as_ref().ok_or("The run has no folder.")?;
     Ok(PathBuf::from(folder))

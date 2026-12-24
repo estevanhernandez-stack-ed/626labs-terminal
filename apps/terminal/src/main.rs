@@ -17,6 +17,8 @@ mod mac_package_tests;
 mod mdv;
 #[cfg(target_os = "macos")]
 mod menu;
+#[cfg(any(target_os = "macos", test))]
+mod opened;
 mod paste;
 mod paths;
 mod pick;
@@ -96,6 +98,30 @@ impl UiGate {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.0 = true;
         std::mem::take(&mut g.1)
+    }
+
+    /// Takes the first held tab, with the file that goes beside it, out of
+    /// what waits for the window: it is then the first tab. Nothing is held
+    /// once the window is ready.
+    #[cfg(any(target_os = "macos", test))]
+    fn take_first_open(&self) -> Option<Startup> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let at = g.1.iter().position(|i| matches!(i, Held::OpenTab(_)))?;
+        let Held::OpenTab(folder) = g.1.remove(at) else {
+            return None;
+        };
+        let doc = match g.1.get(at) {
+            Some(Held::OpenDoc(asked)) => Some(asked.clone()),
+            _ => None,
+        };
+        if doc.is_some() {
+            g.1.remove(at);
+        }
+        Some(Startup {
+            folder: Some(folder),
+            doc,
+            message: None,
+        })
     }
 }
 
@@ -190,9 +216,63 @@ fn held_from(s: Startup) -> Vec<Held> {
     items
 }
 
+/// What the addresses of one open event lead to (`opened.rs`). A folder is
+/// a launch with `--dir`, and a Markdown file is a launch with `--dir` and
+/// `--md`, so both get the same checks and the same words.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn held_for_opens<S: AsRef<str>>(addresses: &[S]) -> Vec<Held> {
+    let launch = |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        held_from(startup_from(&args, None))
+    };
+    opened::plan(addresses)
+        .into_iter()
+        .flat_map(|open| match open {
+            opened::Open::Folder(folder) => launch(&["--dir", &folder]),
+            opened::Open::Markdown { folder, file } => launch(&["--dir", &folder, "--md", &file]),
+            opened::Open::Refused(why) => vec![Held::Notice(why.to_owned())],
+            opened::Open::Dropped(count) => vec![Held::Notice(opened::dropped_message(count))],
+        })
+        .collect()
+}
+
+/// macOS asked the app to open these addresses. The window comes forward,
+/// but not in a default smoke run, and each item is delivered or held.
+#[cfg(target_os = "macos")]
+fn open_addresses<S: AsRef<str>>(app: &tauri::AppHandle, addresses: &[S]) {
+    if addresses.is_empty() {
+        return;
+    }
+    #[cfg(not(debug_assertions))]
+    let window = app.get_webview_window("main");
+    #[cfg(debug_assertions)]
+    let window = app.get_webview_window("main").filter(|_| !smoke::quiet());
+    if let Some(w) = window {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+    for item in held_for_opens(addresses) {
+        deliver(app, item);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 #[tauri::command]
 fn startup_info(startup: State<'_, Startup>) -> Startup {
     startup.inner().clone()
+}
+
+/// On macOS an app that was started by an open has no `--dir`: the event
+/// came before the window, and its first folder is the first tab's.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn startup_info(startup: State<'_, Startup>, gate: State<'_, UiGate>) -> Startup {
+    let launch = startup.inner().clone();
+    if launch.folder.is_some() || launch.doc.is_some() || launch.message.is_some() {
+        return launch;
+    }
+    gate.take_first_open().unwrap_or(launch)
 }
 
 /// Opens a Markdown file for the panel. `base` is the tab's folder, for a
@@ -758,6 +838,10 @@ fn main() {
             smoke_mac::smoke_clipboard,
             #[cfg(all(debug_assertions, target_os = "macos"))]
             smoke_mac::smoke_bundle,
+            #[cfg(all(debug_assertions, target_os = "macos"))]
+            smoke_mac::smoke_open,
+            #[cfg(all(debug_assertions, target_os = "macos"))]
+            smoke_mac::smoke_event,
             pty_kill,
             pty_shells,
             startup_info,
@@ -831,6 +915,12 @@ fn main() {
         app
     };
     app.run(|handle, event| {
+        // A folder or a file from the Dock icon, "Open With" or `open -a`.
+        #[cfg(target_os = "macos")]
+        if let RunEvent::Opened { urls } = &event {
+            let addresses: Vec<&str> = urls.iter().map(|u| u.as_str()).collect();
+            open_addresses(handle, &addresses);
+        }
         if let RunEvent::Exit = event {
             handle.state::<Sessions>().kill_all();
             // A smoke run that was closed from outside.
@@ -900,6 +990,75 @@ mod tests {
             g.emit_or_hold(Held::OpenTab("b".into())),
             Some(Held::OpenTab("b".into()))
         );
+    }
+
+    #[test]
+    fn an_open_before_the_window_gives_the_first_tab() {
+        let g = UiGate::default();
+        assert!(g.take_first_open().is_none());
+        let asked = doc::Asked {
+            path: "/a/plan.md".into(),
+            tab: None,
+        };
+        for item in [
+            Held::Notice("n".into()),
+            Held::OpenTab("/a".into()),
+            Held::OpenDoc(asked.clone()),
+            Held::OpenTab("/b".into()),
+        ] {
+            assert!(g.emit_or_hold(item).is_none());
+        }
+        let first = g.take_first_open().unwrap();
+        assert_eq!(first.folder.as_deref(), Some("/a"));
+        assert_eq!(first.doc, Some(asked));
+        assert_eq!(
+            g.mark_ready(),
+            vec![Held::Notice("n".into()), Held::OpenTab("/b".into())]
+        );
+        assert!(g.take_first_open().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_open_is_a_launch_with_dir_and_md() {
+        let dir = std::env::temp_dir().join(format!("terminal-opened-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let folder = dir.to_str().unwrap().trim_end_matches('/').to_owned();
+        std::fs::write(dir.join("plan.md"), "# Plan\n").unwrap();
+        std::fs::write(dir.join("notes.txt"), "x").unwrap();
+        let address = |name: &str| format!("file://{folder}/{name}");
+        let held = held_for_opens(&[
+            format!("file://{folder}/"),
+            address("plan.md"),
+            address("notes.txt"),
+            address("gone"),
+            "https://example.com/".to_owned(),
+        ]);
+        let file = format!("{folder}/plan.md");
+        let notice = |m: &str| Held::Notice(m.to_owned());
+        assert_eq!(
+            held,
+            vec![
+                Held::OpenTab(folder.clone()),
+                Held::OpenTab(folder.clone()),
+                Held::OpenDoc(doc::Asked {
+                    path: file,
+                    tab: None
+                }),
+                notice("That path is not a folder."),
+                notice("That folder does not exist."),
+                notice("That address is not a file on this Mac."),
+            ]
+        );
+        let ten = vec![format!("file://{folder}"); 10];
+        let held = held_for_opens(&ten);
+        assert_eq!(held.len(), 9);
+        assert_eq!(
+            held[8],
+            notice("2 items were not opened. At most 8 open at once.")
+        );
+        assert!(held_for_opens::<&str>(&[]).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

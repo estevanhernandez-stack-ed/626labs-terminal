@@ -233,6 +233,57 @@
     });
   }
 
+  // ---- What macOS asks the app to open (opened.rs).
+
+  // The tab that was not there before, once it has its shell.
+  function newSince(before) {
+    return until(function () {
+      var tab = page.tabs().filter(function (t) {
+        return before.indexOf(t) === -1;
+      })[0];
+      return ready(tab) && tab;
+    }, 15000);
+  }
+
+  // A fixed address goes to the function that an open event calls.
+  function openStep(which) {
+    if (!window.Keys.isMac()) return skipped("macOS alone has open events");
+    var before = page.tabs().slice();
+    return invoke("smoke_open", { which: which }).then(function (folder) {
+      if (!folder) return skipped("the script's folder is not there");
+      return newSince(before).then(function (tab) {
+        if (!tab) return failed("no tab arrived in 15 s");
+        if (tab.folder !== folder) return failed("the tab is not in the folder that was asked for");
+        return folderOf(tab).then(function (said) {
+          if (which !== "md" || !said.ok) return said;
+          return showing(tab, "second.md").then(function (shown) {
+            return shown
+              ? passed(said.detail + ", panel second.md")
+              : failed("the panel did not show second.md");
+          });
+        });
+      });
+    });
+  }
+
+  // A real open event, which the script sends with `open -g`.
+  function openEventStep() {
+    if (!window.Keys.isMac()) return skipped("macOS alone has open events");
+    var before = page.tabs().slice();
+    return invoke("smoke_event").then(function (asked) {
+      if (!asked) return skipped("no real open in this run: it needs --bundle");
+      return newSince(before).then(function (tab) {
+        if (!tab) return failed("no tab arrived from the open event in 15 s");
+        if (lastPart(tab.folder) !== "event-626") return failed("the new tab is in another folder");
+        return folderOf(tab);
+      });
+    });
+  }
+
+  function lastPart(folder) {
+    return folder.split("/").filter(Boolean).pop();
+  }
+
   // ---- The Markdown panel. The script writes smoke.md and second.md in the
   // first tab's folder; a run without the script has neither.
 
@@ -951,9 +1002,22 @@
       .then(function () {
         return step("tab-count", onFirst(countStep));
       })
-      // Last: its tab stays open.
+      // These come last: their tabs stay open.
       .then(function () {
         return step("second-launch", onFirst(secondLaunchStep));
+      })
+      .then(function () {
+        return step("open-folder", onFirst(function () {
+          return openStep("folder");
+        }));
+      })
+      .then(function () {
+        return step("open-md", onFirst(function () {
+          return openStep("md");
+        }));
+      })
+      .then(function () {
+        return step("open-event", onFirst(openEventStep));
       })
       .then(function () {
         // What the last step set off has time to fail aloud.

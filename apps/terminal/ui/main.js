@@ -1208,6 +1208,17 @@
     return macCellFace();
   });
   listening.push(platformReady);
+  // macOS: what an open event asked for before the window was ready comes
+  // after the first tab, in its order. Windows does not wait.
+  var firstTabMade;
+  var firstTab = new Promise(function (go) {
+    firstTabMade = go;
+  });
+  listening.push(
+    window.Keys.ready.then(function () {
+      return window.Keys.isMac() ? firstTab : null;
+    })
+  );
   var facesOrLate = Promise.race([
     faces,
     new Promise(function (go) {
@@ -1222,9 +1233,11 @@
       if (info.message) showNotice(info.message);
       var first = newTab(info.folder || null);
       if (info.doc) window.DocPanel.open(first, info.doc.path, null);
+      firstTabMade();
     },
     function (err) {
       showNotice("The terminal could not start: " + err);
+      firstTabMade();
     }
   );
 
