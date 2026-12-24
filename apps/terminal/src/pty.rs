@@ -168,7 +168,7 @@ pub fn approval_shell_here() -> Option<&'static str> {
 fn start_folder(folder: Option<&str>) -> Result<PathBuf, String> {
     match folder {
         Some(raw) => check_folder(raw).map_err(|r| r.message().to_owned()),
-        None => std::env::var_os("USERPROFILE")
+        None => std::env::var_os(crate::folder::PROFILE_VAR)
             .map(PathBuf::from)
             .filter(|p| p.is_dir())
             .ok_or_else(|| "no user profile folder".to_owned()),

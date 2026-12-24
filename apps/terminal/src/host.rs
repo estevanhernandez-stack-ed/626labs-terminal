@@ -20,6 +20,8 @@ use serde::Serialize;
 #[serde(rename_all = "lowercase")]
 pub enum Host {
     /// The newer host from the program's folder.
+    // Made only on Windows until item 2 of the macOS port list adds the Unix word.
+    #[cfg_attr(not(windows), allow(dead_code))]
     New,
     /// Windows's own host, or any other.
     Windows,

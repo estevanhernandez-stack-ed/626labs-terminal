@@ -222,6 +222,7 @@ mod tests {
         save(home, change, profile())
     }
 
+    #[cfg(windows)] // mac-port item 11: Windows path form
     #[test]
     fn a_grant_adds_the_folder_once_and_nothing_else() {
         let dir = tempfile::tempdir().unwrap();
@@ -239,6 +240,7 @@ mod tests {
         assert_eq!(policy::load_or_create(dir.path(), dir.path()), saved);
     }
 
+    #[cfg(windows)] // mac-port item 11: Windows path form
     #[test]
     fn a_broad_folder_is_never_a_grant() {
         let dir = tempfile::tempdir().unwrap();
@@ -259,6 +261,7 @@ mod tests {
         assert!(!home.join(policy::POLICY_FILE).exists());
     }
 
+    #[cfg(windows)] // mac-port item 11: Windows path form
     #[test]
     fn refuses_the_profile_and_its_broad_folders() {
         let dir = tempfile::tempdir().unwrap();
@@ -279,6 +282,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)] // mac-port item 11: Windows path form
     #[test]
     fn saves_checked_folders_and_the_sender_table() {
         let dir = tempfile::tempdir().unwrap();
@@ -318,6 +322,7 @@ mod tests {
         assert!(!dir.path().join(policy::POLICY_FILE).exists());
     }
 
+    #[cfg(windows)] // mac-port item 11: needs cmd mklink
     #[test]
     fn refuses_a_junction_as_an_allowed_folder() {
         let dir = tempfile::tempdir().unwrap();
@@ -338,6 +343,7 @@ mod tests {
         assert!(err.contains("link"), "{err}");
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_short_8_3_name_is_accepted_and_saved_resolved() {
         let dir = tempfile::tempdir().unwrap();

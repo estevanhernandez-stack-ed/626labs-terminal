@@ -105,6 +105,8 @@ pub fn env(tab: u32, exe: &Path, folder: &Path, path: Option<&OsStr>) -> Vec<(Os
 /// [`env`] for this process and this user. Empty when anything is missing:
 /// the tab then starts as it did before, without the command.
 pub fn env_here(tab: u32) -> Vec<(OsString, OsString)> {
+    // Off Windows this is unset on purpose: the command here is a `.cmd`
+    // file. Item 7 of the macOS port list writes the Unix script and reads HOME.
     let Some(profile) = std::env::var_os("USERPROFILE").map(PathBuf::from) else {
         return Vec::new();
     };
@@ -204,6 +206,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&elsewhere);
     }
 
+    #[cfg(windows)] // mac-port item 7: the .cmd script and its ; PATH
     #[test]
     fn the_folder_goes_at_the_end_of_path_once() {
         let folder = Path::new(r"C:\Users\x\.626labs\terminal\bin");
@@ -218,6 +221,7 @@ mod tests {
         assert_eq!(path_with(None, folder).unwrap(), folder.as_os_str());
     }
 
+    #[cfg(windows)] // mac-port item 7: the .cmd script and its ; PATH
     #[test]
     fn a_tab_gets_its_number_the_exe_and_the_path() {
         let folder = Path::new(r"C:\u\.626labs\terminal\bin");
