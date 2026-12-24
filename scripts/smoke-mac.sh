@@ -8,7 +8,9 @@
 # one more tab, and this starts the binary a second time with --dir at another
 # folder: that process must hand over and exit by itself.
 #
-# The first folder holds two Markdown files for the panel's steps.
+# The first folder holds two Markdown files for the panel's steps. One step
+# saves new text to smoke.md, and one types `mdv second.md` in the shell:
+# that starts the binary again, and the temporary HOME gets the mdv script.
 #
 # The default run leaves the person at the Mac alone. --full also runs the
 # copy, paste and shortcut steps, which take the keyboard focus and use the
@@ -98,7 +100,9 @@ while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$end" ]; do
     now="$(lsappinfo info -only pid "$(lsappinfo front)" 2>/dev/null | tr -dc '0-9' || true)"
     if [ -n "$now" ]; then
       samples=$((samples + 1))
-      if [ "$now" = "$pid" ] || [ "$now" = "$second" ]; then
+      # The last test catches a launch that the shell made (mdv).
+      if [ "$now" = "$pid" ] || [ "$now" = "$second" ] ||
+        [ "$(ps -o comm= -p "$now" 2>/dev/null || true)" = "$bin" ]; then
         front=$((front + 1))
       fi
     fi
@@ -163,7 +167,8 @@ for want in "$first_real, title proj-626" "$second_real, title second-626"; do
 done
 # A skipped panel step passes in the window: here the files are there.
 for want in "heading Smoke 626" "data-file second.md" "an svg is in the panel" \
-  "marked docs-none.md and ./smoke.md; "; do
+  "marked docs-none.md and ./smoke.md; " "disk holds the new text " \
+  "mdv showed second.md" "nothing ran, also after Enter; "; do
   if ! grep -qF -- "\"detail\": \"$want" "$out"; then
     echo "smoke: failed: the Markdown panel did not report: $want" >&2
     exit 1

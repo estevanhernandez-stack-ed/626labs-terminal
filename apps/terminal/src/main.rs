@@ -780,6 +780,12 @@ fn main() {
             smoke::smoke_full,
             #[cfg(debug_assertions)]
             smoke::smoke_second,
+            #[cfg(all(debug_assertions, unix))]
+            smoke::smoke_disk,
+            #[cfg(all(debug_assertions, unix))]
+            smoke::smoke_marker,
+            #[cfg(all(debug_assertions, unix))]
+            smoke::smoke_close,
             approval_decide,
             run_finished,
             tab_title,
