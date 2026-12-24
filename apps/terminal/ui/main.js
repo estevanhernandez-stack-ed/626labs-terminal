@@ -151,7 +151,8 @@
   // That host passes both on to the page and lets the page place the text
   // after a picture. Windows's own host passes part of a picture on and
   // then writes the next lines over it, so a tab on that host gets no
-  // pictures, as before. The limits are for one tab. A picture over a limit is not drawn,
+  // pictures, as before. A Unix pty ("unix") passes every byte on, so it
+  // gets pictures too. The limits are for one tab. A picture over a limit is not drawn,
   // and the oldest pictures go when the store is full. The page asks for
   // no file and saves none: a picture is the bytes that the program wrote.
   // A tab works without pictures.
@@ -172,7 +173,7 @@
     storageLimit: 32,
   };
   function pictures(term, host) {
-    if (host !== "new") return;
+    if (host !== "new" && host !== "unix") return;
     try {
       term.loadAddon(new window.ImageAddon.ImageAddon(PICTURES));
     } catch (e) {
@@ -184,11 +185,12 @@
   // The newer host counts by grapheme, as this addon does: a flag, a
   // family, a keycap and an emoji with a selector are two cells each. On
   // Windows's own host the Unicode 11 widths above are the closer match,
-  // and the window says once that the newer host did not start.
+  // and the window says once that the newer host did not start. A Unix pty
+  // ("unix") has no host in between, so it counts by grapheme too.
   var hostTold = false;
   function widthsFor(term, host) {
     var why = "The newer console host did not start, so tabs run on the one of Windows. Some emoji can stand one cell off, and pictures do not show.";
-    if (host === "new") {
+    if (host === "new" || host === "unix") {
       try {
         term.loadAddon(new window.UnicodeGraphemesAddon.UnicodeGraphemesAddon());
         term.unicode.activeVersion = "15-graphemes";

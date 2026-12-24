@@ -24,6 +24,11 @@ mdrender = { path = "../../crates/mdrender" }
 # the person started from. The same version as the Agent.
 sha2 = "0.10"
 
+[target.'cfg(unix)'.dependencies]
+# Ends the process group of a closed tab (pty.rs). The version portable-pty
+# already brings.
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 # The file dialog of the Markdown panel (pick.rs) and the start of the
 # browser for a web link (web.rs), and the limit on where a library loads
