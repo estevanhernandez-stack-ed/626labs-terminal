@@ -137,7 +137,7 @@ mod tests {
     fn the_first_tab_waits_for_the_faces_but_not_for_long() {
         let js = packed(include_str!("../ui/main.js"));
         assert!(js.contains(
-            "varfacesOrLate=Promise.race([faces,newPromise(function(go){setTimeout(go,1500);}),]);Promise.all([invoke(\"pty_shells\"),invoke(\"startup_info\"),facesOrLate]).then(function(r){populateShells(r[0]);varinfo=r[1];"
+            "varfacesOrLate=Promise.race([faces,newPromise(function(go){setTimeout(go,1500);}),]);Promise.all([invoke(\"pty_shells\"),invoke(\"startup_info\"),facesOrLate,platformReady]).then(function(r){populateShells(r[0]);varinfo=r[1];"
         ));
         // The one place where the first tab opens.
         assert_eq!(js.matches("invoke(\"startup_info\")").count(), 1);

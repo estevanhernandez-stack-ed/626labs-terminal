@@ -214,7 +214,18 @@ pub fn exit_code() -> Option<i32> {
     CODE.get().copied()
 }
 
+/// True in a launch that asked for a smoke run.
+#[cfg(target_os = "macos")]
+pub fn running() -> bool {
+    run().is_some()
+}
+
 fn end(app: &AppHandle, code: i32) {
+    // The person's clipboard comes back, however the run ended.
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app.run_on_main_thread(crate::smoke_mac::restore);
+    }
     let _ = CODE.set(code);
     app.exit(code);
 }

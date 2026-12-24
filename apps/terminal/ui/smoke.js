@@ -213,6 +213,307 @@
     return n === 1 ? passed("1") : failed(String(n));
   }
 
+  // ---- The window's keys (keys.js).
+
+  // One row: the event's type, its modifiers (c Ctrl, s Shift, a Alt,
+  // m Cmd or Win), its key, and the action. The Windows rows are the
+  // bindings as they were before keys.js, the odd ones too: a tab key does
+  // not look at the Win key, and neither does Alt+Left.
+  var KEYS = {
+    windows: [
+      "keydown cs T new", "keydown cs W close", "keydown c Tab next", "keydown cs Tab prev",
+      "keydown c v paste", "keydown cs C copy", "keydown c c copy-or-interrupt",
+      "keydown cs M panel", "keydown c s save", "keydown c S save",
+      "keydown a ArrowLeft back", "keydown a ArrowRight forward",
+      "keydown csm T new", "keydown cm Tab next", "keydown am ArrowLeft back",
+      "keydown ca T -", "keydown ca v -", "keydown ca Tab -", "keydown cs V -", "keydown cm v -",
+      "keydown cm c -", "keydown c t -", "keydown c w -", "keydown cs S -", "keydown c m -",
+      "keydown as ArrowLeft -", "keydown ca ArrowLeft -", "keydown m t -", "keydown m c -",
+      "keydown m v -", "keydown - Tab -", "keyup c v -", "keypress c c -",
+      "mouseup c - open-path", "mouseup cs - open-path", "mouseup m - -", "mouseup - - -",
+    ],
+    macos: [
+      "keydown m t new", "keydown m w close", "keydown c Tab next", "keydown cs Tab prev",
+      "keydown ms ] next", "keydown ms } next", "keydown ms [ prev", "keydown ms { prev",
+      "keydown m c copy", "keydown m v paste", "keydown ms m panel", "keydown ms M panel",
+      "keydown m s save", "keydown m [ back", "keydown m ] forward",
+      "keydown c c -", "keydown c v -", "keydown cs C -", "keydown cs T -", "keydown cs W -",
+      "keydown cs M -", "keydown c s -", "keydown a ArrowLeft -", "keydown a c -",
+      "keydown ma c -", "keydown mc c -", "keydown m k -", "keydown m f -", "keydown m q -",
+      "keydown ms w -", "keydown ms c -", "keydown m Tab -", "keyup m v -",
+      "mouseup m - open-path", "mouseup c - -", "mouseup - - -",
+    ],
+  };
+
+  function keysStep() {
+    var wrong = [];
+    var count = 0;
+    Object.keys(KEYS).forEach(function (platform) {
+      KEYS[platform].forEach(function (row) {
+        var part = row.split(" ");
+        var mods = part[1];
+        var got = window.Keys.action(
+          {
+            type: part[0],
+            key: part[2],
+            ctrlKey: mods.indexOf("c") !== -1,
+            shiftKey: mods.indexOf("s") !== -1,
+            altKey: mods.indexOf("a") !== -1,
+            metaKey: mods.indexOf("m") !== -1,
+          },
+          platform
+        );
+        count += 1;
+        if ((got || "-") !== part[3]) wrong.push(platform + " " + row + ", got " + got);
+      });
+    });
+    return wrong.length ? failed(wrong.join("; ")) : passed(count + " rows of both tables");
+  }
+
+  function platformStep() {
+    var word = window.Keys.platform;
+    var mac = navigator.platform.indexOf("Mac") === 0;
+    return word === (mac ? "macos" : "windows") ? passed(word) : failed(word);
+  }
+
+  function cellStep(tab) {
+    var screen = tab.term.element.querySelector(".xterm-screen");
+    var wide = screen.offsetWidth / tab.term.cols;
+    var high = screen.offsetHeight / tab.term.rows;
+    var said = Math.round(wide * 100) / 100 + "x" + Math.round(high * 100) / 100 + " px";
+    return Math.round(high) === 18 ? passed(said) : failed(said);
+  }
+
+  // ---- Copy and paste, by real key presses (smoke_mac.rs), so a Cmd key
+  // goes the way of a person's: the page first, then the menu.
+
+  var noClipboard = null; // why the clipboard steps are skipped
+
+  function clip(op, value) {
+    return invoke("smoke_clipboard", { op: op, value: value });
+  }
+
+  function press(key) {
+    return invoke("smoke_key", { key: key });
+  }
+
+  // True when `read` (a value or a promise of one) is true within `ms`.
+  function eventually(read, ms) {
+    var end = Date.now() + ms;
+    function look() {
+      return Promise.resolve(read()).then(function (got) {
+        if (got) return true;
+        if (Date.now() >= end) return false;
+        return pause(50).then(look);
+      });
+    }
+    return look();
+  }
+
+  function clipboardIs(value) {
+    return eventually(function () {
+      return clip("read").then(function (now) {
+        return now === value;
+      });
+    }, 3000);
+  }
+
+  function skippable(run) {
+    return function (tab) {
+      if (noClipboard) return passed("skipped: " + noClipboard);
+      return run(tab);
+    };
+  }
+
+  function focusNote() {
+    return document.hasFocus() ? "" : " (the window is not in front)";
+  }
+
+  // What the shell was sent while `run` ran.
+  function typedDuring(tab, run) {
+    var typed = [];
+    var watch = tab.term.onData(function (data) {
+      typed.push(data);
+    });
+    return run().then(function (r) {
+      watch.dispose();
+      return { result: r, typed: typed.join("") };
+    });
+  }
+
+  // Cmd+C with a selection copies it, with none leaves the clipboard, and
+  // neither it nor a Cmd key with no action types into the shell.
+  function copyStep(tab) {
+    var term = tab.term;
+    var y = rows(term)
+      .map(function (l) {
+        return l.trim();
+      })
+      .indexOf(WANTED);
+    if (y === -1) return failed("no line " + WANTED + " to select");
+    return typedDuring(tab, function () {
+      var copied = false;
+      var kept = false;
+      term.focus();
+      term.selectLines(y, y);
+      return clip("text", "smoke-before")
+        .then(function () {
+          return press("c");
+        })
+        .then(function () {
+          return clipboardIs(WANTED);
+        })
+        .then(function (ok) {
+          copied = ok;
+          term.clearSelection();
+          return clip("text", "smoke-before");
+        })
+        .then(function () {
+          return press("c");
+        })
+        .then(function () {
+          return press("k");
+        })
+        .then(function () {
+          return pause(500);
+        })
+        .then(function () {
+          return clipboardIs("smoke-before");
+        })
+        .then(function (ok) {
+          kept = ok;
+          return { copied: copied, kept: kept };
+        });
+    }).then(function (got) {
+      var said =
+        "Cmd+C copied the selection: " + got.result.copied +
+        ", with none the clipboard stayed: " + got.result.kept +
+        ", bytes to the shell: " + got.typed.length;
+      var ok = got.result.copied && got.result.kept && got.typed.length === 0;
+      return ok ? passed(said) : failed(said + focusNote());
+    });
+  }
+
+  function pasteStep(tab) {
+    var term = tab.term;
+    var text = "smoke-paste-626";
+    function times() {
+      return rows(term).join("\n").split(text).length - 1;
+    }
+    term.focus();
+    tab.pasted = null;
+    return clip("text", text)
+      .then(function () {
+        return press("v");
+      })
+      .then(function () {
+        return eventually(function () {
+          return tab.pasted === "text" && times() > 0;
+        }, 5000);
+      })
+      .then(function (came) {
+        // Time for a second paste to show itself.
+        return pause(400).then(function () {
+          var said = "Cmd+V gave " + tab.pasted + ", the text stands " + times() + " time(s) in the tab";
+          // Ctrl+U: the line is not run.
+          term.input("\x15", true);
+          return came && times() <= 1 ? passed(said) : failed(said + focusNote());
+        });
+      });
+  }
+
+  // An image alone: the paste event still comes, and the shell gets Ctrl+V.
+  function pasteImageStep(tab) {
+    var term = tab.term;
+    term.focus();
+    tab.pasted = null;
+    return clip("image")
+      .then(function () {
+        return press("v");
+      })
+      .then(function () {
+        return eventually(function () {
+          return tab.pasted === "image";
+        }, 5000);
+      })
+      .then(function (came) {
+        // zsh takes the next key as it is after Ctrl+V: give it one, then
+        // clear the line.
+        term.input("x", true);
+        term.input("\x15", true);
+        return came ? passed("Cmd+V with an image alone sent Ctrl+V") : failed(String(tab.pasted) + focusNote());
+      });
+  }
+
+  // A text box like the panel's: Cmd+V and Cmd+C are the system's there.
+  function textBoxStep(tab) {
+    var box = document.createElement("textarea");
+    var text = "smoke-box-626";
+    document.body.appendChild(box);
+    box.focus();
+    return typedDuring(tab, function () {
+      var got = { pasted: false, copied: false };
+      return clip("text", text)
+        .then(function () {
+          return press("v");
+        })
+        .then(function () {
+          return eventually(function () {
+            return box.value === text;
+          }, 5000);
+        })
+        .then(function (ok) {
+          got.pasted = ok;
+          box.select();
+          return clip("text", "smoke-before");
+        })
+        .then(function () {
+          return press("c");
+        })
+        .then(function () {
+          return clipboardIs(text);
+        })
+        .then(function (ok) {
+          got.copied = ok;
+          return got;
+        });
+    }).then(function (all) {
+      box.remove();
+      tab.term.focus();
+      var said =
+        "Cmd+V pasted: " + all.result.pasted + ", Cmd+C copied: " + all.result.copied +
+        ", bytes to the shell: " + all.typed.length;
+      var ok = all.result.pasted && all.result.copied && all.typed.length === 0;
+      return ok ? passed(said) : failed(said + focusNote());
+    });
+  }
+
+  // Cmd+T and Cmd+W as keys: the menu takes neither.
+  function shortcutStep(tab) {
+    tab.term.focus();
+    return press("t")
+      .then(function () {
+        return eventually(function () {
+          return page.tabs().length === 2 && ready(page.tabs()[1]);
+        }, 10000);
+      })
+      .then(function (opened) {
+        // With no second tab Cmd+W would close the last one, and the
+        // window with it, before the result is sent.
+        if (!opened) return failed("Cmd+T opened no tab" + focusNote());
+        return press("w")
+          .then(function () {
+            return eventually(function () {
+              return page.tabs().length === 1;
+            }, 5000);
+          })
+          .then(function (closed) {
+            var said = "Cmd+T opened a tab: " + opened + ", Cmd+W closed it: " + closed;
+            return closed ? passed(said) : failed(said + focusNote());
+          });
+      });
+  }
+
   function send() {
     if (sent) return;
     sent = true;
@@ -232,6 +533,12 @@
     }, 15000)
       .then(function (up) {
         first = up ? page.tabs()[0] : null;
+        return step("platform", platformStep);
+      })
+      .then(function () {
+        return step("keys", keysStep);
+      })
+      .then(function () {
         return step("faces", facesStep);
       })
       .then(function () {
@@ -241,7 +548,39 @@
         return step("host", onFirst(hostStep));
       })
       .then(function () {
+        return step("cell", onFirst(cellStep));
+      })
+      .then(function () {
         return step("echo", onFirst(echoStep));
+      })
+      .then(function () {
+        if (!window.Keys.isMac()) {
+          noClipboard = "the key presses are for macOS";
+          return;
+        }
+        return clip("keep").then(function (kept) {
+          if (kept === null) noClipboard = "the clipboard holds something that is not plain text";
+        });
+      })
+      .then(function () {
+        return step("copy", onFirst(skippable(copyStep)));
+      })
+      .then(function () {
+        return step("paste", onFirst(skippable(pasteStep)));
+      })
+      .then(function () {
+        return step("paste-image", onFirst(skippable(pasteImageStep)));
+      })
+      .then(function () {
+        return step("text-box", onFirst(skippable(textBoxStep)));
+      })
+      .then(function () {
+        if (window.Keys.isMac()) return clip("restore").catch(function () {});
+      })
+      .then(function () {
+        return step("shortcuts", onFirst(function (tab) {
+          return window.Keys.isMac() ? shortcutStep(tab) : passed("skipped: macOS only");
+        }));
       })
       .then(function () {
         return step("second-tab", onFirst(secondTabStep));

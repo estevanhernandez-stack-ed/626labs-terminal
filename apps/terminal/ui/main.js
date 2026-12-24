@@ -404,51 +404,21 @@
     activate(tabs[(i + delta + tabs.length) % tabs.length]);
   }
 
-  function isTabKey(e) {
-    if (e.type !== "keydown" || !e.ctrlKey || e.altKey) return null;
-    var k = e.key.toLowerCase();
-    if (e.shiftKey && k === "t") return "new";
-    if (e.shiftKey && k === "w") return "close";
-    if (e.key === "Tab") return e.shiftKey ? "prev" : "next";
-    return null;
-  }
-
-  // Ctrl+V alone. Rust picks what the shell gets for it (paste.rs).
-  function isPasteKey(e) {
-    return (
-      e.type === "keydown" &&
-      e.ctrlKey &&
-      !e.altKey &&
-      !e.shiftKey &&
-      !e.metaKey &&
-      e.key.toLowerCase() === "v"
-    );
-  }
-
-  // Ctrl+C or Ctrl+Shift+C. Which of them copies is decided at the key.
-  function isCKey(e, shift) {
-    return (
-      e.type === "keydown" &&
-      e.ctrlKey &&
-      e.shiftKey === shift &&
-      !e.altKey &&
-      !e.metaKey &&
-      e.key.toLowerCase() === "c"
-    );
-  }
+  // The actions of the window that a shell must not get (keys.js).
+  var TAB_ACTIONS = ["new", "close", "next", "prev"];
 
   // Copies the selected text of a tab. xterm answers the page's own copy
   // event with its selection; the clipboard call is for a web view that
   // refuses that command. With nothing selected the clipboard stays as it
-  // is. The selection is cleared after, so the next Ctrl+C is the
-  // interrupt again.
+  // is. On Windows the selection is cleared after, so the next Ctrl+C is
+  // the interrupt again. On macOS it stays, as in every Mac terminal.
   function copySelection(term) {
     if (!term.hasSelection()) return;
     var text = term.getSelection();
     if (!document.execCommand("copy") && navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).catch(function () {});
     }
-    term.clearSelection();
+    if (!window.Keys.isMac()) term.clearSelection();
   }
 
   function runKey(which) {
@@ -517,7 +487,7 @@
     var closeEl = document.createElement("button");
     closeEl.type = "button";
     closeEl.className = "tab-close";
-    closeEl.title = "Close tab (Ctrl+Shift+W)";
+    closeEl.title = "Close tab (" + window.Keys.hint("close") + ")";
     closeEl.setAttribute("aria-label", "Close tab");
     closeEl.textContent = "\u00d7";
     var progressEl = document.createElement("span");
@@ -614,10 +584,14 @@
 
     // Let the tab shortcuts through to the window instead of the shell.
     term.attachCustomKeyEventHandler(function (e) {
+      var what = window.Keys.of(e);
+      // On macOS the web view and the Edit menu paste by themselves, and
+      // the paste event below decides what the shell gets.
+      if (what === "paste" && window.Keys.isMac()) return false;
       // Ctrl+V goes to Rust, which sends the shell Ctrl+V as always, or
       // the image key when the clipboard holds a screenshot. The web view
       // must not paste by itself: the text would arrive twice.
-      if (isPasteKey(e)) {
+      if (what === "paste") {
         e.preventDefault();
         attention(tab, "touched");
         touch(tab);
@@ -628,15 +602,40 @@
       }
       // Ctrl+Shift+C copies. Ctrl+C copies too while text is selected, as in
       // Windows Terminal, and is the shell's interrupt at any other time.
-      // Copy is not typing: nothing goes to the shell, and the tab's marks
-      // stay as they are.
-      if (isCKey(e, true) || (isCKey(e, false) && term.hasSelection())) {
+      // On macOS Cmd+C copies and Ctrl+C is always the interrupt. Copy is
+      // not typing: nothing goes to the shell, and the tab's marks stay as
+      // they are.
+      if (what === "copy" || (what === "copy-or-interrupt" && term.hasSelection())) {
         e.preventDefault();
         copySelection(term);
         return false;
       }
-      return isTabKey(e) === null;
+      if (TAB_ACTIONS.indexOf(what) !== -1) return false;
+      // macOS: a Cmd key types nothing into the shell. It is not held back
+      // from the menu.
+      return !(window.Keys.isMac() && e.type === "keydown" && e.metaKey);
     });
+    // A paste on macOS (Cmd+V or Edit, Paste) is taken here, before xterm
+    // sees it. Rust says what the clipboard holds (paste.rs): text goes in
+    // as xterm pastes it, and an image alone sends the shell Ctrl+V.
+    host.addEventListener(
+      "paste",
+      function (e) {
+        if (!window.Keys.isMac()) return;
+        e.preventDefault();
+        e.stopPropagation();
+        var text = e.clipboardData ? e.clipboardData.getData("text/plain") : "";
+        attention(tab, "touched");
+        touch(tab);
+        if (tab.id === null || tab.exited) return;
+        invoke("pty_paste", { id: tab.id }).then(function (kind) {
+          if (tab.closed || tab.exited) return;
+          if (kind === "text" && text) term.paste(text);
+          tab.pasted = kind;
+        });
+      },
+      true
+    );
     // The person typed into this shell: never auto-close it.
     term.onData(function (data) {
       touch(tab);
@@ -956,8 +955,8 @@
   document.addEventListener(
     "keydown",
     function (e) {
-      var which = isTabKey(e);
-      if (which !== null) {
+      var which = window.Keys.of(e);
+      if (TAB_ACTIONS.indexOf(which) !== -1) {
         e.preventDefault();
         e.stopPropagation();
         runKey(which);
@@ -1185,6 +1184,28 @@
   }
   var faces = loadFaces();
   faces.then(facesCame);
+  // WebKit takes a tab's line height from the first family in its list, even
+  // though "Styled Letters" holds no plain character, so a row was 16 px and
+  // not 18. A face for the space, from the tab's own font, makes that family
+  // give the tab font's height. On macOS alone: the engine of Windows does
+  // this right.
+  function macCellFace() {
+    if (!window.Keys.isMac() || !window.FontFace) return null;
+    var space = new window.FontFace("Styled Letters", 'url("vendor/JetBrainsMono-Regular.woff2")', {
+      unicodeRange: "U+20",
+    });
+    document.fonts.add(space);
+    return space.load().then(facesCame, function () {
+      /* rows stay 16 px */
+    });
+  }
+  var platformReady = window.Keys.ready.then(function () {
+    if (window.Keys.isMac()) {
+      document.getElementById("new-tab").title = "New tab (" + window.Keys.hint("new") + ")";
+    }
+    return macCellFace();
+  });
+  listening.push(platformReady);
   var facesOrLate = Promise.race([
     faces,
     new Promise(function (go) {
@@ -1192,7 +1213,7 @@
     }),
   ]);
 
-  Promise.all([invoke("pty_shells"), invoke("startup_info"), facesOrLate]).then(
+  Promise.all([invoke("pty_shells"), invoke("startup_info"), facesOrLate, platformReady]).then(
     function (r) {
       populateShells(r[0]);
       var info = r[1];

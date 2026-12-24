@@ -43,7 +43,7 @@
     var status = el("span", "doc-edit-status");
     status.setAttribute("role", "status");
     var saveBtn = button("doc-edit-save", "Save");
-    saveBtn.title = "Save (Ctrl+S)";
+    saveBtn.title = "Save (" + window.Keys.hint("save") + ")";
     saveBtn.disabled = true;
     var doneBtn = button("", "Done");
     doneBtn.title = "Back to the formatted text";
@@ -347,7 +347,7 @@
       leave(parts.done);
     });
     wrap.addEventListener("keydown", function (e) {
-      if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && e.key.toLowerCase() === "s") {
+      if (window.Keys.of(e) === "save") {
         e.preventDefault();
         e.stopPropagation();
         if (ask.hidden && unsaved()) save(null);
