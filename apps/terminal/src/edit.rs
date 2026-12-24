@@ -428,5 +428,8 @@ impl Closing {
 #[cfg(all(test, windows))]
 mod tests;
 
+#[cfg(test)]
+mod pin_tests;
+
 #[cfg(all(test, unix))]
 mod unix_tests;
