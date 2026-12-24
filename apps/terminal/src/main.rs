@@ -13,6 +13,7 @@ mod gpu;
 mod host;
 mod letters;
 mod mdv;
+mod menu;
 mod paste;
 mod paths;
 mod pick;

@@ -151,8 +151,9 @@ mod tests {
         assert!(js.contains(
             "functionisPasteKey(e){return(e.type===\"keydown\"&&e.ctrlKey&&!e.altKey&&!e.shiftKey&&!e.metaKey&&e.key.toLowerCase()===\"v\");}"
         ));
+        assert!(js.contains("if(isPasteKey(e)){e.preventDefault();pasteKey(tab);returnfalse;}"));
         assert!(js.contains(
-            "if(isPasteKey(e)){e.preventDefault();attention(tab,\"touched\");touch(tab);if(tab.id!==null&&!tab.exited){invoke(\"pty_paste_key\",{id:tab.id});}returnfalse;}"
+            "functionpasteKey(tab){attention(tab,\"touched\");touch(tab);if(tab.id!==null&&!tab.exited){invoke(\"pty_paste_key\",{id:tab.id});}}"
         ));
         assert_eq!(js.matches("pty_paste_key").count(), 1);
     }
