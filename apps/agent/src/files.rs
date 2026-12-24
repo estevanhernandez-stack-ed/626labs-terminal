@@ -59,6 +59,24 @@ pub fn write(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     file.write_all(contents.as_ref())
 }
 
+/// Writes a file that is not there yet. A file or a link of that name is an
+/// error and stays as it is.
+#[cfg(windows)]
+pub fn write_new(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
+    use std::io::Write;
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    file.write_all(contents.as_ref())
+}
+
+/// Writes a file that is not there yet, with mode 0600. A file or a link of
+/// that name is an error and stays as it is.
+#[cfg(unix)]
+pub fn write_new(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
+    use std::io::Write;
+    let mut file = open(OpenOptions::new().write(true).create_new(true), path)?;
+    file.write_all(contents.as_ref())
+}
+
 /// Opens a file to add to its end, making it when it is missing.
 #[cfg(windows)]
 pub fn append(path: &Path) -> io::Result<File> {

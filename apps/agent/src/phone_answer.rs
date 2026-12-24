@@ -26,6 +26,7 @@ use p256::pkcs8::DecodePublicKey;
 use serde_json::{json, Value};
 
 use crate::activity_log::{ActivityLog, CommandId, Event};
+use crate::lane::Lane;
 use crate::pairing::LabLine;
 use crate::phone_crypto::{fields, random_bytes};
 use crate::phones::{call_lab, Phones};
@@ -155,6 +156,7 @@ pub struct Waiting {
 }
 
 pub struct PhoneAnswers {
+    lane: Lane,
     phones: Arc<Phones>,
     lab: LabLine,
     machine_name: Box<dyn Fn() -> String + Send + Sync>,
@@ -172,12 +174,14 @@ struct Open {
 
 impl PhoneAnswers {
     pub fn new(
+        lane: Lane,
         phones: Arc<Phones>,
         lab: LabLine,
         machine_name: Box<dyn Fn() -> String + Send + Sync>,
         log: Option<Arc<ActivityLog>>,
     ) -> Arc<Self> {
         Arc::new(Self {
+            lane,
             phones,
             lab,
             machine_name,
@@ -200,7 +204,7 @@ impl PhoneAnswers {
         deadline: Instant,
         accept: Accept,
     ) -> Option<Waiting> {
-        if request.keyboard_only() {
+        if !self.lane.may_call_lab() || request.keyboard_only() {
             return None;
         }
         let machine_id = self.phones.machine_id();
@@ -251,6 +255,9 @@ impl PhoneAnswers {
         stopped: &mpsc::Receiver<()>,
         accept: &Accept,
     ) {
+        if !self.lane.may_call_lab() {
+            return;
+        }
         let id = &open.request.command_id;
         let mut stored = false;
         let mut puts = 0;
@@ -514,6 +521,7 @@ pub mod fake {
     pub fn answers(phones: Arc<Phones>, lab: &Arc<Lab>) -> Arc<PhoneAnswers> {
         let line = Arc::clone(lab);
         PhoneAnswers::new(
+            crate::lane::Lane::Lab,
             phones,
             Box::new(move || Some(line.clone() as Arc<dyn MachineTransport>)),
             Box::new(|| "Desk".into()),

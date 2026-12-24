@@ -187,3 +187,31 @@ If the Lab is down, nothing arrives and nothing runs.
 | The phone says "The Lab does not know this phone any more." | The phone was revoked. Tap **Forget everything on this phone**, then connect and pair again. |
 | A phone in **Phones** shows "Revoked in the dashboard." | Remove it, then pair it again here. |
 | No request on the phone | Open the app once: it asks the Lab when it opens. Check that notifications are on. |
+
+## 9. Work lane
+
+A work machine is local only. The Agent on it never enrolls and never calls the Lab. This is for any machine that belongs to an employer: do not connect one.
+
+**What works:** Sessions, Reports, Recipes, Settings, Missed, the link to the Terminal, start at login and the update check. The update check asks GitHub for a new release, not the Lab. On macOS the Agent does not yet start sessions or check for updates.
+
+**What is off:** enrollment, the connection to the Lab, commands from the Lab, phone pairing and phone approval, and late answers. **Status** reads "Local only", and so does the tray or menu bar tooltip.
+
+**Set it before the first start.** Make the file by hand, before you run the installer on Windows (Setup starts the Agent). On macOS:
+
+```sh
+(umask 077; mkdir -p ~/.626labs/agent)
+(umask 077; printf '%s' '{"version":1,"lane":"local"}' > ~/.626labs/agent/lane.json)
+```
+
+On Windows, in PowerShell:
+
+```powershell
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.626labs\agent" | Out-Null
+Set-Content -NoNewline -Encoding ascii "$env:USERPROFILE\.626labs\agent\lane.json" '{"version":1,"lane":"local"}'
+```
+
+A Mac with no file asks on its first start: **Keep this Mac local** or **Connect this Mac to the Lab**. Until you answer, it is local. A choice of the Lab starts with the next start of the Agent. Windows does not ask.
+
+**Remote reach** in this lane is Claude Code Remote Control: start a session and follow it in the Claude app. On Windows, start it from **Sessions**. On macOS, run `claude remote-control` in a Terminal tab. The lane covers the Agent only: Claude Code and its connectors make their own connections.
+
+**To leave the lane**, quit the Agent, remove `lane.json` from the Agent home and start the Agent again. The app has no switch for this. A file that the Agent cannot read as one of the two forms also means local.

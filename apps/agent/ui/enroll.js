@@ -38,6 +38,9 @@
         text.textContent = 'Enrollment failed: ' + v.reason + '.';
         start.hidden = false; reset.hidden = false;
         break;
+      case 'localOnly':
+        text.textContent = 'Local only.';
+        break;
     }
   }
 

@@ -19,6 +19,7 @@ pub mod enrollment;
 pub mod files;
 pub mod identity;
 pub mod keystore;
+pub mod lane;
 pub mod machine_call;
 pub mod menu_package;
 pub mod missed;
@@ -53,7 +54,6 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use connection::{Connection, ConnectionView, Executor, Finished, RefuseAll, Timing};
 use enroll_flow::{EnrollFlow, EnrollView};
-use identity::KeyStore;
 use question::{PendingQuestion, QuestionBox};
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
@@ -134,21 +134,22 @@ impl ConnectionSlot {
 fn connect(app: &AppHandle, home: &Path) {
     let slot = app.state::<ConnectionSlot>();
     slot.stop();
-    let Some((machine, key)) = machine_and_key(app, home) else {
+    let lane = *app.state::<lane::Lane>();
+    if !lane.may_call_lab() {
+        tray::set_status(app, lane::TRAY_LOCAL);
+        return;
+    }
+    let Some(transport) = app.try_state::<lane::Line>().and_then(|l| l.open()) else {
         tray::set_status(app, "Not enrolled");
         return;
     };
-    let transport = Arc::new(machine_call::HttpsMachine::new(
-        enrollment::LAB_BASE_URL,
-        machine.machine_id,
-        key,
-    ));
     let executor = executor_for(app);
     let log = app
         .try_state::<Arc<ActivityLog>>()
         .map(|l| Arc::clone(l.inner()));
     let handle = app.clone();
     let c = Connection::new(
+        lane,
         transport,
         executor,
         log,
@@ -172,28 +173,6 @@ fn connect(app: &AppHandle, home: &Path) {
     }
     c.start();
     *slot.0.lock().unwrap() = Some(c);
-}
-
-/// The machine's record and its key, when both are here. The key is read only
-/// for a machine that has a record.
-fn machine_and_key(
-    app: &AppHandle,
-    home: &Path,
-) -> Option<(enrollment::MachineRecord, identity::MachineKey)> {
-    let machine = enrollment::load_machine(home)?;
-    let store = app.try_state::<Arc<dyn KeyStore>>()?;
-    let key = store.load().ok()??;
-    Some((machine, key))
-}
-
-/// A signed line to the Lab, when both the machine id and the key are here.
-fn machine_line(app: &AppHandle, home: &Path) -> Option<Arc<dyn machine_call::MachineTransport>> {
-    let (machine, key) = machine_and_key(app, home)?;
-    Some(Arc::new(machine_call::HttpsMachine::new(
-        enrollment::LAB_BASE_URL,
-        machine.machine_id,
-        key,
-    )))
 }
 
 /// The four actions when the policy loaded; otherwise refuse everything.
@@ -365,14 +344,24 @@ fn phones_list(phones: State<'_, Arc<phones::Phones>>) -> phones::PhonesView {
 #[tauri::command]
 fn phones_remove(
     id: String,
+    lane: State<'_, lane::Lane>,
     phones: State<'_, Arc<phones::Phones>>,
 ) -> Result<phones::PhonesView, String> {
+    if !lane.may_call_lab() {
+        return Err(lane::LOCAL_ONLY.into());
+    }
     phones.remove(&id)?;
     Ok(phones.view())
 }
 
 #[tauri::command]
-fn phones_remove_all(phones: State<'_, Arc<phones::Phones>>) -> Result<phones::PhonesView, String> {
+fn phones_remove_all(
+    lane: State<'_, lane::Lane>,
+    phones: State<'_, Arc<phones::Phones>>,
+) -> Result<phones::PhonesView, String> {
+    if !lane.may_call_lab() {
+        return Err(lane::LOCAL_ONLY.into());
+    }
     phones.remove_all()?;
     Ok(phones.view())
 }
@@ -434,17 +423,19 @@ fn send_late_answer(command_id: String, text: String, app: AppHandle) -> Result<
         return Err("Missed is not available.".into());
     };
     let m = Arc::clone(m.inner());
+    let lane = *app.state::<lane::Lane>();
+    if !lane.may_call_lab() {
+        return Err(lane::LOCAL_ONLY.into());
+    }
     let clean = m
         .check_late(&command_id, &text, missed::now_ms())
         .map_err(|r| r.words().to_owned())?;
-    let home = app.state::<AgentHome>().0.clone();
-    let Some((machine, key)) = machine_and_key(&app, &home) else {
+    let Some(lab) = app.try_state::<lane::Line>().and_then(|l| l.open()) else {
         return Err("This machine is not enrolled.".into());
     };
-    let lab = machine_call::HttpsMachine::new(enrollment::LAB_BASE_URL, machine.machine_id, key);
     let log = app.try_state::<Arc<ActivityLog>>();
     let id = activity_log::CommandId::new(&command_id);
-    match missed::send_late(&lab, &command_id, &clean) {
+    match missed::send_late(lab.as_ref(), &command_id, &clean) {
         Ok(()) => {
             m.set_state(&command_id, missed::ANSWERED);
             tray::set_missed(&app, m.open_count());
@@ -728,10 +719,15 @@ fn start_enrollment(flow: State<'_, Arc<EnrollFlow>>) -> EnrollView {
 
 #[tauri::command]
 fn reset_enrollment(
+    lane: State<'_, lane::Lane>,
     flow: State<'_, Arc<EnrollFlow>>,
     slot: State<'_, ConnectionSlot>,
     app: AppHandle,
 ) -> EnrollView {
+    // A local machine's key and phones are not touched.
+    if !lane.may_call_lab() {
+        return flow.view();
+    }
     // Stop using the key before it is wiped.
     slot.stop();
     // The phones were paired with the old machine id.
@@ -739,6 +735,43 @@ fn reset_enrollment(
     let _ = app.state::<Arc<phones::Phones>>().remove_all();
     tray::set_status(&app, "Not enrolled");
     flow.reset()
+}
+
+/// What the Status view says about the lane.
+#[tauri::command]
+fn lane_status(chooser: State<'_, lane::Chooser>) -> lane::LaneView {
+    chooser.view()
+}
+
+/// The click on the first-run question. Only the main window may ask, and the
+/// chooser takes it only while this process has no lane.
+#[tauri::command]
+fn choose_lane(
+    choice: lane::Choice,
+    window: tauri::WebviewWindow,
+    chooser: State<'_, lane::Chooser>,
+) -> Result<lane::LaneView, String> {
+    if window.label() != "main" {
+        return Err("Only the Status view can choose the lane.".into());
+    }
+    chooser.record_choice(choice).map_err(str::to_owned)
+}
+
+/// The real key store and the real Lab transports, made for the Lab lane
+/// only. This is the one place that makes them, and start-up calls it once.
+fn start_parts(lane: lane::Lane) -> lane::Parts {
+    lane::wire(lane, || lane::Parts {
+        secrets: keystore::system_store(),
+        lab: Arc::new(enrollment::HttpsLab::new(lane, enrollment::LAB_BASE_URL)),
+        dial: Arc::new(move |machine_id, key| {
+            Arc::new(machine_call::HttpsMachine::new(
+                lane,
+                enrollment::LAB_BASE_URL,
+                machine_id,
+                key,
+            ))
+        }),
+    })
 }
 
 /// Starts the Agent.
@@ -790,40 +823,15 @@ pub fn run() {
                         .with_log(Arc::clone(&log));
                     app.manage(Arc::new(s));
                 }
-                // The one place that makes the real store.
-                let secrets = keystore::system_store();
-                let key_store: Arc<dyn KeyStore> =
-                    Arc::new(identity::MachineStore::new(secrets.clone()));
-                app.manage(Arc::clone(&key_store));
-                let id_home = home.clone();
-                let phones = phones::Phones::new(
-                    home.clone(),
-                    Arc::new(phones::SealStore::new(secrets)),
-                    Box::new(move || {
-                        enrollment::load_machine(&id_home)
-                            .map(|m| m.machine_id)
-                            .unwrap_or_default()
-                    }),
-                    Some(Arc::clone(&log)),
-                );
-                let (lab_app, lab_home) = (app.handle().clone(), home.clone());
-                app.manage(pairing::PairFlow::new(
-                    Arc::clone(&phones),
-                    Box::new(move || machine_line(&lab_app, &lab_home)),
-                ));
-                let (answer_home, name_home) = (home.clone(), home.clone());
-                let answer_app = app.handle().clone();
-                app.manage(phone_answer::PhoneAnswers::new(
-                    Arc::clone(&phones),
-                    Box::new(move || machine_line(&answer_app, &answer_home)),
-                    Box::new(move || {
-                        enrollment::load_machine(&name_home)
-                            .map(|m| m.name)
-                            .unwrap_or_default()
-                    }),
-                    Some(Arc::clone(&log)),
-                ));
-                app.manage(phones);
+                // Read once. Nothing changes it while the Agent runs.
+                let lane = lane::at_start(&home);
+                app.manage(lane);
+                app.manage(lane::Chooser::new(lane, home.clone()));
+                let flows = lane::flows(lane, &home, start_parts(lane), Some(Arc::clone(&log)));
+                app.manage(flows.line);
+                app.manage(flows.pair);
+                app.manage(flows.answers);
+                app.manage(flows.phones);
                 app.manage(log);
                 app.manage(Arc::new(missed::Missed::new(home.clone())));
                 app.manage(AgentHome(home.clone()));
@@ -832,11 +840,7 @@ pub fn run() {
                     let loaded = policy::load_or_create(&home, std::path::Path::new(&profile));
                     app.manage(Arc::new(RwLock::new(loaded)));
                 }
-                let flow = EnrollFlow::new(
-                    home.clone(),
-                    key_store,
-                    Arc::new(enrollment::HttpsLab::new(enrollment::LAB_BASE_URL)),
-                );
+                let flow = flows.enroll;
                 let (handle, hook_home) = (app.handle().clone(), home.clone());
                 flow.set_on_enrolled(Box::new(move || connect(&handle, &hook_home)));
                 app.manage(flow);
@@ -912,7 +916,9 @@ pub fn run() {
             pair_status,
             pair_start,
             pair_cancel,
-            pair_confirm
+            pair_confirm,
+            lane_status,
+            choose_lane
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {

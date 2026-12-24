@@ -20,7 +20,16 @@
     <main>
       <section id="status" data-view>
         <h1>Status</h1>
+        <div id="lane-ask" class="card" hidden>
+          <p>Do not connect a machine that belongs to an employer.</p>
+          <div class="actions">
+            <button id="lane-local" type="button" class="quiet">Keep this Mac local</button>
+            <button id="lane-lab" type="button" class="quiet">Connect this Mac to the Lab</button>
+          </div>
+          <p id="lane-msg" class="help" role="status" hidden></p>
+        </div>
         <p id="enroll-text">Checking enrollment.</p>
+        <p id="lane-text" role="status" hidden></p>
         <p id="conn-text" hidden></p>
         <p id="enroll-code" class="code" hidden></p>
         <p id="enroll-help" class="help" hidden>
@@ -150,6 +159,7 @@
       <section id="phones" data-view hidden>
         <h1>Phones</h1>
         <p class="help">A paired phone can approve a request once, or deny it, with your fingerprint. It cannot give a timed approval or approve a command that asks for admin rights. Pair each phone here, at this machine. The Lab cannot add one.</p>
+        <p id="ph-local" class="help" hidden></p>
         <p id="ph-damaged" class="help" role="status" hidden>phones.json could not be trusted, so no phone is paired. Remove all deletes the file.</p>
         <p id="ph-none" class="help">No phones paired.</p>
         <ul id="ph-list" class="reports"></ul>
@@ -210,6 +220,7 @@
       </section>
     </main>
     <script src="views.js"></script>
+    <script src="lane.js"></script>
     <script src="enroll.js"></script>
     <script src="question.js"></script>
     <script src="approvals.js"></script>

@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::activity_log::{ActivityLog, CommandId, CommandKind, Event, Outcome};
+use crate::lane::Lane;
 use crate::machine_call::MachineTransport;
 use crate::run_result::RunResults;
 
@@ -333,6 +334,7 @@ pub type OnChange = Box<dyn Fn(&ConnectionView) + Send + Sync>;
 
 /// The running loop for one enrolled machine.
 pub struct Connection {
+    lane: Lane,
     transport: Arc<dyn MachineTransport>,
     executor: Arc<dyn Executor>,
     log: Option<Arc<ActivityLog>>,
@@ -352,7 +354,10 @@ pub struct Connection {
 }
 
 impl Connection {
+    // The lane is first and has no default: a loop cannot be made without one.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
+        lane: Lane,
         transport: Arc<dyn MachineTransport>,
         executor: Arc<dyn Executor>,
         log: Option<Arc<ActivityLog>>,
@@ -362,6 +367,7 @@ impl Connection {
         results: Option<Arc<RunResults>>,
     ) -> Arc<Self> {
         Arc::new(Self {
+            lane,
             transport,
             executor,
             log,
@@ -427,6 +433,9 @@ impl Connection {
 
     /// Starts the loop on its own thread.
     pub fn start(self: &Arc<Self>) {
+        if !self.lane.may_call_lab() {
+            return;
+        }
         let me = Arc::clone(self);
         std::thread::spawn(move || me.run());
     }
@@ -461,7 +470,10 @@ impl Connection {
         }
     }
 
-    fn run(self: Arc<Self>) {
+    pub(crate) fn run(self: Arc<Self>) {
+        if !self.lane.may_call_lab() {
+            return;
+        }
         self.set_view(ConnectionView::Connecting);
         let mut last_heartbeat: Option<Instant> = None;
         let mut attempt: u32 = 0;
@@ -516,6 +528,9 @@ impl Connection {
     }
 
     fn call(&self, tool: &str, body: &Value) -> Result<Value, CallError> {
+        if !self.lane.may_call_lab() {
+            return Err(CallError::Retry);
+        }
         match self.transport.call(tool, body) {
             Ok((200, json)) => Ok(json),
             Ok((403, _)) => Err(CallError::Revoked),
@@ -562,6 +577,9 @@ impl Connection {
     /// Reports an outcome, with a few quick retries. A refusal from the Lab
     /// (a 400, such as a lease taken by another machine) is final.
     fn complete(&self, id: &str, status: &str, response: &str) {
+        if !self.lane.may_call_lab() {
+            return;
+        }
         let body = json!({ "commandId": id, "status": status, "response": response });
         for attempt in 1..=3u32 {
             match self.transport.call("complete_ide_command", &body) {
@@ -681,7 +699,16 @@ mod tests {
     }
 
     fn connect(lab: &Arc<FakeLab>, exec: Arc<dyn Executor>, finished: Finished) -> Arc<Connection> {
-        let c = Connection::new(lab.clone(), exec, None, finished, fast(), None, None);
+        let c = Connection::new(
+            Lane::Lab,
+            lab.clone(),
+            exec,
+            None,
+            finished,
+            fast(),
+            None,
+            None,
+        );
         c.start();
         c
     }
@@ -742,6 +769,7 @@ mod tests {
     fn a_quiet_machine_polls_slowly() {
         let lab = Arc::new(FakeLab::default());
         let c = Connection::new(
+            Lane::Lab,
             lab.clone(),
             Arc::new(RefuseAll),
             None,
@@ -766,6 +794,7 @@ mod tests {
         let lab = Arc::new(FakeLab::default());
         lab.queue_commands(json!([command("c1")]));
         let c = Connection::new(
+            Lane::Lab,
             lab.clone(),
             Arc::new(Counting(AtomicUsize::new(0))),
             None,
@@ -802,6 +831,7 @@ mod tests {
         let lab = Arc::new(FakeLab::default());
         lab.queue_commands(json!([command("c1")]));
         let c = Connection::new(
+            Lane::Lab,
             lab.clone(),
             Arc::new(Slow),
             None,
@@ -824,6 +854,7 @@ mod tests {
     fn a_busy_machine_keeps_the_short_interval() {
         let lab = Arc::new(FakeLab::default());
         let c = Connection::new(
+            Lane::Lab,
             lab.clone(),
             Arc::new(RefuseAll),
             None,
@@ -851,6 +882,7 @@ mod tests {
             ..quiet()
         };
         let c = Connection::new(
+            Lane::Lab,
             lab,
             Arc::new(RefuseAll),
             None,
@@ -926,6 +958,7 @@ mod tests {
     fn the_heartbeat_hook_runs_with_each_heartbeat_and_not_with_each_poll() {
         let lab = Arc::new(FakeLab::default());
         let c = Connection::new(
+            Lane::Lab,
             lab.clone(),
             Arc::new(RefuseAll),
             None,
@@ -981,6 +1014,7 @@ mod tests {
         let mut finished = Finished::in_memory();
         finished.record("c1", "answered");
         let c = Connection::new(
+            Lane::Lab,
             lab.clone(),
             exec.clone(),
             None,
@@ -1022,6 +1056,7 @@ mod tests {
             let lab = Arc::new(FakeLab::default());
             let results = Arc::new(RunResults::new(None));
             let c = Connection::new(
+                Lane::Lab,
                 lab.clone(),
                 Arc::new(Runs(Arc::clone(&results), outcome)),
                 None,
@@ -1085,6 +1120,7 @@ mod tests {
         let views = Arc::new(Mutex::new(Vec::new()));
         let seen = views.clone();
         let c = Connection::new(
+            Lane::Lab,
             lab.clone(),
             Arc::new(RefuseAll),
             None,

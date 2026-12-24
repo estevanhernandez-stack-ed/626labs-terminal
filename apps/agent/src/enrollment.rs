@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::identity::{KeyStore, MachineKey};
+use crate::lane::{Lane, LOCAL_ONLY};
 
 /// The Lab's `mcp` function. `/machines/**` routes live under it.
 pub const LAB_BASE_URL: &str = "https://us-central1-project-626labs.cloudfunctions.net/mcp";
@@ -43,13 +44,15 @@ pub trait LabTransport: Send + Sync {
 
 /// HTTPS to the Lab through `ureq`. Outbound only.
 pub struct HttpsLab {
+    lane: Lane,
     base: String,
     agent: ureq::Agent,
 }
 
 impl HttpsLab {
-    pub fn new(base: &str) -> Self {
+    pub fn new(lane: Lane, base: &str) -> Self {
         Self {
+            lane,
             base: base.trim_end_matches('/').to_owned(),
             agent: ureq::AgentBuilder::new()
                 .timeout(std::time::Duration::from_secs(20))
@@ -60,6 +63,9 @@ impl HttpsLab {
 
 impl LabTransport for HttpsLab {
     fn post_json(&self, path: &str, body: &Value) -> Result<(u16, Value), String> {
+        if !self.lane.may_call_lab() {
+            return Err(LOCAL_ONLY.to_owned());
+        }
         let url = format!("{}{path}", self.base);
         let result = self.agent.post(&url).send_json(body.clone());
         let response = match result {
