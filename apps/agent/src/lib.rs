@@ -20,6 +20,8 @@ pub mod files;
 pub mod identity;
 pub mod keystore;
 pub mod lane;
+#[cfg(target_os = "macos")]
+pub mod mac_menu;
 pub mod machine_call;
 pub mod menu_package;
 pub mod missed;
@@ -43,6 +45,8 @@ pub mod session_inbox;
 pub mod sessions;
 pub mod settings;
 pub mod shell_menu;
+#[cfg(all(debug_assertions, target_os = "macos"))]
+pub mod smoke;
 pub mod startup;
 pub mod timed;
 pub mod tray;
@@ -774,6 +778,52 @@ fn start_parts(lane: lane::Lane) -> lane::Parts {
     })
 }
 
+/// True when this launch is a smoke run (`smoke.rs`), which starts as a
+/// login start does. Only a debug build has one: a release build does not
+/// read the variable.
+#[cfg(target_os = "macos")]
+fn smoke_start() -> bool {
+    #[cfg(debug_assertions)]
+    {
+        smoke::begin()
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        false
+    }
+}
+
+/// Runs the Agent on macOS, as a menu bar app: no Dock icon.
+#[cfg(target_os = "macos")]
+fn run_menu_bar(builder: tauri::Builder<tauri::Wry>, at_login: bool) {
+    let mut app = builder
+        .menu(mac_menu::build)
+        .build(tauri::generate_context!())
+        .expect("error while building the 626 Labs Agent");
+    // The framework activates the app at launch. A login start must not come
+    // to the front, so until the launch is over it is an app that cannot be
+    // activated; set-up then makes it an accessory, as a normal start is from
+    // the first.
+    app.set_activation_policy(if at_login {
+        tauri::ActivationPolicy::Prohibited
+    } else {
+        tauri::ActivationPolicy::Accessory
+    });
+    app.run(|handle, event| match event {
+        // A second open of the app's bundle comes here, not as a new process.
+        tauri::RunEvent::Reopen { .. } => tray::show_view(handle, tray::View::Status),
+        // The framework drops the code that `exit` was given.
+        #[cfg(debug_assertions)]
+        tauri::RunEvent::Exit => {
+            if let Some(code) = smoke::exit_code() {
+                handle.cleanup_before_exit();
+                std::process::exit(code);
+            }
+        }
+        _ => {}
+    });
+}
+
 /// Starts the Agent.
 /// Starts the local pipe for the Terminal on its own thread. Nothing here
 /// touches the network: the pipe is for this user only.
@@ -790,10 +840,18 @@ fn start_pipe(app: &tauri::App) {
 
 pub fn run() {
     let at_login = startup::launched_at_login(std::env::args());
+    // Before anything is built: a smoke run stops here unless the lane is local.
+    #[cfg(target_os = "macos")]
+    let at_login = smoke_start() || at_login;
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         // A second launch exits and brings the first instance forward.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            // A smoke run notes the second launch and shows no window.
+            #[cfg(all(debug_assertions, target_os = "macos"))]
+            if smoke::second_launch() {
+                return;
+            }
             tray::show_view(app, tray::View::Status);
         }))
         .setup(move |app| {
@@ -863,6 +921,10 @@ pub fn run() {
             }
             app.manage(updater::Pending::default());
             start_pipe(app);
+            // A menu bar app: no Dock icon (see run_menu_bar).
+            #[cfg(target_os = "macos")]
+            app.handle()
+                .set_activation_policy(tauri::ActivationPolicy::Accessory)?;
             tray::build(app.handle())?;
             watch_sessions(app.handle().clone());
             #[cfg(windows)]
@@ -875,6 +937,8 @@ pub fn run() {
             if !at_login {
                 tray::show_view(app.handle(), tray::View::Status);
             }
+            #[cfg(all(debug_assertions, target_os = "macos"))]
+            smoke::watch(app.handle().clone());
             Ok(())
         })
         // Closing the window hides it; Quit in the tray ends the Agent.
@@ -925,13 +989,55 @@ pub fn run() {
                 api.prevent_close();
                 let _ = window.hide();
             }
-        })
+        });
+    #[cfg(not(target_os = "macos"))]
+    builder
         .run(tauri::generate_context!())
         .expect("error while running the 626 Labs Agent");
+    #[cfg(target_os = "macos")]
+    run_menu_bar(builder, at_login);
 }
 
 #[cfg(test)]
 mod tests {
+    /// A release build has no smoke run, with the variable set or not. This
+    /// test is in a release build of the tests only:
+    /// `cargo test -p agent --release smoke`.
+    #[cfg(all(not(debug_assertions), target_os = "macos"))]
+    #[test]
+    fn smoke_mode_is_off_in_a_release_build() {
+        let out = std::env::temp_dir().join(format!("smoke-off-{}.json", std::process::id()));
+        std::env::set_var("LABS_AGENT_SMOKE_OUT", &out);
+        let answer = super::smoke_start();
+        std::env::remove_var("LABS_AGENT_SMOKE_OUT");
+        assert!(!answer);
+        assert!(!out.exists());
+    }
+
+    /// The macOS menu has no Quit, neither the system's item nor the key
+    /// (see `mac_menu.rs`).
+    #[test]
+    fn the_macos_menu_has_no_quit() {
+        let src = include_str!("mac_menu.rs").replace("\r\n", "\n");
+        assert!(src.contains("PredefinedMenuItem::close_window(app, None)?"));
+        for line in src.lines().filter(|l| !l.trim_start().starts_with("//")) {
+            assert!(!line.contains("::quit("), "{line}");
+            assert!(!line.contains("Cmd+Q"), "{line}");
+        }
+    }
+
+    /// The lane is checked before the app, its tray, its pipe or its store
+    /// exist.
+    #[test]
+    fn the_smoke_run_is_asked_for_before_anything_is_built() {
+        let src = include_str!("lib.rs").replace("\r\n", "\n");
+        let code = &src[..src.find("\nmod tests {").unwrap()];
+        let run = &code[code.find("\npub fn run()").unwrap()..];
+        let asked = run.find("smoke_start()").expect("the question");
+        let built = run.find("tauri::Builder::default()").expect("the app");
+        assert!(asked < built, "{run}");
+    }
+
     /// A webview built from the main thread comes up blank on Windows (0.3.0
     /// shipped that way). The report window must be built off it.
     #[test]

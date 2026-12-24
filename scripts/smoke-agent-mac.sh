@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+# The smoke run of the Agent on macOS. Builds the debug Agent and starts it
+# with a temporary HOME whose lane.json says local, so it never calls the Lab
+# and never opens the Keychain. It starts as a login start does (no window),
+# puts its item in the menu bar for a few seconds, takes one second start that
+# must hand over and exit, writes one JSON result and exits
+# (apps/agent/src/smoke.rs). This prints the result and exits nonzero when
+# there is none, "ok" is not true, or a check after the run fails.
+#
+# While the Agent runs, this asks macOS about 4 times a second which app is in
+# front (lsappinfo). A run in which the Agent was in front fails. It also asks
+# what kind of app the Agent is: a menu bar app with no Dock icon is a
+# "UIElement".
+#
+# An Agent that is already running takes the launch over: quit it first.
+set -euo pipefail
+
+if [ "$#" -ne 0 ]; then
+  echo "smoke: this takes no arguments." >&2
+  exit 2
+fi
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$root"
+export PATH="$HOME/.cargo/bin:$PATH"
+
+cargo build -p agent
+target="${CARGO_TARGET_DIR:-target}"
+case "$target" in
+  /*) ;;
+  *) target="$root/$target" ;;
+esac
+bin="$target/debug/agent"
+
+# The removal below spells out the fixed start of the folder's name, so it can
+# reach no other folder, whatever the variable holds.
+work="$(mktemp -d /tmp/626-agent-smoke.XXXXXX)"
+tag="${work#/tmp/626-agent-smoke.}"
+pid=""
+second=""
+finish() {
+  if [ -n "$pid" ]; then
+    kill -9 "$pid" 2>/dev/null || true
+  fi
+  if [ -n "$second" ]; then
+    kill -9 "$second" 2>/dev/null || true
+  fi
+  rm -rf "/tmp/626-agent-smoke.${tag:?}"
+}
+trap finish EXIT
+trap 'exit 130' INT TERM
+
+home="$work/home"
+mkdir "$home" "$work/out"
+out="$work/out/smoke.json"
+
+# The lane, before the launch. Without it the Agent must not be started.
+lane_text='{"version":1,"lane":"local"}'
+(umask 077 && mkdir -p "$home/.626labs/agent" &&
+  printf '%s' "$lane_text" >"$home/.626labs/agent/lane.json")
+chmod 700 "$home/.626labs" "$home/.626labs/agent"
+if [ "$(cat "$home/.626labs/agent/lane.json")" != "$lane_text" ]; then
+  echo "smoke: the lane file was not written. Nothing was started." >&2
+  exit 1
+fi
+
+launch=(env -u ZDOTDIR -u BASH_ENV -u ENV -u XDG_CONFIG_HOME -u XDG_DATA_HOME
+  HOME="$home" CFFIXED_USER_HOME="$home"
+  LABS_AGENT_SMOKE_OUT="$out" LABS_AGENT_SMOKE_SECOND=1
+  "$bin")
+"${launch[@]}" &
+pid=$!
+first="$pid"
+
+front=0
+samples=0
+kind=""
+end=$((SECONDS + 30))
+while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$end" ]; do
+  # The process of the app in front, as "pid"=123. No answer is no sample.
+  now="$(lsappinfo info -only pid "$(lsappinfo front)" 2>/dev/null | tr -dc '0-9' || true)"
+  if [ -n "$now" ]; then
+    samples=$((samples + 1))
+    if [ "$now" = "$first" ] || [ "$now" = "$second" ] ||
+      [ "$(ps -o comm= -p "$now" 2>/dev/null || true)" = "$bin" ]; then
+      front=$((front + 1))
+    fi
+  fi
+  # The Agent says that its set-up is done: ask what it is, then start it again.
+  if [ -z "$second" ] && [ -f "$out.waiting" ]; then
+    asn="$(lsappinfo find "pid=$first" 2>/dev/null || true)"
+    if [ -n "$asn" ]; then
+      kind="$(lsappinfo info -only ApplicationType "$asn" 2>/dev/null | sed 's/.*=//' | tr -d '"' || true)"
+    fi
+    "${launch[@]}" &
+    second=$!
+  fi
+  sleep 0.25
+done
+
+second_status="not started"
+if [ -n "$second" ]; then
+  for _ in 1 2 3 4 5 6 7 8; do
+    kill -0 "$second" 2>/dev/null || break
+    sleep 0.25
+  done
+  if kill -0 "$second" 2>/dev/null; then
+    second_status="still running"
+    kill -9 "$second" 2>/dev/null || true
+    wait "$second" 2>/dev/null || true
+  else
+    second_status=0
+    wait "$second" || second_status=$?
+  fi
+fi
+if kill -0 "$pid" 2>/dev/null; then
+  echo "smoke: the Agent did not exit in 30 s. Stopping it." >&2
+  kill "$pid" 2>/dev/null || true
+  sleep 2
+  kill -9 "$pid" 2>/dev/null || true
+fi
+status=0
+wait "$pid" || status=$?
+pid=""
+
+if [ ! -f "$out" ]; then
+  echo "smoke: no result (exit $status). An Agent that is already running takes the launch over: quit it and run this again." >&2
+  exit 1
+fi
+cat "$out"
+echo "smoke: the Agent was in front in $front of $samples samples."
+
+failed=0
+check() {
+  # $1 is the line, the rest is the test that must pass.
+  local line="$1"
+  shift
+  if "$@"; then
+    echo "smoke: ok: $line"
+  else
+    echo "smoke: failed: $line" >&2
+    failed=1
+  fi
+}
+absent() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
+gone() { ! kill -0 "$1" 2>/dev/null; }
+check "the result says ok (exit $status)" \
+  test "$status" -eq 0 -a "$(grep -c '^  "ok": true,$' "$out" || true)" = 1
+check "the system calls it a menu bar app (${kind:-no answer})" test "$kind" = UIElement
+check "the second launch handed over and exited ($second_status)" test "$second_status" = 0
+check "it was never in front" test "$front" -eq 0
+check "the real ~/.626labs does not exist" absent "$HOME/.626labs"
+check "the real LaunchAgents folder has no dev.626labs.agent.plist" \
+  absent "$HOME/Library/LaunchAgents/dev.626labs.agent.plist"
+left=true
+gone "$first" || left=false
+if [ -n "$second" ]; then
+  gone "$second" || left=false
+fi
+check "no process of this run's Agent is left" "$left"
+second=""
+exit "$failed"

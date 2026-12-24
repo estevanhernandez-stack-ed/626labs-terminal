@@ -3,6 +3,9 @@
 //!
 //! The value is the quoted path of the running executable plus `--autostart`,
 //! so a launch at login stays in the tray with no window.
+//!
+//! On macOS it is a LaunchAgent in the user's `Library` ([`launch_agent`]),
+//! with the same two arguments.
 
 use std::path::Path;
 
@@ -85,17 +88,191 @@ pub fn remove_all() {
     crate::menu_package::remove();
 }
 
-#[cfg(not(windows))]
+/// The uninstall path on macOS: removes the LaunchAgent file. It keeps the
+/// Agent home and the machine key, as on Windows. Errors are ignored.
+#[cfg(target_os = "macos")]
+pub fn remove_all() {
+    let _ = disable();
+}
+
+/// Writes the LaunchAgent for this executable (a release build only). It takes
+/// effect with the next login: the Agent does not call `launchctl`.
+#[cfg(target_os = "macos")]
+pub fn enable() -> std::io::Result<()> {
+    launch_agent::enable()
+}
+
+/// Removes the LaunchAgent file (a release build only). Missing is fine.
+#[cfg(target_os = "macos")]
+pub fn disable() -> std::io::Result<()> {
+    launch_agent::disable()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn remove_all() {}
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn enable() -> std::io::Result<()> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn disable() -> std::io::Result<()> {
     Ok(())
+}
+
+/// The LaunchAgent that starts the Agent at login on macOS.
+///
+/// The file is `~/Library/LaunchAgents/dev.626labs.agent.plist`. It is written
+/// at each start, so a moved app keeps starting at login, and left alone when
+/// it already says the same. A debug build writes and removes nothing: it
+/// would point the login item at the build folder. There is no `KeepAlive`, so
+/// Quit stays quit, and `Aqua` keeps it out of an ssh or background session,
+/// which has no menu bar. Nothing here is written through a link.
+#[cfg(target_os = "macos")]
+pub mod launch_agent {
+    use std::fs;
+    use std::io;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+
+    use super::AUTOSTART_ARG;
+    use crate::{files, paths};
+
+    /// The job's label, the Agent's identifier.
+    pub const LABEL: &str = "dev.626labs.agent";
+    /// The file's name in the LaunchAgents folder.
+    pub const FILE_NAME: &str = "dev.626labs.agent.plist";
+    /// Only a release build touches the person's login items.
+    pub(super) const RELEASE: bool = !cfg!(debug_assertions);
+
+    fn refused(word: &'static str) -> io::Error {
+        io::Error::other(word)
+    }
+
+    /// The file's whole text for the program at `exe`. A path that is not
+    /// absolute, not UTF-8, or holds a character that XML cannot carry (a
+    /// control character, a zero byte) is refused, never changed.
+    pub fn plist_text(exe: &Path) -> io::Result<String> {
+        let text = exe.to_str().ok_or_else(|| refused("path"))?;
+        let bad = |c: char| c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}');
+        if !exe.is_absolute() || text.chars().any(bad) {
+            return Err(refused("path"));
+        }
+        let path = text
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        Ok(format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{path}</string>
+    <string>{AUTOSTART_ARG}</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Interactive</string>
+  <key>LimitLoadToSessionType</key>
+  <string>Aqua</string>
+</dict>
+</plist>
+"#
+        ))
+    }
+
+    /// The user's LaunchAgents folder under a home folder.
+    pub fn folder_in(home: &Path) -> PathBuf {
+        home.join("Library").join("LaunchAgents")
+    }
+
+    /// What is at `path`, the link itself and never where it leads.
+    fn look(path: &Path) -> io::Result<Option<fs::Metadata>> {
+        match fs::symlink_metadata(path) {
+            Ok(found) => Ok(Some(found)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Writes the file into `folder` for the program at `exe`, when `release`.
+    /// A missing folder is made; one that is there keeps its mode. The file is
+    /// 0600: launchd wants it the user's own and not writable by others.
+    pub fn write_in(folder: &Path, exe: &Path, release: bool) -> io::Result<()> {
+        if !release {
+            return Ok(());
+        }
+        let text = plist_text(exe)?;
+        match look(folder)? {
+            None => files::make_dir(folder)?,
+            Some(found) if found.is_dir() => {}
+            Some(_) => return Err(refused("folder")),
+        }
+        let file = folder.join(FILE_NAME);
+        if let Some(found) = look(&file)? {
+            if !found.is_file() {
+                return Err(refused("file"));
+            }
+            let kept = found.permissions().mode() & 0o022 == 0
+                && found.len() == text.len() as u64
+                && fs::read(&file)? == text.as_bytes();
+            if kept {
+                return Ok(());
+            }
+        }
+        files::write(&file, text)
+    }
+
+    /// Removes the file from `folder`, when `release`. Missing is fine.
+    pub fn remove_in(folder: &Path, release: bool) -> io::Result<()> {
+        if !release {
+            return Ok(());
+        }
+        match look(folder)? {
+            None => return Ok(()),
+            Some(found) if found.is_dir() => {}
+            Some(_) => return Err(refused("folder")),
+        }
+        let file = folder.join(FILE_NAME);
+        match look(&file)? {
+            None => Ok(()),
+            Some(found) if found.is_file() => fs::remove_file(file),
+            Some(_) => Err(refused("file")),
+        }
+    }
+
+    /// The real folder. The text of `HOME` is checked before any disk touch.
+    /// No test calls this or the two functions below.
+    fn folder() -> io::Result<PathBuf> {
+        std::env::var_os(paths::PROFILE_VAR)
+            .map(PathBuf::from)
+            .filter(|h| h.is_absolute() && !h.as_os_str().as_encoded_bytes().starts_with(b"//"))
+            .map(|h| folder_in(&h))
+            .ok_or_else(|| refused("home"))
+    }
+
+    /// Points the login item at the running program.
+    pub fn enable() -> io::Result<()> {
+        if !RELEASE {
+            return Ok(());
+        }
+        let exe = fs::canonicalize(std::env::current_exe()?)?;
+        write_in(&folder()?, &exe, RELEASE)
+    }
+
+    /// Takes the login item away.
+    pub fn disable() -> io::Result<()> {
+        if !RELEASE {
+            return Ok(());
+        }
+        remove_in(&folder()?, RELEASE)
+    }
 }
 
 #[cfg(test)]
@@ -129,9 +306,212 @@ mod tests {
         assert!(body.contains("crate::menu_package::remove();"), "{body}");
     }
 
+    /// The macOS twin: the LaunchAgent is written and removed from the places
+    /// that write and remove the Run key, and the real folder is reached only
+    /// by a release build.
+    #[test]
+    fn the_login_item_is_reached_from_the_places_that_reach_the_run_key() {
+        let src = include_str!("startup.rs").replace("\r\n", "\n");
+        let body = |from: &str, end: &str| {
+            let start = src.find(from).unwrap_or_else(|| panic!("{from}"));
+            src[start..start + src[start..].find(end).unwrap()].to_owned()
+        };
+        for (head, call) in [
+            ("pub fn remove_all()", "let _ = disable();"),
+            ("pub fn enable() ->", "launch_agent::enable()"),
+            ("pub fn disable() ->", "launch_agent::disable()"),
+        ] {
+            let mac = format!("#[cfg(target_os = \"macos\")]\n{head}");
+            assert!(body(&mac, "\n}\n").contains(call), "{head}");
+        }
+        for head in ["    pub fn enable()", "    pub fn disable()"] {
+            let wrapper = body(head, "\n    }\n");
+            assert!(wrapper.contains("if !RELEASE {"), "{wrapper}");
+            assert!(wrapper.contains("&folder()?"), "{wrapper}");
+        }
+        assert!(src.contains(&["const RELEASE: bool = !cfg!(", "debug_assertions);"].concat()));
+        let lib = include_str!("lib.rs").replace("\r\n", "\n");
+        assert_eq!(lib.matches("startup::enable()").count(), 1);
+    }
+
     #[test]
     fn writes_under_the_current_user_only() {
         assert!(RUN_KEY.starts_with(r"Software\Microsoft\Windows\CurrentVersion\Run"));
         assert!(!RUN_KEY.contains("RunOnce"));
+    }
+
+    /// The LaunchAgent, in temporary folders. No test reaches the real one.
+    #[cfg(target_os = "macos")]
+    mod login_item {
+        use crate::startup::launch_agent::*;
+        use std::fs;
+        use std::os::unix::fs::symlink;
+        use std::os::unix::fs::PermissionsExt;
+        use std::path::{Path, PathBuf};
+
+        const EXE: &str = "/Applications/626 Labs.app/Contents/MacOS/agent";
+
+        fn mode(path: &Path) -> u32 {
+            fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
+        }
+
+        fn widen(path: &Path, to: u32) {
+            fs::set_permissions(path, fs::Permissions::from_mode(to)).unwrap();
+        }
+
+        /// A temporary folder with no LaunchAgents folder in it yet.
+        fn temp() -> (tempfile::TempDir, PathBuf) {
+            let dir = tempfile::tempdir().unwrap();
+            let folder = folder_in(dir.path());
+            (dir, folder)
+        }
+
+        #[test]
+        fn the_text_for_one_path_is_exactly_this() {
+            let want = concat!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+                "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" ",
+                "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n",
+                "<plist version=\"1.0\">\n",
+                "<dict>\n",
+                "  <key>Label</key>\n",
+                "  <string>dev.626labs.agent</string>\n",
+                "  <key>ProgramArguments</key>\n",
+                "  <array>\n",
+                "    <string>/Applications/626 Labs.app/Contents/MacOS/agent</string>\n",
+                "    <string>--autostart</string>\n",
+                "  </array>\n",
+                "  <key>RunAtLoad</key>\n",
+                "  <true/>\n",
+                "  <key>ProcessType</key>\n",
+                "  <string>Interactive</string>\n",
+                "  <key>LimitLoadToSessionType</key>\n",
+                "  <string>Aqua</string>\n",
+                "</dict>\n",
+                "</plist>\n",
+            );
+            assert_eq!(plist_text(Path::new(EXE)).unwrap(), want);
+            assert_eq!(FILE_NAME, format!("{LABEL}.plist"));
+            let conf = include_str!("../tauri.conf.json");
+            assert!(conf.contains(&format!("\"identifier\": \"{LABEL}\"")));
+        }
+
+        #[test]
+        fn the_path_is_escaped_and_reads_back_as_it_was() {
+            let exe = "/Users/someone/a & b <c> \"d\" é/agent";
+            let text = plist_text(Path::new(exe)).unwrap();
+            assert!(
+                text.contains("<string>/Users/someone/a &amp; b &lt;c&gt; \"d\" é/agent</string>"),
+                "{text}"
+            );
+            let (dir, folder) = temp();
+            write_in(&folder, Path::new(exe), true).unwrap();
+            let file = folder.join(FILE_NAME);
+            let lint = std::process::Command::new("/usr/bin/plutil")
+                .arg("-lint")
+                .arg(&file)
+                .output()
+                .unwrap();
+            assert!(lint.status.success(), "{lint:?}");
+            let read = std::process::Command::new("/usr/bin/plutil")
+                .args(["-extract", "ProgramArguments.0", "raw", "-o", "-"])
+                .arg(&file)
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8(read.stdout).unwrap().trim_end(), exe);
+            drop(dir);
+        }
+
+        #[test]
+        fn a_path_that_xml_cannot_carry_is_refused() {
+            for bad in [
+                "/a/b\n/agent",
+                "/a/b\0/agent",
+                "/a/\u{7f}",
+                "/a/\u{ffff}",
+                "a/agent",
+            ] {
+                assert!(plist_text(Path::new(bad)).is_err(), "{bad:?}");
+            }
+            let (_dir, folder) = temp();
+            assert!(write_in(&folder, Path::new("/a\n/agent"), true).is_err());
+            assert!(!folder.exists());
+        }
+
+        #[test]
+        fn a_write_makes_the_folder_and_an_owner_only_file_and_a_remove_takes_it() {
+            let (_dir, folder) = temp();
+            write_in(&folder, Path::new(EXE), true).unwrap();
+            let file = folder.join(FILE_NAME);
+            assert_eq!(mode(&folder), 0o700);
+            assert_eq!(mode(&file), 0o600);
+            remove_in(&folder, true).unwrap();
+            assert!(!file.exists());
+            // Missing is fine, the file and the folder both.
+            remove_in(&folder, true).unwrap();
+            remove_in(&folder.join("none"), true).unwrap();
+        }
+
+        #[test]
+        fn a_folder_that_is_there_keeps_its_mode() {
+            let (_dir, folder) = temp();
+            fs::create_dir_all(&folder).unwrap();
+            widen(&folder, 0o755);
+            write_in(&folder, Path::new(EXE), true).unwrap();
+            assert_eq!(mode(&folder), 0o755);
+        }
+
+        #[test]
+        fn a_moved_program_is_written_again_and_the_same_one_is_left_alone() {
+            let (_dir, folder) = temp();
+            let file = folder.join(FILE_NAME);
+            write_in(&folder, Path::new(EXE), true).unwrap();
+            // A write would fail on a file that cannot be written.
+            widen(&file, 0o400);
+            write_in(&folder, Path::new(EXE), true).unwrap();
+            widen(&file, 0o600);
+            write_in(&folder, Path::new("/Users/someone/moved/agent"), true).unwrap();
+            let text = fs::read_to_string(&file).unwrap();
+            assert!(text.contains("/Users/someone/moved/agent"), "{text}");
+            // One that others can write is narrowed, though the text is the same.
+            widen(&file, 0o666);
+            write_in(&folder, Path::new("/Users/someone/moved/agent"), true).unwrap();
+            assert_eq!(mode(&file), 0o600);
+        }
+
+        #[test]
+        fn a_link_at_the_folder_or_the_file_is_refused() {
+            let (dir, folder) = temp();
+            let real = dir.path().join("real");
+            fs::create_dir(&real).unwrap();
+            fs::write(real.join(FILE_NAME), "keep").unwrap();
+            fs::create_dir(dir.path().join("Library")).unwrap();
+            symlink(&real, &folder).unwrap();
+            assert!(write_in(&folder, Path::new(EXE), true).is_err());
+            assert!(remove_in(&folder, true).is_err());
+            assert_eq!(fs::read_to_string(real.join(FILE_NAME)).unwrap(), "keep");
+
+            fs::remove_file(&folder).unwrap();
+            fs::create_dir(&folder).unwrap();
+            let file = folder.join(FILE_NAME);
+            symlink(real.join(FILE_NAME), &file).unwrap();
+            assert!(write_in(&folder, Path::new(EXE), true).is_err());
+            assert!(remove_in(&folder, true).is_err());
+            assert!(fs::symlink_metadata(&file).unwrap().is_symlink());
+            assert_eq!(fs::read_to_string(real.join(FILE_NAME)).unwrap(), "keep");
+        }
+
+        /// The tests are a debug build, so this is what a debug Agent does.
+        #[cfg(debug_assertions)]
+        #[test]
+        fn a_debug_build_writes_nothing_and_removes_nothing() {
+            let (_dir, folder) = temp();
+            write_in(&folder, Path::new(EXE), RELEASE).unwrap();
+            assert!(!folder.exists());
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join(FILE_NAME), "keep").unwrap();
+            remove_in(&folder, RELEASE).unwrap();
+            assert!(folder.join(FILE_NAME).exists());
+        }
     }
 }

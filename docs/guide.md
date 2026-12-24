@@ -192,7 +192,7 @@ If the Lab is down, nothing arrives and nothing runs.
 
 A work machine is local only. The Agent on it never enrolls and never calls the Lab. This is for any machine that belongs to an employer: do not connect one.
 
-**What works:** Sessions, Reports, Recipes, Settings, Missed, the link to the Terminal, start at login and the update check. The update check asks GitHub for a new release, not the Lab. On macOS the Agent does not yet start sessions or check for updates.
+**What works:** Sessions, Reports, Recipes, Settings, Missed, the link to the Terminal, start at login and the update check. The update check asks GitHub for a new release, not the Lab. On macOS the Agent does not yet start sessions or check for updates, and start at login begins with the next login.
 
 **What is off:** enrollment, the connection to the Lab, commands from the Lab, phone pairing and phone approval, and late answers. **Status** reads "Local only", and so does the tray or menu bar tooltip.
 

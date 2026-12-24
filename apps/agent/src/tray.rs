@@ -4,6 +4,10 @@
 //!
 //! Status and Settings open the one main window at that view. Closing the
 //! window hides it; the Agent keeps running in the tray until Quit.
+//!
+//! On macOS this is the menu bar item, with the same menu. Its icon is a
+//! template (black with alpha), so the system tints it for the bar. A left
+//! click opens the menu on both.
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -97,6 +101,9 @@ pub fn show_view<R: Runtime>(app: &AppHandle<R>, view: View) {
     if let Some(window) = app.get_webview_window("main") {
         // The hash is one of two fixed words, never outside input.
         let _ = window.eval(format!("window.location.hash = '{}';", view.hash()));
+        // A hidden app (Cmd+H) shows no window until the app is shown.
+        #[cfg(target_os = "macos")]
+        let _ = app.show();
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -192,6 +199,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
             &quit,
         ],
     )?;
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    crate::smoke::built_menu(&menu)?;
     app.manage(updater::UpdateItem(update));
     app.manage(MissedItem(missed));
     app.manage(SessionItems {
@@ -224,8 +233,16 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
             }
             TrayAction::Ignore => {}
         });
+    #[cfg(not(target_os = "macos"))]
     if let Some(icon) = app.default_window_icon() {
         tray = tray.icon(icon.clone());
+    }
+    // 36 px for the bar's 18 points.
+    #[cfg(target_os = "macos")]
+    {
+        tray = tray
+            .icon(tauri::include_image!("icons/tray-template@2x.png"))
+            .icon_as_template(true);
     }
     tray.build(app)?;
     Ok(())
@@ -260,6 +277,53 @@ mod tests {
     fn the_sessions_item_shows_the_running_count() {
         assert_eq!(sessions_label(0), "Sessions");
         assert_eq!(sessions_label(2), "Sessions (2 running)");
+    }
+
+    /// Both platforms build their menu from this one list, in this order.
+    #[test]
+    fn the_menu_is_one_list_for_every_platform() {
+        let src = include_str!("tray.rs").replace("\r\n", "\n");
+        let code = &src[..src.find("\nmod tests {").unwrap()];
+        assert_eq!(code.matches("Menu::with_items(").count(), 1);
+        let start = code.find("Menu::with_items(").unwrap();
+        let list = &code[start..start + code[start..].find("\n    )?;").unwrap()];
+        let names: Vec<&str> = list
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix('&')?.strip_suffix(','))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "status",
+                "missed",
+                "sessions",
+                "stop_sessions",
+                "reports",
+                "recipes",
+                "timed",
+                "phones",
+                "settings",
+                "update",
+                "separator",
+                "quit",
+            ]
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_menu_bar_icons_are_black_with_alpha() {
+        for (icon, side) in [
+            (tauri::include_image!("icons/tray-template.png"), 18),
+            (tauri::include_image!("icons/tray-template@2x.png"), 36),
+        ] {
+            assert_eq!((icon.width(), icon.height()), (side, side));
+            let pixels: Vec<&[u8]> = icon.rgba().chunks(4).collect();
+            assert!(pixels.iter().all(|p| p[..3] == [0, 0, 0]));
+            // Clear in the corner and solid in the middle: a dot, not a square.
+            assert_eq!(pixels[0][3], 0);
+            assert_eq!(pixels[(side * (side / 2) + side / 2) as usize][3], 255);
+        }
     }
 
     #[test]
