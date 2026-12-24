@@ -234,8 +234,7 @@ fn executor_for(app: &AppHandle) -> Arc<dyn Executor> {
                     pipe_hub::terminal_exe_beside,
                 ));
                 // mac-port item 17: proposeCommand and runRecipe stay
-                // refused on macOS until a recipe is quoted for zsh and bash
-                // and the Terminal there has its approval bar.
+                // refused on macOS until a recipe is quoted for zsh and bash.
                 #[cfg(windows)]
                 {
                     let mut proposals = propose::Proposals::new(
@@ -1153,5 +1152,21 @@ mod tests {
         assert_eq!(code.matches(&guarded).count(), 1);
         // The one call, and the definition.
         assert_eq!(code.matches("sync_explorer_menu()").count(), 2);
+    }
+
+    /// mac-port item 17 turns `proposeCommand` and `runRecipe` on for macOS,
+    /// with the quoting of a recipe for zsh and bash. Until then only Windows
+    /// gives the executor the route to the approval bar for them.
+    #[test]
+    fn a_mac_still_refuses_a_proposed_command_and_a_recipe() {
+        let src = include_str!("lib.rs").replace("\r\n", "\n");
+        let code: String = src[..src.find("\nmod tests {").unwrap()]
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .flat_map(str::split_whitespace)
+            .collect();
+        assert_eq!(code.matches("propose::Proposals::new(").count(), 1);
+        assert_eq!(code.matches("with_proposals(").count(), 1);
+        assert!(code.contains("#[cfg(windows)]{letmutproposals=propose::Proposals::new("));
     }
 }

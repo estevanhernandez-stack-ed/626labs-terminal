@@ -574,6 +574,134 @@
     return n === 1 ? passed("1") : failed(String(n));
   }
 
+  // ---- An approval tab (approval.rs). Rust stands in for the Agent with
+  // one request for a fixed line (smoke_mac.rs). No step approves it, and no
+  // command of the run can: what an approval writes is proven on a real pty.
+
+  var REQUEST_LINE = "printf 'approve-%s\\n' 626";
+  // The output of that line, and the start of the line itself: neither may
+  // show in its tab.
+  var NEVER = "approve-";
+  var asked = null; // the request's tab
+
+  function clean(tab) {
+    return rows(tab.term).join("\n").indexOf(NEVER) === -1;
+  }
+
+  // The bar is there with the line and the folder, the shell is at its prompt
+  // with nothing typed, and no button has the focus.
+  function approvalBarStep() {
+    if (!window.Keys.isMac()) return skipped("for macOS");
+    var before = page.tabs().slice();
+    return invoke("smoke_propose").then(function (folder) {
+      return newSince(before).then(function (tab) {
+        if (!tab || !tab.bar) return failed("no approval tab in 15 s");
+        asked = tab;
+        var term = tab.term;
+        return until(function () {
+          return rows(term).some(function (l) {
+            return l.indexOf("smoke$") === 0;
+          });
+        }, 10000)
+          .then(function (prompt) {
+            return prompt && pause(500).then(function () {
+              return true;
+            });
+          })
+          .then(function (prompt) {
+            if (!prompt) return failed("no prompt. Last lines: " + tail(term));
+            return invoke("smoke_request").then(function (request) {
+              var bar = tab.bar.el;
+              var line = bar.querySelector(".ap-cmd").textContent;
+              var where = bar.querySelector(".ap-where").textContent;
+              var buttons = tab.bar.buttons.map(function (b) {
+                return b.textContent;
+              });
+              if (line !== REQUEST_LINE) return failed("the bar shows " + JSON.stringify(line));
+              if (where !== "in " + folder) return failed("the bar names " + JSON.stringify(where));
+              if (buttons.join() !== "Approve once,Deny") return failed("buttons " + buttons);
+              if (request.state !== "proposed") return failed("state " + request.state);
+              if (request.shell !== "zsh" && request.shell !== "bash") return failed("shell " + request.shell);
+              if (!clean(tab)) return failed("the tab holds the line. Last lines: " + tail(term));
+              if (document.activeElement !== bar) return failed("the focus is not on the bar");
+              if (bar.querySelector("[autofocus]")) return failed("a button has autofocus");
+              return passed(
+                "bar shows " + line + " in the first tab's folder; shell " + request.shell +
+                  "; nothing of it in the tab; the focus is on the bar, not on a button"
+              );
+            });
+          });
+      });
+    });
+  }
+
+  // A script's click and keys on the bar. A trusted click would disable the
+  // buttons and say that no Agent is connected, so this sees a lost guard.
+  function approvalScriptedClickStep() {
+    if (!window.Keys.isMac()) return skipped("for macOS");
+    if (!asked) return failed("no approval tab");
+    var bar = asked.bar;
+    var approve = bar.buttons[0];
+    approve.click();
+    approve.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    ["Enter", " "].forEach(function (key) {
+      [bar.el, approve].forEach(function (on) {
+        on.dispatchEvent(new KeyboardEvent("keydown", { key: key, bubbles: true }));
+        on.dispatchEvent(new KeyboardEvent("keyup", { key: key, bubbles: true }));
+      });
+    });
+    return pause(500).then(function () {
+      return invoke("smoke_request").then(function (request) {
+        var off = bar.buttons.filter(function (b) {
+          return b.disabled;
+        }).length;
+        var status = bar.statusEl.textContent;
+        if (request.state !== "proposed" || off || status !== "") {
+          return failed("state " + request.state + ", " + off + " buttons off, status " + JSON.stringify(status));
+        }
+        if (!clean(asked)) return failed("the tab holds the line. Last lines: " + tail(asked.term));
+        return passed("click() and sent events did nothing: still proposed, buttons on, nothing in the tab");
+      });
+    });
+  }
+
+  // The Agent takes the request back: the bar ends and the tab closes by
+  // itself, as on Windows. The tab is read until then.
+  function approvalWithdrawStep() {
+    if (!window.Keys.isMac()) return skipped("for macOS");
+    if (!asked) return failed("no approval tab");
+    var tab = asked;
+    var bar = tab.bar;
+    var seen = false;
+    var last = "";
+    return invoke("smoke_withdraw").then(function () {
+      return until(function () {
+        return bar.state === "withdrawn";
+      }, 5000).then(function (ended) {
+        if (!ended) return failed("the bar did not end: " + bar.state);
+        var said = bar.statusEl.textContent;
+        var hidden = bar.buttonsEl.hidden;
+        return until(function () {
+          if (!tab.closed) {
+            seen = seen || !clean(tab);
+            last = bar.statusEl.textContent;
+          }
+          return tab.closed;
+        }, 12000).then(function (closed) {
+          return invoke("smoke_request").then(function (request) {
+            if (!closed) return failed("the tab did not close: " + last);
+            if (!hidden || request.state !== "withdrawn" || seen) {
+              return failed("buttons hidden " + hidden + ", state " + request.state + ", line seen " + seen);
+            }
+            return passed(
+              "bar said " + said + "; its buttons went; the tab closed by itself; nothing of the line was ever in it"
+            );
+          });
+        });
+      });
+    });
+  }
+
   // ---- The window's keys (keys.js).
 
   // One row: the event's type, its modifiers (c Ctrl, s Shift, a Alt,
@@ -592,6 +720,7 @@
       "keydown as ArrowLeft -", "keydown ca ArrowLeft -", "keydown m t -", "keydown m c -",
       "keydown m v -", "keydown - Tab -", "keyup c v -", "keypress c c -",
       "mouseup c - open-path", "mouseup cs - open-path", "mouseup m - -", "mouseup - - -",
+      "keydown - Enter -", "keydown c Enter -", "keydown m Enter -",
     ],
     macos: [
       "keydown m t new", "keydown m w close", "keydown c Tab next", "keydown cs Tab prev",
@@ -603,6 +732,7 @@
       "keydown ma c -", "keydown mc c -", "keydown m k -", "keydown m f -", "keydown m q -",
       "keydown ms w -", "keydown ms c -", "keydown m Tab -", "keyup m v -",
       "mouseup m - open-path", "mouseup c - -", "mouseup - - -",
+      "keydown - Enter -", "keydown c Enter -", "keydown m Enter -",
     ],
   };
 
@@ -1013,6 +1143,15 @@
       })
       .then(function () {
         return step("second-tab", onFirst(secondTabStep));
+      })
+      .then(function () {
+        return step("approval-bar", onFirst(approvalBarStep));
+      })
+      .then(function () {
+        return step("approval-scripted-click", onFirst(approvalScriptedClickStep));
+      })
+      .then(function () {
+        return step("approval-withdraw", onFirst(approvalWithdrawStep));
       })
       .then(function () {
         return step("tab-count", onFirst(countStep));

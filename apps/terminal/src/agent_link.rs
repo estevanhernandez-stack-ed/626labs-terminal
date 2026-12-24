@@ -6,6 +6,11 @@
 //! never to the window as raw messages; other messages go to the window as
 //! the `agent-message` event. It is never fatal and never touches the Lab or
 //! any network address.
+//!
+//! Nothing is written to an approval tab before the person's answer and the
+//! Agent's RunApproved: then one write, the command and a carriage return.
+//! Windows and macOS share all of it but the shell's name in the notices and
+//! the recipe's result, which a macOS tab does not report yet.
 
 use crate::approval::{self, Approvals, ProposeIn, ProposeOutcome};
 use crate::pty::Sessions;
@@ -128,6 +133,11 @@ fn emit_state(app: &AppHandle, id: &str) {
 /// lets it drop back once none does. A short lift is not enough: a topmost
 /// or full-screen window (a game launcher) covered the bar in a live test.
 fn keep_on_top_while_waiting(app: &AppHandle) {
+    // A default smoke run keeps its window where it is.
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    if crate::smoke::quiet() {
+        return;
+    }
     let waiting = app
         .state::<Approvals>()
         .0
@@ -150,6 +160,11 @@ pub fn emit_states(app: &AppHandle, ids: &[String]) {
 /// above other windows for a moment, because Windows may refuse a plain
 /// focus request from a background process.
 fn show_window(app: &AppHandle) {
+    // A default smoke run keeps its window out of the front.
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    if crate::smoke::quiet() {
+        return;
+    }
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
@@ -159,14 +174,30 @@ fn show_window(app: &AppHandle) {
     }
 }
 
+/// Why `open_tab` had no shell. It never goes to the Agent: a deny carries no
+/// reason.
+#[cfg(windows)]
 const NO_POWERSHELL: &str = "no PowerShell found";
+#[cfg(unix)]
+const NO_POWERSHELL: &str = "no shell found";
+
+/// The notices that name the shell.
+#[cfg(windows)]
+const SHELL_NOT_FOUND: &str = "A request to run a command was refused: PowerShell was not found.";
+#[cfg(unix)]
+const SHELL_NOT_FOUND: &str = "A request to run a command was refused: no shell was found.";
+#[cfg(windows)]
+const TIMED_NOT_RUN: &str = "A timed command did not run: PowerShell could not start.";
+#[cfg(unix)]
+const TIMED_NOT_RUN: &str = "A timed command did not run: no shell could start.";
 
 /// Opens a shell for a checked folder and tells the window to show the tab.
 /// Returns the pty id. For a recipe that returns its result the shell starts
 /// with the init of `shell_report`; every other tab starts plain.
 fn open_tab(app: &AppHandle, id: &str, folder: &std::path::Path) -> Result<u32, String> {
-    // Always PowerShell (pwsh, else powershell): the recipe quoting holds
-    // only there. With neither, nothing opens and the caller refuses.
+    // Always PowerShell (pwsh, else powershell) on Windows, and zsh, else
+    // bash, on Unix: the recipe quoting holds only there. With neither,
+    // nothing opens and the caller refuses.
     let shell = crate::pty::approval_shell_here().ok_or_else(|| NO_POWERSHELL.to_owned())?;
     let returns = app
         .state::<Approvals>()
@@ -174,7 +205,9 @@ fn open_tab(app: &AppHandle, id: &str, folder: &std::path::Path) -> Result<u32, 
         .lock()
         .map(|m| m.returns_result(id))
         .unwrap_or(false);
-    let nonce = if returns {
+    // The init of `shell_report` is PowerShell's. A Unix tab starts plain
+    // and sends nothing back (mac-port item 18 adds its form).
+    let nonce = if returns && cfg!(windows) {
         shell_report::new_nonce()
     } else {
         None
@@ -182,7 +215,7 @@ fn open_tab(app: &AppHandle, id: &str, folder: &std::path::Path) -> Result<u32, 
     let args = nonce
         .as_deref()
         .map(shell_report::shell_args)
-        .unwrap_or_default();
+        .unwrap_or_else(|| crate::pty::approval_args(shell));
     let sessions = app.state::<Sessions>();
     let spawned = sessions.spawn(
         app.clone(),
@@ -223,12 +256,25 @@ fn open_tab(app: &AppHandle, id: &str, folder: &std::path::Path) -> Result<u32, 
 /// or `on_timed_run` produced. The one other writer of a command is
 /// `tab_resume` in main.rs, which writes fixed text and a checked id.
 fn run_in_tab(app: &AppHandle, tab: u32, command: &str) {
+    if send_line(&app.state::<Sessions>(), tab, command).is_err() {
+        notice(app, "An approved command could not be sent to its tab.");
+    }
+}
+
+/// The write of `run_in_tab`, apart so a test can give it a real pty.
+pub(crate) fn send_line(sessions: &Sessions, tab: u32, command: &str) -> Result<(), String> {
     let mut line = String::with_capacity(command.len() + 1);
     line.push_str(command);
     line.push('\r');
-    if app.state::<Sessions>().write(tab, line.as_bytes()).is_err() {
-        notice(app, "An approved command could not be sent to its tab.");
-    }
+    sessions.write(tab, line.as_bytes())
+}
+
+/// The smoke run's stand-in for a frame from the Agent (`smoke_mac.rs`): the
+/// message goes to the handler that the pipe's reader calls.
+#[cfg(all(debug_assertions, target_os = "macos"))]
+pub(crate) fn smoke_deliver(app: &AppHandle, msg: Message) {
+    let link = app.state::<LinkState>().inner().clone();
+    handle(app, &link, msg);
 }
 
 fn handle(app: &AppHandle, link: &LinkState, msg: Message) {
@@ -290,7 +336,7 @@ fn handle(app: &AppHandle, link: &LinkState, msg: Message) {
                         notice(
                             app,
                             if why == NO_POWERSHELL {
-                                "A request to run a command was refused: PowerShell was not found."
+                                SHELL_NOT_FOUND
                             } else {
                                 "A request to run a command was refused: no shell could start."
                             },
@@ -338,10 +384,7 @@ fn handle(app: &AppHandle, link: &LinkState, msg: Message) {
                         run_in_tab(app, tab, &command);
                         crate::note_started(app, tab, &f.to_string_lossy(), &command);
                     }
-                    Err(_) => notice(
-                        app,
-                        "A timed command did not run: PowerShell could not start.",
-                    ),
+                    Err(_) => notice(app, TIMED_NOT_RUN),
                 },
                 Next::Refused => {
                     notice(app, "A request to run a command was refused: the folder or command is not allowed.");
@@ -397,4 +440,108 @@ pub fn start_ticker(app: AppHandle) {
             .unwrap_or_default();
         emit_states(&app, &changed);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    use super::*;
+
+    /// The source without white space, up to its tests.
+    fn code(source: &str) -> String {
+        let source = source.replace("\r\n", "\n");
+        let end = source
+            .find("\n#[cfg(test)]\nmod tests {")
+            .expect("the source has tests");
+        source[..end].split_whitespace().collect()
+    }
+
+    /// The writes to a tab's shell, in all of the program: the approved line,
+    /// Resume in a tab of its own, what the person types or pastes, and Quote
+    /// to tab. A new one must say what guards it.
+    #[test]
+    fn an_approved_line_has_one_writer_and_two_callers() {
+        let link = code(include_str!("agent_link.rs"));
+        assert_eq!(link.matches(".write(").count(), 1);
+        assert!(link.contains(
+            "letmutline=String::with_capacity(command.len()+1);line.push_str(command);\
+             line.push('\\r');sessions.write(tab,line.as_bytes())}"
+        ));
+        assert_eq!(link.matches("send_line(").count(), 2);
+        assert_eq!(link.matches("run_in_tab(").count(), 3);
+        // Only what the machine handed out, or a run it just accepted as
+        // timed.
+        assert!(link.contains("Next::Proposal(Some((tab,cmd)))=>{run_in_tab(app,tab,&cmd);"));
+        assert!(link.contains("Next::Timed(f)=>matchopen_tab(app,&id,&f){Ok(tab)=>{run_in_tab("));
+        assert!(link.contains("matchm.on_timed_run(&id,&folder,&command,&label,return_result)"));
+        // Opening the tab writes nothing.
+        let open = &link[link.find("fnopen_tab(").unwrap()..link.find("fnrun_in_tab(").unwrap()];
+        assert!(!open.contains("run_in_tab") && !open.contains(".write"));
+        assert!(open.contains(".unwrap_or_else(||crate::pty::approval_args(shell));"));
+
+        let main = code(include_str!("main.rs"));
+        assert_eq!(main.matches(".write(").count(), 3);
+        for write in [
+            "sessions.write(spawned.id,line.as_bytes())",
+            "sessions.write(id,data.as_bytes())",
+            ".write(id,made.text.as_bytes())",
+        ] {
+            assert!(main.contains(write), "{write}");
+        }
+        assert!(!main.contains("send_line"));
+    }
+
+    #[test]
+    fn a_request_with_no_shell_is_denied_and_says_so() {
+        let link = code(include_str!("agent_link.rs"));
+        assert!(link.contains(
+            "letshell=crate::pty::approval_shell_here().ok_or_else(||NO_POWERSHELL.to_owned())?;"
+        ));
+        assert!(link.contains(
+            "iffailed{let_=link.send(&Message::Decision{id,choice:\"deny\".to_owned(),});}\
+             notice(app,ifwhy==NO_POWERSHELL{SHELL_NOT_FOUND}else{"
+        ));
+        // Windows's words stay; a Mac's name no PowerShell.
+        for words in [
+            "\"no PowerShell found\"",
+            "\"A request to run a command was refused: PowerShell was not found.\"",
+            "\"A timed command did not run: PowerShell could not start.\"",
+        ] {
+            let words: String = words.split_whitespace().collect();
+            assert!(link.contains(&words), "{words}");
+        }
+        #[cfg(unix)]
+        assert_eq!(
+            (NO_POWERSHELL, SHELL_NOT_FOUND, TIMED_NOT_RUN),
+            (
+                "no shell found",
+                "A request to run a command was refused: no shell was found.",
+                "A timed command did not run: no shell could start.",
+            )
+        );
+    }
+
+    /// A click of the person on a button is the only approval the page has:
+    /// no key of either platform's table, no script and no focus on a button.
+    #[test]
+    fn the_page_approves_only_by_a_persons_click() {
+        let keys = include_str!("../ui/keys.js").to_ascii_lowercase();
+        assert!(!keys.contains("approv") && !keys.contains("decide") && !keys.contains("enter"));
+        let js: String = include_str!("../ui/main.js").split_whitespace().collect();
+        assert_eq!(js.matches("approval_decide").count(), 1);
+        assert!(js.contains(
+            "b.addEventListener(\"click\",function(e){\
+             //Arealpointerclick,orEnterorSpaceonabuttontheperson\
+             //reachedwithTab.Ascriptedclickeventisnottrusted.\
+             if(!e.isTrusted||bar.buttons[0].disabled)return;setDisabled(bar,true);\
+             invoke(\"approval_decide\","
+        ));
+        assert!(!js.contains(".click()") && !js.contains("autofocus"));
+        assert!(!js.contains("dispatchEvent"));
+        // The bar takes the focus, never one of its buttons.
+        assert!(!js.contains("b.focus(") && !js.contains("].focus("));
+        assert!(js.contains("if(tab.bar&&tab.bar.pending)tab.bar.el.focus();elsetab.term.focus();"));
+        // What the bar shows is the machine's own command, as text.
+        assert!(js.contains("cmd.textContent=view.command;"));
+    }
 }

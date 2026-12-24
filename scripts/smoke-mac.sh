@@ -12,6 +12,10 @@
 # saves new text to smoke.md, and one types `mdv second.md` in the shell:
 # that starts the binary again, and the temporary HOME gets the mdv script.
 #
+# The window also opens an approval tab for a fixed harmless line, clicks its
+# Approve button from a script, and then takes the request back. No step can
+# approve it.
+#
 # The default run leaves the person at the Mac alone. --full also runs the
 # copy, paste and shortcut steps, which take the keyboard focus and use the
 # clipboard: use it for a change to keys, paste, copy or the menu.
@@ -234,6 +238,15 @@ for want in "heading Smoke 626" "data-file second.md" "an svg is in the panel" \
   "mdv showed second.md" "nothing ran, also after Enter; "; do
   if ! grep -qF -- "\"detail\": \"$want" "$out"; then
     echo "smoke: failed: the Markdown panel did not report: $want" >&2
+    exit 1
+  fi
+done
+# The approval tab: a skipped step passes in the window, so each must say so.
+for want in "bar shows printf 'approve-%s\\\\n' 626 in the first tab's folder; shell " \
+  "click() and sent events did nothing: still proposed, " \
+  "bar said Withdrawn, not run"; do
+  if ! grep -qF -- "\"detail\": \"$want" "$out"; then
+    echo "smoke: failed: the approval tab did not report: $want" >&2
     exit 1
   fi
 done

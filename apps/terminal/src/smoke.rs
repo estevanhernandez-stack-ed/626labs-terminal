@@ -474,6 +474,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The run puts a request in a bar and takes it back. It has no way to
+    /// approve one, to run one or to write to a shell.
+    #[test]
+    fn no_smoke_command_approves_a_request() {
+        let mac: String = include_str!("smoke_mac.rs").split_whitespace().collect();
+        let code = &mac[..mac.find("modtests{").expect("the tests")];
+        for word in [
+            "approval_decide",
+            ".decide(",
+            "decide_and_send",
+            "on_run_approved",
+            "on_phone_decision",
+            "Message::RunApproved",
+            "Message::PhoneDecision",
+            "Message::Decision",
+            "send_line",
+            "sessions.write",
+            "Sessions>().write",
+            "pty_write",
+        ] {
+            assert!(!code.contains(word), "{word}");
+        }
+        // The one use of the tabs reads a process number.
+        assert_eq!(code.matches("Sessions>()").count(), 1);
+        assert!(code.contains("app.state::<Sessions>().smoke_pid(tab)"));
+        // The two messages it stands in with.
+        assert_eq!(code.matches("agent_link::smoke_deliver(").count(), 2);
+        assert_eq!(code.matches("pipe::Message::").count(), 2);
+        assert!(code.contains("pipe::Message::Propose{"));
+        assert!(code.contains("pipe::Message::Withdraw{"));
+        assert!(!include_str!("../ui/smoke.js").contains("approval_decide"));
+    }
+
     #[test]
     fn a_full_path_in_a_real_folder_is_used() {
         let dir = folder("accept");

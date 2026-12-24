@@ -827,6 +827,12 @@ fn main() {
             smoke_mac::smoke_open,
             #[cfg(all(debug_assertions, target_os = "macos"))]
             smoke_mac::smoke_event,
+            #[cfg(all(debug_assertions, target_os = "macos"))]
+            smoke_mac::smoke_propose,
+            #[cfg(all(debug_assertions, target_os = "macos"))]
+            smoke_mac::smoke_withdraw,
+            #[cfg(all(debug_assertions, target_os = "macos"))]
+            smoke_mac::smoke_request,
             pty_kill,
             pty_shells,
             startup_info,
@@ -1210,6 +1216,21 @@ mod tests {
             assert_eq!(doc_source(path.clone()), Err(why.to_owned()), "{path}");
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// With the link down (and in a smoke run) a click sends nothing and the
+    /// proposal is not decided: nothing can run.
+    #[test]
+    fn an_answer_with_no_agent_decides_nothing() {
+        let approvals = approval::Approvals::default();
+        let link = agent_link::LinkState::default();
+        assert_eq!(
+            approval_decide_inner(&approvals, &link, "a", "once"),
+            Err("The Agent is not connected.".to_owned())
+        );
+        assert!(link
+            .send(&pipe::Message::Withdraw { id: "a".into() })
+            .is_err());
     }
 
     #[test]

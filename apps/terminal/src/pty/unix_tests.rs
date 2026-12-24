@@ -339,3 +339,396 @@ fn closing_every_tab_ends_each_group_even_when_it_ignores_the_hangup() {
         assert!(gone_within_two_seconds(pid), "{pid} lives");
     }
 }
+
+// ---- Approval tabs: what reaches the shell of one (approval.rs,
+// agent_link.rs).
+
+use crate::agent_link::send_line;
+use crate::approval::{Machine, ProposeIn, ProposeOutcome};
+use std::sync::Arc;
+
+const NOW: u64 = 1_000;
+const TAB: u32 = 7;
+
+/// Every write to a tab's pty, one entry for each call.
+struct Counted {
+    writes: Arc<Mutex<Vec<Vec<u8>>>>,
+    inner: Box<dyn Write + Send>,
+}
+
+impl Write for Counted {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.writes.lock().unwrap().push(buf[..n].to_vec());
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// An approval tab whose "shell" keeps every byte that reaches its pty. The
+/// pty is raw, so a byte with no line end shows too.
+struct Recorder {
+    sessions: Sessions,
+    writes: Arc<Mutex<Vec<Vec<u8>>>>,
+    got: PathBuf,
+    _output: Receiver<Vec<u8>>,
+}
+
+impl Recorder {
+    fn new(tag: &str) -> Recorder {
+        let got = tempfile_dir(&format!("{tag}-got")).join("got");
+        let script = format!(
+            "stty raw -echo; : > '{0}'; printf ready; exec cat -u >> '{0}'",
+            got.display()
+        );
+        let (mut tab, output) = tab(tag, &script);
+        read_until(&output, &|seen| seen.contains("ready"));
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        tab.writer = Box::new(Counted {
+            writes: Arc::clone(&writes),
+            inner: tab.writer,
+        });
+        let sessions = Sessions::default();
+        sessions.tabs.lock().unwrap().insert(TAB, tab);
+        Recorder {
+            sessions,
+            writes,
+            got,
+            _output: output,
+        }
+    }
+
+    fn writes(&self) -> Vec<Vec<u8>> {
+        self.writes.lock().unwrap().clone()
+    }
+
+    /// Nothing was written, and after 300 ms nothing has arrived.
+    fn stays_empty(&self) {
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(self.writes(), Vec::<Vec<u8>>::new());
+        assert_eq!(fs::read(&self.got).unwrap(), b"");
+    }
+
+    /// Exactly `line`, written in one call.
+    fn holds_one_write_of(&self, line: &[u8]) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while fs::read(&self.got).unwrap().len() < line.len() {
+            assert!(Instant::now() < deadline, "the line did not arrive");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(fs::read(&self.got).unwrap(), line);
+        assert_eq!(self.writes(), [line.to_vec()]);
+    }
+}
+
+fn folder_text() -> String {
+    std::env::temp_dir().to_string_lossy().into_owned()
+}
+
+fn propose(m: &mut Machine, id: &str, command: &str) -> ProposeOutcome {
+    m.on_propose(ProposeIn {
+        id: id.into(),
+        sender_name: "Lab".into(),
+        sender_kind: "agent".into(),
+        folder: folder_text(),
+        command: command.into(),
+        recipe: None,
+        choices: vec!["once".into()],
+        expires_at_ms: 10_000,
+        return_result: false,
+    })
+}
+
+/// What `agent_link` asks for on a RunApproved.
+fn run_approved(m: &mut Machine, id: &str, command: &str) -> Option<(u32, String)> {
+    m.on_run_approved(id, &folder_text(), command, NOW, false)
+}
+
+#[test]
+fn nothing_reaches_the_pty_before_the_approval() {
+    let rec = Recorder::new("approve");
+    let command = "  npm   test  --grep \"\u{e9} ! x\"  ";
+    let mut m = Machine::default();
+    assert!(matches!(
+        propose(&mut m, "a", command),
+        ProposeOutcome::Accepted { .. }
+    ));
+    m.bind_tab("a", TAB);
+    rec.stays_empty();
+    // The Agent's word alone runs nothing.
+    assert_eq!(run_approved(&mut m, "a", command), None);
+    m.decide("a", "once", NOW).unwrap();
+    rec.stays_empty();
+    let (tab, approved) = run_approved(&mut m, "a", command).unwrap();
+    send_line(&rec.sessions, tab, &approved).unwrap();
+    rec.holds_one_write_of(format!("{command}\r").as_bytes());
+    // A second RunApproved hands out nothing.
+    assert_eq!(run_approved(&mut m, "a", command), None);
+    rec.sessions.kill(TAB);
+}
+
+#[test]
+fn a_withdrawn_denied_or_refused_request_writes_nothing() {
+    for (tag, how) in [
+        ("withdraw", "withdraw"),
+        ("deny", "deny"),
+        ("phone", "phone"),
+        ("lineend", "printf a\nprintf b"),
+        ("return", "printf a\r"),
+        ("tabkey", "ls appro\t"),
+    ] {
+        let rec = Recorder::new(tag);
+        let mut m = Machine::default();
+        let command = match how {
+            "withdraw" | "deny" | "phone" => "npm test",
+            bad => bad,
+        };
+        let outcome = propose(&mut m, "a", command);
+        m.bind_tab("a", TAB);
+        match how {
+            "withdraw" => {
+                m.decide("a", "once", NOW).unwrap();
+                assert!(m.on_withdraw("a"));
+            }
+            "deny" => {
+                m.decide("a", "deny", NOW).unwrap();
+            }
+            "phone" => assert!(m.on_phone_decision("a", "deny", NOW)),
+            _ => {
+                assert!(matches!(outcome, ProposeOutcome::Refused(_)), "{how:?}");
+                assert!(m
+                    .on_timed_run("t", &folder_text(), command, "x", false)
+                    .is_none());
+            }
+        }
+        assert_eq!(run_approved(&mut m, "a", command), None, "{how:?}");
+        rec.stays_empty();
+        // The tab ends: the shell goes first, so what the pty's writer
+        // sends as it is dropped reaches no one.
+        rec.sessions.kill(TAB);
+        assert_eq!(fs::read(&rec.got).unwrap(), b"", "{how:?}");
+        assert!(rec.writes().is_empty(), "{how:?}");
+    }
+}
+
+#[test]
+fn a_timed_run_writes_its_line_once_after_the_grant() {
+    let mut m = Machine::default();
+    // The grant comes first; only then is there a tab.
+    assert!(m
+        .on_timed_run("t", &folder_text(), "npm test", "Tests", false)
+        .is_some());
+    let rec = Recorder::new("timed");
+    m.bind_tab("t", TAB);
+    rec.stays_empty();
+    send_line(&rec.sessions, TAB, "npm test").unwrap();
+    rec.holds_one_write_of(b"npm test\r");
+    // The same id is no second run.
+    assert!(m
+        .on_timed_run("t", &folder_text(), "npm test", "Tests", false)
+        .is_none());
+    rec.sessions.kill(TAB);
+}
+
+#[test]
+fn the_approval_shell_of_this_mac_is_bin_zsh() {
+    let id = approval_shell_here().expect("a shell");
+    assert_eq!(
+        pick_shell(&shells_here(), Some(id)),
+        Ok(PathBuf::from("/bin/zsh"))
+    );
+}
+
+/// A real shell on a pty with an empty HOME of its own.
+struct Real {
+    sessions: Sessions,
+    home: PathBuf,
+    output: Receiver<Vec<u8>>,
+}
+
+impl Real {
+    fn new(tag: &str, mut cmd: CommandBuilder, home: PathBuf) -> Real {
+        // Nothing of the person who runs the test: no start file, no history.
+        for name in ["ENV", "BASH_ENV", "HISTFILE", "XDG_CONFIG_HOME"] {
+            cmd.env_remove(name);
+        }
+        cmd.env("HOME", &home);
+        cmd.env("ZDOTDIR", &home);
+        cmd.cwd(&home);
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("a pty opens");
+        let child = pair.slave.spawn_command(cmd).expect(tag);
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let writer = pair.master.take_writer().unwrap();
+        let (tx, output) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        let sessions = Sessions::default();
+        sessions.tabs.lock().unwrap().insert(
+            TAB,
+            Tab {
+                master: pair.master,
+                writer,
+                child,
+            },
+        );
+        Real {
+            sessions,
+            home,
+            output,
+        }
+    }
+
+    /// zsh or bash with no start file, after `before` in `/bin/sh`.
+    fn bare(tag: &str, shell: &str, before: &str) -> Real {
+        let flags = if shell.ends_with("zsh") {
+            "-f -i"
+        } else {
+            "--noprofile --norc -i"
+        };
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.args(["-c", &format!("{before} exec {shell} {flags}")]);
+        unix_environment(&mut cmd);
+        Real::new(tag, cmd, tempfile_dir(tag))
+    }
+
+    fn write(&self, command: &str) {
+        send_line(&self.sessions, TAB, command).unwrap();
+    }
+
+    /// Waits for the file, reading the shell's output so it can go on.
+    fn file(&self, name: &str) -> String {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let text = fs::read_to_string(self.home.join(name)).unwrap_or_default();
+            if !text.is_empty() {
+                std::thread::sleep(Duration::from_millis(200));
+                return fs::read_to_string(self.home.join(name)).unwrap();
+            }
+            assert!(Instant::now() < deadline, "no {name}");
+            let _ = self.output.recv_timeout(Duration::from_millis(20));
+        }
+    }
+
+    fn prompt(&self) {
+        read_until(&self.output, &|seen| {
+            seen.contains("% ") || seen.contains("$ ")
+        });
+    }
+}
+
+impl Drop for Real {
+    fn drop(&mut self) {
+        self.sessions.kill(TAB);
+    }
+}
+
+/// The carriage return of the one write is Enter: the line runs once, also
+/// when it is written before the first prompt, as a timed run is.
+#[test]
+fn zsh_and_bash_run_a_written_line_once() {
+    for (tag, shell) in [("once-zsh", "/bin/zsh"), ("once-bash", "/bin/bash")] {
+        for at_a_prompt in [false, true] {
+            let real = Real::bare(tag, shell, "");
+            if at_a_prompt {
+                real.prompt();
+            }
+            real.write("echo 626-ok | tee -a ran");
+            assert_eq!(real.file("ran"), "626-ok\n", "{shell} {at_a_prompt}");
+        }
+    }
+}
+
+/// As a tab starts: a login shell with the start files. The text arrives as
+/// it was written.
+#[test]
+fn a_login_shell_gets_the_approved_text_unchanged() {
+    for (tag, shell) in [("login-zsh", "/bin/zsh"), ("login-bash", "/bin/bash")] {
+        let home = tempfile_dir(tag);
+        fs::write(home.join(".zshrc"), "PS1='% '\n").unwrap();
+        fs::write(home.join(".bash_profile"), "PS1='$ '\n").unwrap();
+        let cmd = shell_command(Path::new(shell), &home, &[], &[]);
+        let real = Real::new(tag, cmd, home);
+        let text = "\u{e9}\u{65e5}\u{2014} ! x != y \"q\" $((6*2)) {a,b} *";
+        real.write(&format!("printf %s '{text}' > got"));
+        assert_eq!(real.file("got"), text, "{shell}");
+    }
+}
+
+/// The shell of an approval tab reads a `#` as a comment, as the person at
+/// the bar does. A zsh with no such option runs what follows.
+#[test]
+fn a_comment_in_an_approved_line_is_not_run() {
+    for (tag, shell, id, runs_it) in [
+        ("hash-zsh", "/bin/zsh", "zsh", false),
+        ("hash-bash", "/bin/bash", "bash", false),
+        ("hash-plain-zsh", "/bin/zsh", "", true),
+    ] {
+        let home = tempfile_dir(tag);
+        fs::write(home.join(".zshrc"), "PS1='% '\n").unwrap();
+        fs::write(home.join(".bash_profile"), "PS1='$ '\n").unwrap();
+        let cmd = shell_command(Path::new(shell), &home, &approval_args(id), &[]);
+        let real = Real::new(tag, cmd, home);
+        real.write("echo ok > ran # ; touch after");
+        real.file("ran");
+        real.write("echo end > end");
+        real.file("end");
+        assert_eq!(real.home.join("after").exists(), runs_it, "{shell} {id:?}");
+    }
+}
+
+/// Why `check_command` has a Unix rule: what these shells do with such a
+/// line, when it is written as an approved one is.
+#[test]
+fn a_unix_shell_changes_the_lines_that_the_gate_refuses() {
+    for (tag, shell) in [("hazard-zsh", "/bin/zsh"), ("hazard-bash", "/bin/bash")] {
+        // A tab completes a file's name into the line.
+        let real = Real::bare(tag, shell, "");
+        fs::write(real.home.join("approve-626-file"), "").unwrap();
+        real.prompt();
+        real.write("echo appro\t> got");
+        assert_eq!(real.file("got"), "approve-626-file\n", "{shell}");
+
+        // `!!` is the line before.
+        real.write("echo first > one");
+        real.file("one");
+        real.write("echo second !! > two");
+        assert_eq!(real.file("two"), "second echo first\n", "{shell}");
+
+        // Written before the shell reads, a line over the limit loses its end
+        // and its Enter. The next Enter runs what is left.
+        let real = Real::bare(&format!("{tag}-long"), shell, "sleep 1;");
+        let start = "touch cut-ran; : ";
+        real.write(&format!("{start}{}", "a".repeat(1024 - start.len())));
+        std::thread::sleep(Duration::from_secs(2));
+        assert!(!real.home.join("cut-ran").exists(), "{shell}");
+        real.write("");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !real.home.join("cut-ran").exists() {
+            assert!(Instant::now() < deadline, "{shell}: nothing ran");
+            let _ = real.output.recv_timeout(Duration::from_millis(20));
+        }
+
+        // At the limit it runs whole.
+        let real = Real::bare(&format!("{tag}-fits"), shell, "sleep 1;");
+        let start = "echo whole > ran; : ";
+        real.write(&format!("{start}{}", "a".repeat(1023 - start.len())));
+        assert_eq!(real.file("ran"), "whole\n", "{shell}");
+    }
+}

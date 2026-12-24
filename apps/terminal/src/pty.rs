@@ -250,6 +250,16 @@ pub fn pick_approval_shell(shells: &[Shell]) -> Option<&'static str> {
         .find(|want| shells.iter().any(|s| s.id == *want))
 }
 
+/// The extra arguments of an approval or timed tab's shell, by its id. In an
+/// interactive zsh a `#` starts no comment: it would run what a reader of the
+/// bar takes for one. bash and PowerShell read it as a comment.
+pub fn approval_args(shell: &str) -> Vec<OsString> {
+    match shell {
+        "zsh" => ["-o", "INTERACTIVE_COMMENTS"].map(OsString::from).to_vec(),
+        _ => Vec::new(),
+    }
+}
+
 /// [`pick_approval_shell`] for the shells on this machine.
 pub fn approval_shell_here() -> Option<&'static str> {
     pick_approval_shell(&shells_here())
@@ -551,6 +561,12 @@ impl Sessions {
         let tab = tabs.get_mut(&id).ok_or("no such tab")?;
         tab.writer.write_all(data).map_err(|e| e.to_string())?;
         tab.writer.flush().map_err(|e| e.to_string())
+    }
+
+    /// The process of a tab's shell, for the smoke run (`smoke_mac.rs`).
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    pub fn smoke_pid(&self, id: u32) -> Option<u32> {
+        self.tabs.lock().ok()?.get(&id)?.child.process_id()
     }
 
     pub fn resize(&self, id: u32, cols: u16, rows: u16) -> Result<(), String> {
