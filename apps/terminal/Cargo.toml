@@ -1,6 +1,6 @@
 [package]
 name = "terminal"
-version = "0.15.2"
+version = "0.16.0"
 description = "626 Labs Terminal: a small terminal window (xterm.js on ConPTY) for the 626 Labs desktop."
 edition.workspace = true
 license.workspace = true
