@@ -482,7 +482,10 @@ mod tests {
 
     const ID: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
     const ID2: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+    #[cfg(windows)]
     const FOLDER: &str = r"C:\Users\me\Projects\my-app";
+    #[cfg(not(windows))]
+    const FOLDER: &str = "/Users/someone/Projects/my-app";
 
     fn task(extra: &str) -> String {
         format!("claude 'fix the build' --worktree --permission-mode auto --session-id {ID}{extra}")

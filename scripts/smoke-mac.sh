@@ -4,6 +4,10 @@
 # (apps/terminal/ui/smoke.js), writes one JSON result and exits. This prints
 # the result and exits nonzero when there is none or a step failed.
 #
+# The first tab opens at a folder given by --dir. The window then waits for
+# one more tab, and this starts the binary a second time with --dir at another
+# folder: that process must hand over and exit by itself.
+#
 # The default run leaves the person at the Mac alone. --full also runs the
 # copy, paste and shortcut steps, which take the keyboard focus and use the
 # clipboard: use it for a change to keys, paste, copy or the menu.
@@ -42,16 +46,23 @@ bin="$target/debug/terminal"
 work="$(mktemp -d /tmp/626-smoke.XXXXXX)"
 tag="${work#/tmp/626-smoke.}"
 pid=""
+second=""
 finish() {
   if [ -n "$pid" ]; then
     kill -9 "$pid" 2>/dev/null || true
+  fi
+  if [ -n "$second" ]; then
+    kill -9 "$second" 2>/dev/null || true
   fi
   rm -rf "/tmp/626-smoke.${tag:?}"
 }
 trap finish EXIT
 trap 'exit 130' INT TERM
 
-mkdir "$work/home" "$work/out"
+mkdir "$work/home" "$work/out" "$work/proj-626" "$work/second-626"
+# /tmp is a link: these are the folders as a shell in them names them.
+first_real="$(cd "$work/proj-626" && pwd -P)"
+second_real="$(cd "$work/second-626" && pwd -P)"
 # A prompt that names no person and no machine, so a failed step that quotes
 # the screen holds neither. The files also keep zsh from asking a new user to
 # set it up.
@@ -63,10 +74,11 @@ out="$work/out/smoke.json"
 # variables that point a shell past HOME are dropped. CFFIXED_USER_HOME asks
 # macOS to take the temporary folder for the home folder too.
 # An exported LABS_SMOKE_FULL does not make a default run a full one.
-env -u ZDOTDIR -u BASH_ENV -u ENV -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u LABS_SMOKE_FULL \
-  HOME="$work/home" CFFIXED_USER_HOME="$work/home" LABS_SMOKE_OUT="$out" \
-  ${full[@]+"${full[@]}"} \
-  "$bin" &
+launch=(env -u ZDOTDIR -u BASH_ENV -u ENV -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u LABS_SMOKE_FULL
+  HOME="$work/home" CFFIXED_USER_HOME="$work/home" LABS_SMOKE_OUT="$out" LABS_SMOKE_SECOND=1
+  ${full[@]+"${full[@]}"}
+  "$bin" --dir)
+"${launch[@]}" "$work/proj-626" &
 pid=$!
 
 # The Terminal gives up by itself after 60 s. This is for one that hangs.
@@ -79,13 +91,34 @@ while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$end" ]; do
     now="$(lsappinfo info -only pid "$(lsappinfo front)" 2>/dev/null | tr -dc '0-9' || true)"
     if [ -n "$now" ]; then
       samples=$((samples + 1))
-      if [ "$now" = "$pid" ]; then
+      if [ "$now" = "$pid" ] || [ "$now" = "$second" ]; then
         front=$((front + 1))
       fi
     fi
   fi
+  if [ -z "$second" ] && [ -f "$out.waiting" ]; then
+    "${launch[@]}" "$work/second-626" &
+    second=$!
+  fi
   sleep 0.25
 done
+# The second launch has had all of the run to hand over and exit.
+second_status="not started"
+if [ -n "$second" ]; then
+  for _ in 1 2 3 4 5 6 7 8; do
+    kill -0 "$second" 2>/dev/null || break
+    sleep 0.25
+  done
+  if kill -0 "$second" 2>/dev/null; then
+    second_status="still running"
+    kill -9 "$second" 2>/dev/null || true
+    wait "$second" 2>/dev/null || true
+  else
+    second_status=0
+    wait "$second" || second_status=$?
+  fi
+  second=""
+fi
 if kill -0 "$pid" 2>/dev/null; then
   echo "smoke: the Terminal did not exit in 90 s. Stopping it." >&2
   kill "$pid" 2>/dev/null || true
@@ -110,6 +143,17 @@ if [ "$status" -ne 0 ] || ! grep -q '^  "ok": true,$' "$out"; then
   echo "smoke: failed (exit $status)." >&2
   exit 1
 fi
+if [ "$second_status" != 0 ]; then
+  echo "smoke: failed: the second launch did not exit by itself with 0 ($second_status)." >&2
+  exit 1
+fi
+# The window gave the folders; only this knows which ones were asked for.
+for want in "$first_real, title proj-626" "$second_real, title second-626"; do
+  if ! grep -qF -- "\"detail\": \"folder $want\"" "$out"; then
+    echo "smoke: failed: no tab reported the folder $want." >&2
+    exit 1
+  fi
+done
 if [ "${#full[@]}" -eq 0 ] && [ "$front" -gt 0 ]; then
   echo "smoke: failed: a default run must not come to the front, and it did." >&2
   exit 1
