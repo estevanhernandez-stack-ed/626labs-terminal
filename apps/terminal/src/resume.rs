@@ -437,7 +437,7 @@ impl Resumes {
 /// The file with the records, in the Agent's home folder. `None` when the
 /// profile folder is not known: then nothing is kept on disk.
 pub fn file_path() -> Option<PathBuf> {
-    let profile = std::env::var_os("USERPROFILE")?;
+    let profile = std::env::var_os(crate::folder::PROFILE_VAR)?;
     if profile.is_empty() {
         return None;
     }

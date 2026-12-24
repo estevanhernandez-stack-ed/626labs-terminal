@@ -211,7 +211,7 @@ fn executor_for(app: &AppHandle) -> Arc<dyn Executor> {
         if let Some(home) = &home {
             actions = actions.with_reports(actions::Reports::new(home.clone()));
         }
-        if let (Some(home), Some(profile)) = (home, std::env::var_os("USERPROFILE")) {
+        if let (Some(home), Some(profile)) = (home, std::env::var_os(paths::PROFILE_VAR)) {
             let log = app
                 .try_state::<Arc<ActivityLog>>()
                 .map(|l| Arc::clone(l.inner()));
@@ -263,7 +263,8 @@ fn save_settings(
     policy: State<'_, Arc<RwLock<policy::Loaded>>>,
     home: State<'_, AgentHome>,
 ) -> Result<settings::SettingsView, String> {
-    let profile = std::env::var_os("USERPROFILE").ok_or("USERPROFILE is not set")?;
+    let profile = std::env::var_os(paths::PROFILE_VAR)
+        .ok_or_else(|| format!("{} is not set", paths::PROFILE_VAR))?;
     let saved = settings::save(&home.0, &change, std::path::Path::new(&profile))?;
     let view = settings::view(&saved);
     *policy.write().unwrap() = saved;
@@ -566,7 +567,8 @@ fn start_session(
     let s = app
         .try_state::<Arc<sessions::Sessions>>()
         .ok_or("sessions are not available on this machine")?;
-    let profile = std::env::var_os("USERPROFILE").ok_or("USERPROFILE is not set")?;
+    let profile = std::env::var_os(paths::PROFILE_VAR)
+        .ok_or_else(|| format!("{} is not set", paths::PROFILE_VAR))?;
     let claude = sessions::find_claude(Path::new(&profile), std::env::var_os("PATH"));
     // The Stop hook runs this same exe in hook mode.
     let hook = if reports {
@@ -806,7 +808,7 @@ pub fn run() {
                 app.manage(log);
                 app.manage(Arc::new(missed::Missed::new(home.clone())));
                 app.manage(AgentHome(home.clone()));
-                if let Some(profile) = std::env::var_os("USERPROFILE") {
+                if let Some(profile) = std::env::var_os(paths::PROFILE_VAR) {
                     // Read once at start. Only the Settings window changes it (B7).
                     let loaded = policy::load_or_create(&home, std::path::Path::new(&profile));
                     app.manage(Arc::new(RwLock::new(loaded)));

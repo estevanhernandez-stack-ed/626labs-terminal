@@ -142,6 +142,7 @@ pub fn remove() {}
 mod tests {
     use super::*;
 
+    #[cfg(windows)] // Explorer menu command, Windows only
     #[test]
     fn the_command_quotes_the_exe_and_the_folder() {
         let exe = Path::new(r"C:\Users\some one\AppData\Local\626Labs.Agent\current\terminal.exe");

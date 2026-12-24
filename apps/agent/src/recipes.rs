@@ -877,6 +877,7 @@ mod tests {
         assert_eq!(shape(&r), Ok(()));
     }
 
+    #[cfg(windows)] // mac-port item 17: Windows path form
     #[test]
     fn folder_must_pass_the_policy_checks() {
         let root = temp("folder");
@@ -908,6 +909,7 @@ mod tests {
         assert!(checked(&[r], &Policy::deny_all()).is_err());
     }
 
+    #[cfg(windows)] // mac-port item 17: Windows path form
     #[test]
     fn names_must_be_unique_and_the_list_is_capped() {
         let root = temp("unique");
@@ -1396,6 +1398,7 @@ mod tests {
         assert!(v.recipes[0].admin && !v.recipes[0].return_result);
     }
 
+    #[cfg(windows)] // mac-port item 17: Windows path form
     #[test]
     fn the_hash_is_stable_across_a_round_trip() {
         let root = temp("roundtrip");
@@ -1429,6 +1432,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)] // mac-port item 17: Windows path form
     #[test]
     fn the_file_is_camel_case_with_a_version() {
         let root = temp("shape");

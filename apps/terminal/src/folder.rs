@@ -6,6 +6,13 @@ use std::path::PathBuf;
 
 const MAX_PATH_CHARS: usize = 1024;
 
+/// The environment variable that names the user's profile folder.
+#[cfg(windows)]
+pub const PROFILE_VAR: &str = "USERPROFILE";
+/// The environment variable that names the user's profile folder.
+#[cfg(not(windows))]
+pub const PROFILE_VAR: &str = "HOME";
+
 const RESERVED: [&str; 22] = [
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
@@ -262,6 +269,7 @@ mod tests {
         assert_eq!(check_folder(r"Q:\no-such\dir"), Err(Refusal::NotFound));
     }
 
+    #[cfg(windows)] // mac-port item 5: Windows path form
     #[test]
     fn a_folder_must_exist_and_be_a_directory() {
         let dir = std::env::temp_dir().join(format!("terminal-folder-{}", std::process::id()));

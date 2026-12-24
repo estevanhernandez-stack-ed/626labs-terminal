@@ -173,6 +173,9 @@ pub fn list(raw: &str) -> Result<Listing, folder::Refusal> {
 }
 
 #[cfg(test)]
+// Off Windows the helpers of the Windows-only tests are unused until item 6
+// of the macOS port list.
+#[cfg_attr(not(windows), allow(dead_code, unused_imports))]
 mod tests {
     use super::*;
     use std::fs;
@@ -208,6 +211,7 @@ mod tests {
         path: 200,
     };
 
+    #[cfg(windows)] // mac-port item 6: Windows path form
     #[test]
     fn lists_the_three_types_in_name_order_and_nothing_else() {
         let root = temp("types");
@@ -253,6 +257,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(windows)] // mac-port item 6: Windows path form
     #[test]
     fn the_skipped_folders_are_not_entered_at_any_level() {
         let root = temp("skipped");
@@ -276,6 +281,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(windows)] // mac-port item 6: needs cmd mklink
     #[test]
     fn a_junction_is_not_followed_and_not_listed() {
         let root = temp("links");
@@ -296,6 +302,7 @@ mod tests {
         let _ = fs::remove_dir_all(&outside);
     }
 
+    #[cfg(windows)] // mac-port item 6: Windows path form
     #[test]
     fn the_depth_limit_counts_folders_below_the_root() {
         let root = temp("depth");
@@ -317,6 +324,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(windows)] // mac-port item 6: Windows path form
     #[test]
     fn the_file_limit_keeps_the_files_near_the_top() {
         let root = temp("files");
@@ -333,6 +341,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(windows)] // mac-port item 6: Windows path form
     #[test]
     fn the_seen_limit_stops_a_large_folder() {
         let root = temp("seen");
@@ -350,6 +359,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(windows)] // mac-port item 6: Windows path form
     #[test]
     fn a_folder_is_taken_in_name_order_whatever_the_disk_gives() {
         // A reader that gives the names backwards, as some disks do.
@@ -397,6 +407,7 @@ mod tests {
         assert!(more);
     }
 
+    #[cfg(windows)] // mac-port item 6: Windows path form
     #[test]
     fn a_path_over_the_limit_is_left_out_and_the_note_says_so() {
         let root = temp("long");
@@ -420,6 +431,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_name_that_is_not_unicode_text_is_left_out() {
         use std::os::windows::ffi::OsStringExt;
@@ -437,6 +449,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(windows)] // mac-port item 6: Windows path form
     #[test]
     fn the_folder_is_checked_as_a_tab_folder_is() {
         use folder::Refusal as F;
@@ -483,6 +496,7 @@ mod tests {
         assert_eq!(folder_refusal(doc::Refusal::NotAFile), F::NotFound);
     }
 
+    #[cfg(windows)] // mac-port item 6: Windows path form
     #[test]
     fn the_real_limits_stop_eight_folders_down_and_say_so() {
         let root = temp("eight");
@@ -497,6 +511,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(windows)] // mac-port item 6: needs cmd mklink
     #[test]
     fn a_folder_behind_a_junction_is_listed_by_its_real_path() {
         let real = temp("real");

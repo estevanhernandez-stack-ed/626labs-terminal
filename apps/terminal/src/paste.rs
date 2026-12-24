@@ -45,6 +45,8 @@ pub fn key_for(held: Held) -> &'static str {
 
 /// What the clipboard holds, from a question that `has` answers for each
 /// format.
+// Windows only until item 4 of the macOS port list asks the pasteboard.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn held_with(has: impl Fn(u32) -> bool) -> Held {
     Held {
         image: IMAGE_FORMATS.iter().any(|f| has(*f)),

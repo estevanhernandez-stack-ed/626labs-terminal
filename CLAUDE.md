@@ -21,7 +21,7 @@ One bullet for each file. Add a new file as its own bullet, and change a file's 
 
 - `apps/agent/`: the Tauri 2 app.
   - `src/lib.rs` builds the app.
-  - `src/paths.rs` resolves the Agent home folder.
+  - `src/paths.rs` resolves the Agent home folder from `USERPROFILE`, and from `HOME` on Unix.
   - `src/tray.rs` is the tray menu (Status, Missed, Sessions, Stop all sessions, Reports, Settings, the update item, Quit).
   - `src/startup.rs` writes the per-user Run key.
   - `src/shell_menu.rs` writes "Open in 626 Terminal" into Explorer's classic right-click menu (three keys under HKCU `Software\Classes`: a folder, a folder's background, a drive; the command is `"<terminal.exe>" --dir "%V"`, rewritten at each start of a release build and removed with no Terminal beside the Agent; a path with a quote or a percent sign is not written; the Terminal's folder.rs puts `C:"` back to `C:\`, which is how a drive arrives; with the menu package on record only the drive's key stays, because the package has no entry for a drive and a classic folder entry would show beside the package's).
@@ -35,7 +35,7 @@ One bullet for each file. Add a new file as its own bullet, and change a file's 
   - `src/actions.rs` checks every command (stamped sender against policy, then args: plain text, paths through policy.rs, then the folder check, where a path outside can open the approval bar) before `src/desktop.rs` acts (toasts, ShellExecute only for document and image types, VS Code's own Code.exe, `wt.exe -d .` with the folder as working directory), openTerminal picks its route only after every check and the folder approval: when `terminal.exe` is beside `agent.exe` (`pipe_hub::terminal_exe_beside`, injectable through `TerminalRoute`), `ensure_terminal` (10 s) then `OpenTab {folder}` with the resolved folder, reply "Opened a tab in the 626 Labs Terminal."; if the Terminal did not start or the send failed, it falls back to `wt.exe` and replies "Opened in Windows Terminal; the 626 Labs Terminal did not start."; with no sibling exe it is today's `wt.exe` route, reply "Terminal opened."; nothing is typed on any route.
   - `src/question.rs` holds the one question the window shows (free text, or a button question whose toast body was clicked; buttons answer by index; a free-text question closes at 50 s, but the first keystroke moves that once to `TYPING_HOLD`, 75 s from receipt, so fetch (3 s) + hold + report (5 s) stays at least 7 s under the Lab's 90 s lease (the Lab pins the same sum); the window shows a countdown in the last 15 s and keeps typed text read-only when time runs out).
   - `src/question_toast.rs` builds button questions on WinRT with a tag (removed when the question ends; the whole group cleared on start, so no dead button stays up; a body click moves the buttons to the window, or puts the toast back when the window is busy).
-  - `src/updater.rs` checks the GitHub release 2 min after start and every 6 h, downloads only (Velopack checks SHA-256 against the feed), installs at the next start or from the tray item "Restart to install", and does nothing on a dev build.
+  - `src/updater.rs` checks the GitHub release 2 min after start and every 6 h, downloads only (Velopack checks SHA-256 against the feed), installs at the next start or from the tray item "Restart to install", and does nothing on a dev build. Off Windows it does nothing yet.
   - `src/approval.rs` is the approval bar's prompt text, wait (45 s, 70 s when away, inside the Lab's 90 s lease), choice and cap (3 a minute per sender kind); only a real path outside the allowed folders can prompt, for openFile and openTerminal, never on a damaged policy; an action turned off in Settings stays off with no prompt.
   - `src/missed.rs` is missed.json (the last 20 questions and approval prompts nobody answered: sender, question and options, or action and repo name, never a path; a typed draft stays in memory only); a miss shows one tagged toast that opens the Missed view, the tray item reads "Missed (N)", a missed question can be answered from that view for 23 h 55 min (checked against the entry: still missed, a question, one of its choices when it had some, 1 to 1000 characters of plain text) and goes to the Lab's signed `late_answer`, which keeps the original `[no response]` and adds the answer beside it; the Lab's error text never reaches the window, and a missed approval offers Dismiss only, never a late grant.
   - `src/approval_history.rs` keeps the last 50 choices in approvals.json for the Status view (repo name, never a path).
@@ -115,9 +115,20 @@ Run from the repo root. In Git Bash, `cargo` may fail with "Permission denied": 
 
 The frontend is static files in `apps/agent/ui/`. It has no build step, so no Tauri CLI or Node is needed for dev builds.
 
+### macOS
+
+Cargo is in `~/.cargo/bin`. Run the same checks from the repo root:
+
+- Build: `cargo build --workspace`
+- Test: `cargo test --workspace`
+- Format check: `cargo fmt --all --check`
+- Lint: `cargo clippy --workspace --all-targets -- -D warnings`
+
+On Unix the profile folder is `HOME`, so the Agent home is `~/.626labs/agent`. Start an app under test with a temporary `HOME`. Tests of Windows path forms and Windows programs are `#[cfg(windows)]`, with a comment that names the port item that owns the macOS form.
+
 ## CI
 
-CI runs on GitHub-hosted `windows-latest`. Never point this public repo at the Dunder self-hosted runners.
+CI runs on GitHub-hosted `windows-latest`, and the `rust-macos` job on `macos-latest`. Never point this public repo at the Dunder self-hosted runners.
 
 ## Releases
 

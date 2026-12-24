@@ -107,6 +107,8 @@ fn emit_held(app: &tauri::AppHandle, item: Held) {
 
 /// The item for a folder the Agent asked to open: a tab when the folder
 /// passes the `--dir` checks, else the refusal notice.
+// Windows only until item 10 of the macOS port list wires the pipe.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn held_for_folder(raw: &str) -> Held {
     match folder::check_folder(raw) {
         Ok(p) => Held::OpenTab(p.to_string_lossy().into_owned()),
@@ -314,6 +316,8 @@ fn tab_title(
 
 /// An approved command was written to `tab`. If it starts a Claude Code
 /// session with a session id, the Terminal keeps it for Resume.
+// Windows only until item 10 of the macOS port list wires the pipe.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn note_started(app: &tauri::AppHandle, tab: u32, folder: &str, command: &str) {
     app.state::<resume::Resumes>().with(|s| {
         let kept = s.on_started(tab, folder, command, approval::now_ms());
@@ -742,6 +746,7 @@ fn main() {
 mod tests {
     use super::*;
 
+    #[cfg(windows)] // mac-port item 5: Windows path form only
     #[test]
     fn an_agent_folder_gets_the_dir_checks() {
         let dir = std::env::temp_dir();
@@ -781,6 +786,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)] // mac-port item 5: Windows path form only
     #[test]
     fn startup_from_args() {
         let none = startup_from(&[], None);
@@ -798,6 +804,7 @@ mod tests {
         assert!(ok.doc.is_none() && ok.message.is_none());
     }
 
+    #[cfg(windows)] // mac-port item 6: Windows path form only
     #[test]
     fn a_picked_file_is_opened_by_the_same_rules() {
         // Cancel: nothing, and no error.
@@ -826,6 +833,7 @@ mod tests {
     // No test calls `doc_web_open`: it would start a program on the
     // machine of whoever runs the tests. Its rule is tested in `web.rs`
     // with a stand-in for the start.
+    #[cfg(windows)] // mac-port item 6: Windows path form only
     #[test]
     fn the_source_command_gives_the_text_on_disk_after_every_check() {
         let dir = std::env::temp_dir().join(format!("terminal-source-{}", std::process::id()));
@@ -946,6 +954,7 @@ mod tests {
         assert!(s.folder.is_none() && s.doc.is_none() && s.message.is_some());
     }
 
+    #[cfg(windows)] // mac-port item 5: Windows path form only
     #[test]
     fn a_launch_leads_to_the_tab_then_the_file_then_the_message() {
         let tmp = std::env::temp_dir().to_string_lossy().into_owned();

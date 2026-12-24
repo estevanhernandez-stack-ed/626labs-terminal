@@ -5,6 +5,10 @@
 //! every check, like a path from any other place: the filter in the dialog
 //! is a help for the person, not a rule.
 
+// The Windows dialog is the only caller until item 6 of the macOS port list
+// adds the macOS open panel.
+#![cfg_attr(not(windows), allow(dead_code))]
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
