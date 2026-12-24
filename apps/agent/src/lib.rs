@@ -1,7 +1,7 @@
 //! 626 Labs Agent: a small always-on tray app.
 //!
 //! B5: the connection loop (signed polls, heartbeat, backoff, finished ids).
-//! B4: enrollment (key in Credential Manager, code, approval). B3: the local
+//! B4: enrollment (key in the key store, code, approval). B3: the local
 //! policy (policy.json). B2: a tray icon (Status, Settings, Quit), start at
 //! login through the per-user Run key, and a rotating activity log of command
 //! kinds and ids. B6: the four actions (actions.rs checks, desktop.rs acts).
@@ -18,6 +18,7 @@ pub mod enroll_flow;
 pub mod enrollment;
 pub mod files;
 pub mod identity;
+pub mod keystore;
 pub mod machine_call;
 pub mod menu_package;
 pub mod missed;
@@ -133,10 +134,7 @@ impl ConnectionSlot {
 fn connect(app: &AppHandle, home: &Path) {
     let slot = app.state::<ConnectionSlot>();
     slot.stop();
-    let (Some(machine), Ok(Some(key))) = (
-        enrollment::load_machine(home),
-        identity::CredentialManager.load(),
-    ) else {
+    let Some((machine, key)) = machine_and_key(app, home) else {
         tray::set_status(app, "Not enrolled");
         return;
     };
@@ -176,10 +174,21 @@ fn connect(app: &AppHandle, home: &Path) {
     *slot.0.lock().unwrap() = Some(c);
 }
 
-/// A signed line to the Lab, when both the machine id and the key are here.
-fn machine_line(home: &Path) -> Option<Arc<dyn machine_call::MachineTransport>> {
+/// The machine's record and its key, when both are here. The key is read only
+/// for a machine that has a record.
+fn machine_and_key(
+    app: &AppHandle,
+    home: &Path,
+) -> Option<(enrollment::MachineRecord, identity::MachineKey)> {
     let machine = enrollment::load_machine(home)?;
-    let key = identity::CredentialManager.load().ok()??;
+    let store = app.try_state::<Arc<dyn KeyStore>>()?;
+    let key = store.load().ok()??;
+    Some((machine, key))
+}
+
+/// A signed line to the Lab, when both the machine id and the key are here.
+fn machine_line(app: &AppHandle, home: &Path) -> Option<Arc<dyn machine_call::MachineTransport>> {
+    let (machine, key) = machine_and_key(app, home)?;
     Some(Arc::new(machine_call::HttpsMachine::new(
         enrollment::LAB_BASE_URL,
         machine.machine_id,
@@ -429,10 +438,7 @@ fn send_late_answer(command_id: String, text: String, app: AppHandle) -> Result<
         .check_late(&command_id, &text, missed::now_ms())
         .map_err(|r| r.words().to_owned())?;
     let home = app.state::<AgentHome>().0.clone();
-    let (Some(machine), Ok(Some(key))) = (
-        enrollment::load_machine(&home),
-        identity::CredentialManager.load(),
-    ) else {
+    let Some((machine, key)) = machine_and_key(&app, &home) else {
         return Err("This machine is not enrolled.".into());
     };
     let lab = machine_call::HttpsMachine::new(enrollment::LAB_BASE_URL, machine.machine_id, key);
@@ -784,10 +790,15 @@ pub fn run() {
                         .with_log(Arc::clone(&log));
                     app.manage(Arc::new(s));
                 }
+                // The one place that makes the real store.
+                let secrets = keystore::system_store();
+                let key_store: Arc<dyn KeyStore> =
+                    Arc::new(identity::MachineStore::new(secrets.clone()));
+                app.manage(Arc::clone(&key_store));
                 let id_home = home.clone();
                 let phones = phones::Phones::new(
                     home.clone(),
-                    Arc::new(phones::CredentialSealKeys),
+                    Arc::new(phones::SealStore::new(secrets)),
                     Box::new(move || {
                         enrollment::load_machine(&id_home)
                             .map(|m| m.machine_id)
@@ -795,15 +806,16 @@ pub fn run() {
                     }),
                     Some(Arc::clone(&log)),
                 );
-                let lab_home = home.clone();
+                let (lab_app, lab_home) = (app.handle().clone(), home.clone());
                 app.manage(pairing::PairFlow::new(
                     Arc::clone(&phones),
-                    Box::new(move || machine_line(&lab_home)),
+                    Box::new(move || machine_line(&lab_app, &lab_home)),
                 ));
                 let (answer_home, name_home) = (home.clone(), home.clone());
+                let answer_app = app.handle().clone();
                 app.manage(phone_answer::PhoneAnswers::new(
                     Arc::clone(&phones),
-                    Box::new(move || machine_line(&answer_home)),
+                    Box::new(move || machine_line(&answer_app, &answer_home)),
                     Box::new(move || {
                         enrollment::load_machine(&name_home)
                             .map(|m| m.name)
@@ -822,7 +834,7 @@ pub fn run() {
                 }
                 let flow = EnrollFlow::new(
                     home.clone(),
-                    Arc::new(identity::CredentialManager),
+                    key_store,
                     Arc::new(enrollment::HttpsLab::new(enrollment::LAB_BASE_URL)),
                 );
                 let (handle, hook_home) = (app.handle().clone(), home.clone());

@@ -1,15 +1,20 @@
 //! The machine's Ed25519 key.
 //!
-//! The private key (its 32-byte seed) lives in Windows Credential Manager
-//! through `keyring`, never in a file, a log or the policy. Only the public key
-//! leaves the machine. Messages match the Lab's `signedMessage`: the purpose
+//! The private key (its 32-byte seed) lives in the system's key store
+//! (`keystore.rs`: Windows Credential Manager, or the macOS login Keychain),
+//! never in a file, a log or the policy. Only the public key leaves the
+//! machine. Messages match the Lab's `signedMessage`: the purpose
 //! `626labs-machine-<purpose>`, then each part, joined by newlines.
+
+use std::sync::Arc;
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use ed25519_dalek::{Signer, SigningKey};
 
-/// The Credential Manager target: service and user name.
+use crate::keystore::SecretStore;
+
+/// The key store entry: service and account name.
 pub const KEYRING_SERVICE: &str = "626labs-agent";
 pub const KEYRING_USER: &str = "machine-key";
 
@@ -49,46 +54,39 @@ impl MachineKey {
     }
 }
 
-/// Where the private key is kept. Credential Manager in the app; memory in tests.
+/// Where the private key is kept. The system's store in the app; memory in
+/// tests.
 pub trait KeyStore: Send + Sync {
     fn load(&self) -> Result<Option<MachineKey>, String>;
     fn save(&self, key: &MachineKey) -> Result<(), String>;
     fn delete(&self) -> Result<(), String>;
 }
 
-/// Windows Credential Manager (generic credential) through `keyring`.
-pub struct CredentialManager;
-
-impl CredentialManager {
-    fn entry() -> Result<keyring::Entry, String> {
-        keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|e| e.to_string())
-    }
-}
-
 fn decode_seed(text: &str) -> Option<[u8; 32]> {
     B64.decode(text.trim()).ok()?.try_into().ok()
 }
 
-impl KeyStore for CredentialManager {
+/// The machine key as an entry of a secret store.
+pub struct MachineStore(Arc<dyn SecretStore>);
+
+impl MachineStore {
+    pub fn new(secrets: Arc<dyn SecretStore>) -> Self {
+        Self(secrets)
+    }
+}
+
+impl KeyStore for MachineStore {
     fn load(&self) -> Result<Option<MachineKey>, String> {
-        match Self::entry()?.get_password() {
-            Ok(text) => Ok(decode_seed(&text).map(MachineKey::from_seed)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(e.to_string()),
-        }
+        let text = self.0.get(KEYRING_USER)?;
+        Ok(text.and_then(|t| decode_seed(&t).map(MachineKey::from_seed)))
     }
 
     fn save(&self, key: &MachineKey) -> Result<(), String> {
-        Self::entry()?
-            .set_password(&B64.encode(key.seed()))
-            .map_err(|e| e.to_string())
+        self.0.set(KEYRING_USER, &B64.encode(key.seed()))
     }
 
     fn delete(&self) -> Result<(), String> {
-        match Self::entry()?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(e.to_string()),
-        }
+        self.0.delete(KEYRING_USER)
     }
 }
 

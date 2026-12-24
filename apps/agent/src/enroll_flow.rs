@@ -48,12 +48,21 @@ pub type OnEnrolled = Box<dyn Fn() + Send + Sync>;
 
 impl EnrollFlow {
     pub fn new(home: PathBuf, store: Arc<dyn KeyStore>, lab: Arc<dyn LabTransport>) -> Arc<Self> {
-        let view = match (enrollment::load_machine(&home), store.load()) {
-            (Some(m), Ok(Some(_))) => EnrollView::Enrolled {
-                name: m.name,
-                machine_id: m.machine_id,
+        // The key is read only for a machine that has a record, so one that
+        // never enrolled does not touch the key store.
+        let view = match enrollment::load_machine(&home) {
+            Some(m) => match store.load() {
+                Ok(Some(_)) => EnrollView::Enrolled {
+                    name: m.name,
+                    machine_id: m.machine_id,
+                },
+                #[cfg(not(windows))]
+                Err(e) => EnrollView::Failed {
+                    reason: format!("the key could not be read from the Keychain: {e}"),
+                },
+                _ => EnrollView::NotEnrolled,
             },
-            _ => EnrollView::NotEnrolled,
+            None => EnrollView::NotEnrolled,
         };
         Arc::new(Self {
             home,
@@ -112,12 +121,39 @@ impl EnrollFlow {
         let fail = |reason: String| {
             self.set(generation, EnrollView::Failed { reason });
         };
+        // An enrolled machine whose key can be read again, after a Deny or a
+        // locked Keychain, is still enrolled. A new key takes a Reset.
+        #[cfg(not(windows))]
+        if let Some(record) = enrollment::load_machine(&self.home) {
+            match self.store.load() {
+                Ok(Some(_)) => {
+                    let shown = self.set(
+                        generation,
+                        EnrollView::Enrolled {
+                            name: record.name,
+                            machine_id: record.machine_id,
+                        },
+                    );
+                    if shown {
+                        if let Some(f) = self.on_enrolled.lock().unwrap().as_ref() {
+                            f();
+                        }
+                    }
+                    return;
+                }
+                Ok(None) => {}
+                Err(e) => return fail(format!("the key could not be read from the Keychain: {e}")),
+            }
+        }
         let key = match enrollment::fresh_key(self.store.as_ref()) {
             Ok(k) => k,
             Err(e) => {
-                return fail(format!(
-                    "the key could not be saved to Credential Manager: {e}"
-                ))
+                let what = if cfg!(windows) {
+                    "saved to Credential Manager"
+                } else {
+                    "read or saved in the Keychain"
+                };
+                return fail(format!("the key could not be {what}: {e}"));
             }
         };
         let started = match enrollment::start(self.lab.as_ref(), &key, enrollment::now_ms()) {
@@ -352,6 +388,72 @@ mod tests {
             EnrollView::Enrolled { .. }
         ));
         let _ = fs::remove_dir_all(&home);
+    }
+
+    /// A Deny, a locked Keychain or no one to ask must never put a new key
+    /// over the enrolled one.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_failed_read_never_leads_to_a_new_key() {
+        use crate::identity::{MachineKey, MachineStore};
+        use crate::keystore::MemorySecrets;
+
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = Arc::new(MemorySecrets::default());
+        let store = Arc::new(MachineStore::new(secrets.clone()));
+        store.save(&MachineKey::from_seed([9; 32])).unwrap();
+        let before = secrets.entries.lock().unwrap().clone();
+        *secrets.read_fails.lock().unwrap() = Some("denied".into());
+        // A Lab with no answer: a call would show as another reason.
+        let lab: Arc<dyn LabTransport> = Arc::new(ScriptLab(Mutex::new(vec![])));
+        let refused = |f: &Arc<EnrollFlow>| {
+            f.start();
+            let v = wait_for(f, |v| matches!(v, EnrollView::Failed { .. }));
+            let EnrollView::Failed { reason } = v else {
+                panic!("{v:?}");
+            };
+            assert!(reason.ends_with("the Keychain: denied"), "{reason}");
+        };
+
+        // With no record, then with the record of an enrolled machine.
+        let home = dir.path().join("home");
+        refused(&EnrollFlow::new(home.clone(), store.clone(), lab.clone()));
+        let record = MachineRecord {
+            machine_id: "m_1".into(),
+            name: "Neb".into(),
+            enrolled_at_ms: 1,
+        };
+        enrollment::save_machine(&home, &record).unwrap();
+        let f = EnrollFlow::new(home, store, lab);
+        assert!(matches!(f.view(), EnrollView::Failed { .. }));
+        refused(&f);
+        assert!(enrollment::fresh_key(&MachineStore::new(secrets.clone())).is_err());
+        assert_eq!(secrets.writes.load(Ordering::SeqCst), 1);
+        assert_eq!(*secrets.entries.lock().unwrap(), before);
+
+        // Readable again: the same machine, with the same key.
+        *secrets.read_fails.lock().unwrap() = None;
+        f.start();
+        wait_for(&f, |v| matches!(v, EnrollView::Enrolled { .. }));
+        assert!(matches!(f.view(), EnrollView::Enrolled { .. }));
+        assert_eq!(secrets.writes.load(Ordering::SeqCst), 1);
+        assert_eq!(*secrets.entries.lock().unwrap(), before);
+    }
+
+    #[test]
+    fn a_machine_with_no_record_never_reads_the_key_store() {
+        use crate::identity::MachineStore;
+        use crate::keystore::MemorySecrets;
+
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = Arc::new(MemorySecrets::default());
+        let f = EnrollFlow::new(
+            dir.path().to_owned(),
+            Arc::new(MachineStore::new(secrets.clone())),
+            Arc::new(ScriptLab(Mutex::new(vec![]))),
+        );
+        assert_eq!(f.view(), EnrollView::NotEnrolled);
+        assert_eq!(secrets.reads.load(Ordering::SeqCst), 0);
     }
 
     #[test]

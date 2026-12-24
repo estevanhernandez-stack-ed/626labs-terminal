@@ -2,7 +2,8 @@
 //!
 //! phones.json in the Agent home holds an id, a name, two public keys, the
 //! date and whether the phone is suspended. No secret goes in it: the key that
-//! seals requests for a phone is in Windows Credential Manager.
+//! seals requests for a phone is in the system's key store (`keystore.rs`:
+//! Windows Credential Manager, or the macOS login Keychain).
 //!
 //! Only `pairing.rs` adds a phone, after the person compared the digits here.
 //! The Lab can suspend a phone, because that only takes power away. It cannot
@@ -28,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::activity_log::{ActivityLog, CommandId, Event};
-use crate::identity::KEYRING_SERVICE;
+use crate::keystore::{SecretStore, STORE_NAME};
 use crate::machine_call::MachineTransport;
 use crate::phone_crypto::{name_ok, phone_id_ok, public_key_b64};
 
@@ -83,36 +84,31 @@ pub trait SealKeys: Send + Sync {
     fn delete(&self, phone_id: &str) -> Result<(), String>;
 }
 
-/// The seal keys in Windows Credential Manager.
-pub struct CredentialSealKeys;
+/// The seal keys as entries of a secret store, `phone-seal-<id>` each.
+pub struct SealStore(Arc<dyn SecretStore>);
 
-impl CredentialSealKeys {
-    fn entry(phone_id: &str) -> Result<keyring::Entry, String> {
-        keyring::Entry::new(KEYRING_SERVICE, &format!("phone-seal-{phone_id}"))
-            .map_err(|e| e.to_string())
+impl SealStore {
+    pub fn new(secrets: Arc<dyn SecretStore>) -> Self {
+        Self(secrets)
+    }
+
+    fn account(phone_id: &str) -> String {
+        format!("phone-seal-{phone_id}")
     }
 }
 
-impl SealKeys for CredentialSealKeys {
+impl SealKeys for SealStore {
     fn load(&self, phone_id: &str) -> Result<Option<[u8; 32]>, String> {
-        match Self::entry(phone_id)?.get_password() {
-            Ok(text) => Ok(B64.decode(text.trim()).ok().and_then(|b| b.try_into().ok())),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(e.to_string()),
-        }
+        let text = self.0.get(&Self::account(phone_id))?;
+        Ok(text.and_then(|t| B64.decode(t.trim()).ok()?.try_into().ok()))
     }
 
     fn save(&self, phone_id: &str, key: &[u8; 32]) -> Result<(), String> {
-        Self::entry(phone_id)?
-            .set_password(&B64.encode(key))
-            .map_err(|e| e.to_string())
+        self.0.set(&Self::account(phone_id), &B64.encode(key))
     }
 
     fn delete(&self, phone_id: &str) -> Result<(), String> {
-        match Self::entry(phone_id)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(e.to_string()),
-        }
+        self.0.delete(&Self::account(phone_id))
     }
 }
 
@@ -294,7 +290,7 @@ impl Phones {
         // The key first: a pin with no key, or an old one, would not work.
         self.keys
             .save(&id, seal_key)
-            .map_err(|_| "its key could not be saved in Credential Manager")?;
+            .map_err(|_| format!("its key could not be saved in {STORE_NAME}"))?;
         if write_atomic(&self.home, machine_id, &phones).is_err() {
             let _ = self.keys.delete(&id);
             return Err("phones.json could not be saved".into());
@@ -319,7 +315,7 @@ impl Phones {
         self.record(Event::PhoneRemoved(CommandId::new(id)));
         self.keys
             .delete(id)
-            .map_err(|_| "The phone is removed, but its key stays in Credential Manager.".into())
+            .map_err(|_| format!("The phone is removed, but its key stays in {STORE_NAME}."))
     }
 
     /// Removes every phone and the file itself, also a damaged one or one from
@@ -501,6 +497,29 @@ mod tests {
         assert_eq!(r.keys.load("p1").unwrap(), Some([7; 32]));
         let shown = serde_json::to_string(&r.phones.view()).unwrap();
         assert!(shown.contains("Fold") && !shown.contains("Key"), "{shown}");
+    }
+
+    /// The entry names are the ones Windows has had from the start, and a
+    /// read that fails writes nothing and leaves the phone out.
+    #[test]
+    fn a_seal_key_is_the_entry_phone_seal_id() {
+        let secrets = Arc::new(crate::keystore::MemorySecrets::default());
+        let dir = tempfile::tempdir().unwrap();
+        let p = Phones::new(
+            dir.path().to_owned(),
+            Arc::new(SealStore::new(secrets.clone())),
+            Box::new(|| M.into()),
+            None,
+        );
+        p.add(M, phone("p1"), &[7; 32]).unwrap();
+        assert_eq!(
+            secrets.entries.lock().unwrap().get("phone-seal-p1"),
+            Some(&B64.encode([7u8; 32]))
+        );
+        assert_eq!(p.seal_keys(), [("p1".to_owned(), [7u8; 32])]);
+        *secrets.read_fails.lock().unwrap() = Some("denied".into());
+        assert!(p.seal_keys().is_empty());
+        assert_eq!(secrets.writes.load(Ordering::SeqCst), 1);
     }
 
     #[test]
