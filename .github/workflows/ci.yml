@@ -55,6 +55,8 @@ jobs:
         run: cargo build --workspace
       - name: Test
         run: cargo test --workspace
+      - name: Bundle
+        run: bash scripts/build-mac.sh
 
   secret-scan:
     runs-on: windows-latest

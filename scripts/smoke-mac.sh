@@ -16,19 +16,27 @@
 # copy, paste and shortcut steps, which take the keyboard focus and use the
 # clipboard: use it for a change to keys, paste, copy or the menu.
 #
+# --bundle <path to .app> makes no build: it runs the program inside that
+# bundle (scripts/build-mac.sh --debug makes one), in the default run.
+#
 # While the Terminal runs, this asks macOS about 4 times a second which app is
 # in front (lsappinfo). A default run that was in front fails.
 set -euo pipefail
 
 full=()
+app=""
 case "$#:${1-}" in
   0:) ;;
   1:--full)
     echo "smoke: the full run takes the keyboard focus and uses the clipboard for a few seconds."
     full=(LABS_SMOKE_FULL=1)
     ;;
+  2:--bundle)
+    # Before the cd below, so a relative path is read from here.
+    app="$(cd "$2" && pwd -P)" || exit 2
+    ;;
   *)
-    echo "smoke: the only argument is --full." >&2
+    echo "smoke: the arguments are --full, or --bundle <path to .app>." >&2
     exit 2
     ;;
 esac
@@ -37,13 +45,28 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 export PATH="$HOME/.cargo/bin:$PATH"
 
-cargo build -p terminal
-target="${CARGO_TARGET_DIR:-target}"
-case "$target" in
-  /*) ;;
-  *) target="$root/$target" ;;
-esac
-bin="$target/debug/terminal"
+version="$(sed -n 's/^version = "\([^"]*\)".*$/\1/p' apps/terminal/Cargo.toml)"
+identifier="$(plutil -extract identifier raw -o - apps/terminal/tauri.conf.json)"
+if [ -n "$app" ]; then
+  exe="$(plutil -extract CFBundleExecutable raw -o - "$app/Contents/Info.plist")"
+  bin="$app/Contents/MacOS/$exe"
+  # A release build has no smoke run: it would open a window that takes the
+  # keyboard, and stay open. Only a debug build knows the variable.
+  if [ "$(strings - "$bin" | grep -cF LABS_SMOKE_OUT || true)" = 0 ]; then
+    echo "smoke: that bundle has no smoke run. Make one with scripts/build-mac.sh --debug." >&2
+    exit 2
+  fi
+  bundle_want="bundle $identifier $version, production form"
+else
+  cargo build -p terminal
+  target="${CARGO_TARGET_DIR:-target}"
+  case "$target" in
+    /*) ;;
+    *) target="$root/$target" ;;
+  esac
+  bin="$target/debug/terminal"
+  bundle_want="no bundle"
+fi
 
 # The removal below spells out the fixed start of the folder's name, so it can
 # reach no other folder, whatever the variable holds.
@@ -165,6 +188,11 @@ for want in "$first_real, title proj-626" "$second_real, title second-626"; do
     exit 1
   fi
 done
+# The window says what it ran as; only this knows what was started.
+if ! grep -qF -- "\"detail\": \"$bundle_want\"" "$out"; then
+  echo "smoke: failed: the bundle step did not report: $bundle_want" >&2
+  exit 1
+fi
 # A skipped panel step passes in the window: here the files are there.
 for want in "heading Smoke 626" "data-file second.md" "an svg is in the panel" \
   "marked docs-none.md and ./smoke.md; " "disk holds the new text " \

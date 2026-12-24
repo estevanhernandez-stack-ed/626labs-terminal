@@ -586,6 +586,13 @@
     return word === (mac ? "macos" : "windows") ? passed(word) : failed(word);
   }
 
+  // What macOS says this program runs as: a bundle with its identifier and
+  // version, or no bundle. The script knows which one it asked for.
+  function bundleStep() {
+    if (!window.Keys.isMac()) return skipped("for macOS");
+    return invoke("smoke_bundle").then(passed);
+  }
+
   function cellStep(tab) {
     var screen = tab.term.element.querySelector(".xterm-screen");
     var wide = screen.offsetWidth / tab.term.cols;
@@ -855,6 +862,9 @@
       .then(function (up) {
         first = up ? page.tabs()[0] : null;
         return step("platform", platformStep);
+      })
+      .then(function () {
+        return step("bundle", bundleStep);
       })
       .then(function () {
         return step("keys", keysStep);
