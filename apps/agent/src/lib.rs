@@ -24,6 +24,8 @@ pub mod lane;
 pub mod mac_desktop;
 #[cfg(target_os = "macos")]
 pub mod mac_menu;
+#[cfg(target_os = "macos")]
+pub mod mac_notify;
 pub mod machine_call;
 pub mod menu_package;
 pub mod missed;
@@ -202,7 +204,8 @@ fn executor_for(app: &AppHandle) -> Arc<dyn Executor> {
         let desktop = mac_desktop::MacDesktop::system(
             questions,
             Box::new(move || tray::show_view(&handle, tray::View::Question)),
-        );
+        )
+        .with_waiting(Arc::clone(app.state::<Arc<mac_notify::Waiting>>().inner()));
         #[cfg(windows)]
         let desktop = desktop::WindowsDesktop::new(
             startup::TOAST_APP_ID,
@@ -707,9 +710,8 @@ fn watch_inbox(app: AppHandle) {
     });
 }
 
-/// The macOS form of the pass above (`sessions_unix::take_reports`), with a
-/// plain notification. A click on it does not open the report yet: Reports
-/// lists it.
+/// The macOS form of the pass above (`sessions_unix::take_reports`). A click
+/// on the notification opens the report (`mac_notify.rs`).
 #[cfg(target_os = "macos")]
 fn watch_inbox(app: AppHandle) {
     let Some(home) = app.try_state::<AgentHome>().map(|h| h.0.clone()) else {
@@ -731,10 +733,12 @@ fn watch_inbox(app: AppHandle) {
             for reply in sessions_unix::take_reports(&sessions, &home, log, now) {
                 if gate.allow(reply.session, u128::from(now)) {
                     let _ = notices.post(&mac_desktop::Note {
+                        about: mac_notify::About::Report(reply.report.clone()),
                         id: reply.report,
                         title: format!("New reply: {}", reply.name),
-                        body: "From a session on this machine. It is in Reports.".to_owned(),
+                        body: "From a session on this machine. Click to read it.".to_owned(),
                         sound: true,
+                        category: None,
                     });
                 }
             }
@@ -887,6 +891,39 @@ fn run_menu_bar(builder: tauri::Builder<tauri::Wry>, at_login: bool) {
     });
 }
 
+/// What clicks on notifications do (`mac_notify.rs`). The click comes on a
+/// system queue, so it is handled on the main thread.
+#[cfg(target_os = "macos")]
+fn start_notifications(app: &AppHandle) {
+    let waiting = Arc::clone(app.state::<Arc<mac_notify::Waiting>>().inner());
+    let handle = app.clone();
+    mac_notify::start(
+        waiting,
+        Box::new(move |response| {
+            let app = handle.clone();
+            let _ = handle.run_on_main_thread(move || on_notification(&app, &response));
+        }),
+    );
+}
+
+#[cfg(target_os = "macos")]
+fn on_notification(app: &AppHandle, response: &mac_notify::Response) {
+    let home = app.try_state::<AgentHome>().map(|h| h.0.clone());
+    let exists = |id: &str| {
+        home.as_deref()
+            .is_some_and(|h| report::open(h, id).is_some())
+    };
+    let waiting = app.state::<Arc<mac_notify::Waiting>>();
+    let questions = app.state::<Arc<QuestionBox>>();
+    match mac_notify::respond(response, &waiting, &questions, &exists) {
+        mac_notify::Route::ShowQuestion => tray::show_view(app, tray::View::Question),
+        mac_notify::Route::ShowReport(id) => open_report_window(app, &id),
+        mac_notify::Route::ShowMissed => tray::show_view(app, tray::View::Missed),
+        // `respond` has done the answer.
+        mac_notify::Route::Answer { .. } | mac_notify::Route::Nothing => {}
+    }
+}
+
 /// Starts the Agent.
 /// Starts the local pipe for the Terminal on its own thread. Nothing here
 /// touches the network: the pipe is for this user only.
@@ -921,6 +958,8 @@ pub fn run() {
             app.manage(ConnectionSlot::default());
             app.manage(CurrentReport::default());
             app.manage(Arc::new(QuestionBox::default()));
+            #[cfg(target_os = "macos")]
+            app.manage(Arc::new(mac_notify::Waiting::default()));
             let mut connect_home: Option<PathBuf> = None;
             if let Some(home) = paths::agent_home_dir_from_env() {
                 // Before anything writes in it: the pipe takes only a folder
@@ -1002,6 +1041,8 @@ pub fn run() {
             #[cfg(any(windows, target_os = "macos"))]
             watch_inbox(app.handle().clone());
             updater::spawn(app.handle());
+            #[cfg(target_os = "macos")]
+            start_notifications(app.handle());
             match connect_home {
                 Some(home) => connect(app.handle(), &home),
                 None => tray::set_status(app.handle(), "Not enrolled"),

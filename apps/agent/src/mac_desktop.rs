@@ -22,13 +22,16 @@ use std::time::{Duration, Instant};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::Bool;
-use objc2_foundation::{NSArray, NSBundle, NSError, NSString};
+use objc2_foundation::{NSArray, NSBundle, NSDictionary, NSError, NSSet, NSString};
 use objc2_user_notifications::{
-    UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent,
-    UNNotificationRequest, UNNotificationSettings, UNNotificationSound, UNUserNotificationCenter,
+    UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotification,
+    UNNotificationAction, UNNotificationActionOptions, UNNotificationCategory,
+    UNNotificationCategoryOptions, UNNotificationRequest, UNNotificationSettings,
+    UNNotificationSound, UNUserNotificationCenter,
 };
 
-use crate::actions::{Desktop, DEFAULT_APP_TYPES};
+use crate::actions::{display_text, Desktop, DEFAULT_APP_TYPES};
+use crate::mac_notify::{action_id, About, Waiting, MAX_ACTIONS};
 use crate::question::{Deliver, QuestionBox, WindowAnswer, TYPING_HOLD};
 
 /// The one program the desktop starts.
@@ -72,7 +75,8 @@ pub const NEVER_TYPES: [&str; 27] = [
 
 /// Where a question waits, when the notification says so.
 const QUESTION_WAITS: &str = "A question is waiting in the Agent's window.";
-const QUESTION_ID: &str = "question";
+/// The longest button, the cut of `actions.rs` and so of a Windows toast.
+const BUTTON_MAX: usize = 40;
 /// One id for every miss: a newer one replaces the older one.
 const MISSED_ID: &str = "missed";
 /// How often a button question looks for the window to be free.
@@ -186,6 +190,18 @@ pub struct Note {
     pub title: String,
     pub body: String,
     pub sound: bool,
+    /// The category whose buttons it has.
+    pub category: Option<String>,
+    /// What a click on it is about.
+    pub about: About,
+}
+
+/// The buttons of one question. Button `n` has the identifier
+/// `mac_notify::action_id(n)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Category {
+    pub id: String,
+    pub titles: Vec<String>,
 }
 
 /// What the person allowed.
@@ -204,6 +220,10 @@ pub trait Center: Send + Sync {
     fn ask_permission(&self) -> Option<bool>;
     fn post(&self, note: &Note) -> Result<(), String>;
     fn remove(&self, id: &str);
+    /// Registers these categories and no other.
+    fn set_categories(&self, categories: &[Category]);
+    /// The ids of the Agent's notifications that are still shown or listed.
+    fn delivered(&self) -> Vec<String>;
 }
 
 /// Whether the running program is an app bundle with an identifier. A debug
@@ -272,6 +292,64 @@ impl Notices {
             self.center.remove(id);
         }
     }
+
+    /// Whether a notification would show now. It asks the person nothing.
+    pub fn allowed(&self) -> bool {
+        self.bundled && self.center.permission() == Some(Permission::Allowed)
+    }
+
+    pub fn set_categories(&self, categories: &[Category]) {
+        if self.bundled {
+            self.center.set_categories(categories);
+        }
+    }
+
+    /// Removes the question notifications of earlier runs, as Windows clears
+    /// its question toasts at start. Report and missed ones stay.
+    pub fn clear_stale(&self, waiting: &Waiting) {
+        if !self.bundled {
+            return;
+        }
+        for id in waiting.stale(self.center.delivered()) {
+            self.center.remove(&id);
+        }
+    }
+}
+
+/// What this process asked of the system, for the smoke run.
+static ASKED: AtomicBool = AtomicBool::new(false);
+static POSTED: AtomicU64 = AtomicU64::new(0);
+
+/// Whether the person was asked, and how many notifications went out.
+#[cfg(debug_assertions)]
+pub(crate) fn asked_and_posted() -> (bool, u64) {
+    (ASKED.load(Ordering::SeqCst), POSTED.load(Ordering::SeqCst))
+}
+
+/// Whether the center has a delegate, how many categories it holds and what
+/// the person allowed. Reading these asks nothing. `None` outside a bundle.
+#[cfg(debug_assertions)]
+pub(crate) fn center_state() -> Option<(bool, Option<usize>, Option<Permission>)> {
+    let center = SystemCenter::center()?;
+    Some((
+        center.delegate().is_some(),
+        category_count(&center),
+        SystemCenter.permission(),
+    ))
+}
+
+/// How many categories the center holds. It also waits until the categories
+/// set before are in.
+fn category_count(center: &UNUserNotificationCenter) -> Option<usize> {
+    let (tx, rx) = channel();
+    let done = RcBlock::new(
+        move |set: std::ptr::NonNull<NSSet<UNNotificationCategory>>| {
+            // SAFETY: the system passes a valid set.
+            let _ = tx.send(unsafe { set.as_ref() }.count());
+        },
+    );
+    center.getNotificationCategoriesWithCompletionHandler(&done);
+    rx.recv_timeout(SETTINGS_WAIT).ok()
 }
 
 /// The real center. The framework calls back on a queue of its own, so each
@@ -308,6 +386,7 @@ impl Center for SystemCenter {
         let done = RcBlock::new(move |granted: Bool, _error: *mut NSError| {
             let _ = tx.send(granted.as_bool());
         });
+        ASKED.store(true, Ordering::SeqCst);
         center.requestAuthorizationWithOptions_completionHandler(
             UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
             &done,
@@ -324,6 +403,16 @@ impl Center for SystemCenter {
         if note.sound {
             content.setSound(Some(&UNNotificationSound::defaultSound()));
         }
+        if let Some(category) = &note.category {
+            content.setCategoryIdentifier(&NSString::from_str(category));
+        }
+        if let Some((key, value)) = note.about.info() {
+            let (key, value) = (NSString::from_str(key), NSString::from_str(value));
+            let info = NSDictionary::from_slices(&[&*key], &[&*value]);
+            // SAFETY: the keys and values are strings, which a property list
+            // holds.
+            unsafe { content.setUserInfo(info.cast_unchecked()) };
+        }
         let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
             &NSString::from_str(&note.id),
             &content,
@@ -333,6 +422,7 @@ impl Center for SystemCenter {
         let done = RcBlock::new(move |error: *mut NSError| {
             let _ = tx.send(error.is_null());
         });
+        POSTED.fetch_add(1, Ordering::SeqCst);
         center.addNotificationRequest_withCompletionHandler(&request, Some(&done));
         match rx.recv_timeout(SETTINGS_WAIT) {
             Ok(true) => Ok(()),
@@ -347,6 +437,59 @@ impl Center for SystemCenter {
         let ids = NSArray::from_retained_slice(&[NSString::from_str(id)]);
         center.removePendingNotificationRequestsWithIdentifiers(&ids);
         center.removeDeliveredNotificationsWithIdentifiers(&ids);
+    }
+
+    fn set_categories(&self, categories: &[Category]) {
+        let Some(center) = Self::center() else {
+            return;
+        };
+        let all: Vec<_> = categories
+            .iter()
+            .map(|c| {
+                let actions: Vec<_> = c
+                    .titles
+                    .iter()
+                    .enumerate()
+                    .map(|(i, title)| {
+                        // An answer is an approval: a locked Mac is unlocked
+                        // first. No option brings the Agent to the front.
+                        UNNotificationAction::actionWithIdentifier_title_options(
+                            &NSString::from_str(&action_id(i)),
+                            &NSString::from_str(title),
+                            UNNotificationActionOptions::AuthenticationRequired,
+                        )
+                    })
+                    .collect();
+                UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
+                    &NSString::from_str(&c.id),
+                    &NSArray::from_retained_slice(&actions),
+                    &NSArray::new(),
+                    UNNotificationCategoryOptions::empty(),
+                )
+            })
+            .collect();
+        center.setNotificationCategories(&NSSet::from_retained_slice(&all));
+        // A notification sent right after could miss its buttons.
+        if !categories.is_empty() {
+            let _ = category_count(&center);
+        }
+    }
+
+    fn delivered(&self) -> Vec<String> {
+        let Some(center) = Self::center() else {
+            return Vec::new();
+        };
+        let (tx, rx) = channel();
+        let done = RcBlock::new(move |list: std::ptr::NonNull<NSArray<UNNotification>>| {
+            // SAFETY: the system passes a valid array.
+            let ids: Vec<String> = unsafe { list.as_ref() }
+                .iter()
+                .map(|n| n.request().identifier().to_string())
+                .collect();
+            let _ = tx.send(ids);
+        });
+        center.getDeliveredNotificationsWithCompletionHandler(&done);
+        rx.recv_timeout(SETTINGS_WAIT).unwrap_or_default()
     }
 }
 
@@ -377,9 +520,10 @@ pub fn system_idle() -> Option<Duration> {
 
 pub struct MacDesktop {
     questions: Arc<QuestionBox>,
-    show_question: Box<dyn Fn() + Send + Sync>,
+    show_question: Arc<dyn Fn() + Send + Sync>,
     runner: Box<dyn Runner>,
     notices: Arc<Notices>,
+    waiting: Arc<Waiting>,
     has_vscode: Box<dyn Fn() -> bool + Send + Sync>,
     next: AtomicU64,
 }
@@ -394,12 +538,19 @@ impl MacDesktop {
     ) -> Self {
         Self {
             questions,
-            show_question,
+            show_question: Arc::from(show_question),
             runner,
             notices: Arc::new(notices),
+            waiting: Arc::default(),
             has_vscode,
             next: AtomicU64::new(1),
         }
+    }
+
+    /// The record that a click on a notification is checked against.
+    pub fn with_waiting(mut self, waiting: Arc<Waiting>) -> Self {
+        self.waiting = waiting;
+        self
     }
 
     /// The real desktop. Nothing is started or asked here.
@@ -414,47 +565,90 @@ impl MacDesktop {
         )
     }
 
-    fn post(&self, id: String, title: &str, body: &str, sound: bool) -> Result<(), String> {
+    fn post(&self, id: String, title: &str, body: &str, about: About) -> Result<(), String> {
         self.notices.post(&Note {
             id,
             title: title.to_owned(),
             body: body.to_owned(),
-            sound,
+            sound: true,
+            category: None,
+            about,
         })
     }
 
-    /// Brings the question forward and says that it waits. The notification
-    /// goes on a thread of its own, so the system's question about
-    /// notifications takes nothing from the person's time to answer.
-    fn point_at_question(&self, title: &str, over: &Arc<AtomicBool>) {
-        (self.show_question)();
+    /// Sends a question's notification on a thread of its own, so the
+    /// system's question about notifications takes nothing from the person's
+    /// time to answer. `if_not` runs when it did not go out.
+    fn send(
+        &self,
+        note: Note,
+        over: &Arc<AtomicBool>,
+        if_not: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) {
         let (notices, over) = (Arc::clone(&self.notices), Arc::clone(over));
-        let note = Note {
-            id: QUESTION_ID.to_owned(),
-            title: title.to_owned(),
-            body: QUESTION_WAITS.to_owned(),
-            // Silent, as the question toast is on Windows.
-            sound: false,
-        };
         std::thread::spawn(move || {
-            if !over.load(Ordering::SeqCst) && notices.post(&note).is_ok() {
+            if over.load(Ordering::SeqCst) {
+                return;
+            }
+            if notices.post(&note).is_ok() {
                 // Answered while it was on the way.
                 if over.load(Ordering::SeqCst) {
-                    notices.remove(QUESTION_ID);
+                    notices.remove(&note.id);
+                }
+            } else if let Some(show) = if_not {
+                if !over.load(Ordering::SeqCst) {
+                    show();
                 }
             }
         });
     }
 
-    /// A question with buttons, in the window. There is no other place for
-    /// it, so it waits for the window while another question holds it.
+    /// A question's notification. It is silent, as the question toast is on
+    /// Windows.
+    fn question_note(&self, token: u64, title: &str, body: &str, buttons: bool) -> Note {
+        let id = self.waiting.id(token);
+        Note {
+            title: title.to_owned(),
+            body: body.to_owned(),
+            sound: false,
+            category: buttons.then(|| id.clone()),
+            about: About::Question(id.clone()),
+            id,
+        }
+    }
+
+    /// Brings the question forward and says that it waits.
+    fn point_at_question(&self, token: u64, title: &str, over: &Arc<AtomicBool>) {
+        (self.show_question)();
+        self.send(
+            self.question_note(token, title, QUESTION_WAITS, false),
+            over,
+            None,
+        );
+    }
+
+    /// The token of the question that this call has just put in the window.
+    fn open_token(&self) -> u64 {
+        self.questions.pending().map_or(0, |q| q.token)
+    }
+
+    /// The question has ended: nothing that could answer it stays.
+    fn end_question(&self, token: u64, over: &Arc<AtomicBool>) {
+        over.store(true, Ordering::SeqCst);
+        self.waiting.end(token);
+        self.notices.remove(&self.waiting.id(token));
+    }
+
+    /// A question with buttons. It waits for the window while another
+    /// question holds it. With 1 to [`MAX_ACTIONS`] choices the notification
+    /// has the buttons, and the window opens only on a click on its body, or
+    /// when no notification shows. With more the window opens.
     fn ask_buttons(
         &self,
         title: &str,
         question: &str,
         options: &[String],
         timeout: Duration,
-        over: &Arc<AtomicBool>,
     ) -> Option<String> {
         let deadline = Instant::now() + timeout;
         let (tx, rx) = channel::<usize>();
@@ -475,11 +669,39 @@ impl MacDesktop {
             }
             std::thread::sleep(WINDOW_RECHECK);
         };
-        self.point_at_question(title, over);
+        let token = self.open_token();
+        let over = Arc::new(AtomicBool::new(false));
+        let buttons = options.len() <= MAX_ACTIONS;
+        self.waiting
+            .start(token, if buttons { options.len() } else { 0 });
+        if buttons {
+            self.notices.set_categories(&[Category {
+                id: self.waiting.id(token),
+                titles: options
+                    .iter()
+                    .map(|o| display_text(o, BUTTON_MAX))
+                    .collect(),
+            }]);
+            let note = self.question_note(token, title, question, true);
+            if self.notices.allowed() {
+                self.send(note, &over, Some(Arc::clone(&self.show_question)));
+            } else {
+                (self.show_question)();
+                // The first one asks the person to allow them.
+                self.send(note, &over, None);
+            }
+        } else {
+            self.point_at_question(token, title, &over);
+        }
         let answer = rx
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .ok()
             .and_then(|i| options.get(i).cloned());
+        self.end_question(token, &over);
+        if buttons {
+            self.notices.set_categories(&[]);
+        }
+        // Last: the next question registers its own buttons after this.
         drop(open);
         answer
     }
@@ -488,7 +710,7 @@ impl MacDesktop {
 impl Desktop for MacDesktop {
     fn notify(&self, title: &str, body: &str) -> Result<(), String> {
         let id = format!("note-{}", self.next.fetch_add(1, Ordering::SeqCst));
-        self.post(id, title, body, true)
+        self.post(id, title, body, About::Nothing)
     }
 
     fn ask(
@@ -498,17 +720,22 @@ impl Desktop for MacDesktop {
         options: &[String],
         timeout: Duration,
     ) -> Result<Option<String>, String> {
+        if !options.is_empty() {
+            return Ok(self.ask_buttons(title, question, options, timeout));
+        }
         let over = Arc::new(AtomicBool::new(false));
-        let answer = if options.is_empty() {
-            self.questions
-                .ask(title, question, timeout, TYPING_HOLD, || {
-                    self.point_at_question(title, &over)
-                })
-        } else {
-            self.ask_buttons(title, question, options, timeout, &over)
-        };
-        over.store(true, Ordering::SeqCst);
-        self.notices.remove(QUESTION_ID);
+        let mut shown = None;
+        let answer = self
+            .questions
+            .ask(title, question, timeout, TYPING_HOLD, || {
+                let token = self.open_token();
+                shown = Some(token);
+                self.waiting.start(token, 0);
+                self.point_at_question(token, title, &over)
+            });
+        if let Some(token) = shown {
+            self.end_question(token, &over);
+        }
         Ok(answer)
     }
 
@@ -528,12 +755,12 @@ impl Desktop for MacDesktop {
     }
 
     fn announce_report(&self, title: &str, body: &str, report_id: &str) -> Result<(), String> {
-        // A click does not open the report yet: Reports lists it.
-        self.post(format!("report-{report_id}"), title, body, true)
+        let about = About::Report(report_id.to_owned());
+        self.post(format!("report-{report_id}"), title, body, about)
     }
 
     fn announce_missed(&self, title: &str, body: &str) -> Result<(), String> {
-        self.post(MISSED_ID.to_owned(), title, body, true)
+        self.post(MISSED_ID.to_owned(), title, body, About::Missed)
     }
 
     fn take_missed_draft(&self) -> Option<String> {
@@ -553,6 +780,7 @@ mod tests {
     use crate::activity_log::{CommandKind, Outcome};
     use crate::approval::ALLOW_ONCE;
     use crate::connection::{Command as Cmd, Executor, Reply};
+    use crate::mac_notify::{respond, Response};
     use crate::pipe_hub::Terminal;
     use crate::policy::{Loaded, Policy};
     use pipe::Message;
@@ -584,6 +812,10 @@ mod tests {
         asks: usize,
         posted: Vec<Note>,
         removed: Vec<String>,
+        categories: Vec<Vec<Category>>,
+        delivered: Vec<String>,
+        listed: usize,
+        refuses: bool,
     }
 
     #[derive(Clone)]
@@ -621,11 +853,23 @@ mod tests {
             s.grant
         }
         fn post(&self, note: &Note) -> Result<(), String> {
-            self.0.lock().unwrap().posted.push(note.clone());
+            let mut s = self.0.lock().unwrap();
+            if s.refuses {
+                return Err("refused".to_owned());
+            }
+            s.posted.push(note.clone());
             Ok(())
         }
         fn remove(&self, id: &str) {
             self.0.lock().unwrap().removed.push(id.to_owned());
+        }
+        fn set_categories(&self, categories: &[Category]) {
+            self.0.lock().unwrap().categories.push(categories.to_vec());
+        }
+        fn delivered(&self) -> Vec<String> {
+            let mut s = self.0.lock().unwrap();
+            s.listed += 1;
+            s.delivered.clone()
         }
     }
 
@@ -1026,10 +1270,15 @@ mod tests {
             reply.response,
             "Stored. The toast did not show; it is in Reports."
         );
-        Notices::new(false, Box::new(center.clone())).remove("x");
+        let notices = Notices::new(false, Box::new(center.clone()));
+        notices.remove("x");
+        assert!(!notices.allowed());
+        notices.set_categories(&[]);
+        notices.clear_stale(&Waiting::default());
         let seen = center.0.lock().unwrap();
-        assert_eq!((seen.checks, seen.asks), (0, 0));
+        assert_eq!((seen.checks, seen.asks, seen.listed), (0, 0, 0));
         assert!(seen.posted.is_empty() && seen.removed.is_empty());
+        assert!(seen.categories.is_empty());
     }
 
     fn note() -> Note {
@@ -1038,6 +1287,8 @@ mod tests {
             title: "t".into(),
             body: "b".into(),
             sound: true,
+            category: None,
+            about: About::Nothing,
         }
     }
 
@@ -1106,34 +1357,211 @@ mod tests {
         );
     }
 
+    /// Answers the next question by a click on a notification, once its
+    /// notification is out.
+    fn click_when_posted(
+        center: FakeCenter,
+        questions: Arc<QuestionBox>,
+        waiting: Arc<Waiting>,
+        action: &'static str,
+    ) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            let note = center.wait_posted().remove(0);
+            let response = Response {
+                action: action.to_owned(),
+                note: note.id.clone(),
+                category: note.category.clone().unwrap_or_default(),
+                about: note.about.clone(),
+            };
+            respond(&response, &waiting, &questions, &|_| false);
+        })
+    }
+
+    struct Buttons {
+        r: Rig,
+        waiting: Arc<Waiting>,
+        desktop: MacDesktop,
+        shown: Arc<AtomicU64>,
+    }
+
+    fn buttons(center: FakeCenter, bundle: bool) -> Buttons {
+        let r = rig_with(center, bundle, false);
+        let waiting = Arc::new(Waiting::default());
+        let shown = Arc::new(AtomicU64::new(0));
+        let count = shown.clone();
+        let desktop = MacDesktop::new(
+            r.questions.clone(),
+            Box::new(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+            }),
+            Box::new(r.runner.clone()),
+            Notices::new(bundle, Box::new(r.center.clone())),
+            Box::new(|| false),
+        )
+        .with_waiting(waiting.clone());
+        Buttons {
+            r,
+            waiting,
+            desktop,
+            shown,
+        }
+    }
+
+    fn choices(n: usize) -> Vec<String> {
+        (0..n).map(|i| format!("choice <{i}>")).collect()
+    }
+
     #[test]
-    fn a_button_question_shows_in_the_window_and_says_that_it_waits() {
-        let r = rig();
-        // The answer comes once the notification is out, as a click would.
-        let (center, questions) = (r.center.clone(), r.questions.clone());
+    fn question_with_up_to_4_choices_is_answered_on_its_notification() {
+        for n in 1..=4 {
+            let b = buttons(FakeCenter::new(Permission::Allowed), true);
+            let options = choices(n);
+            let action: &'static str = ["choice-0", "choice-1", "choice-2", "choice-3"][n - 1];
+            let click = click_when_posted(
+                b.r.center.clone(),
+                b.r.questions.clone(),
+                b.waiting.clone(),
+                action,
+            );
+            let answer = b
+                .desktop
+                .ask("T", "Q <b>?</b>", &options, Duration::from_secs(5));
+            click.join().unwrap();
+            assert_eq!(answer, Ok(Some(options[n - 1].clone())));
+            // No window: the notification asks.
+            assert_eq!(b.shown.load(Ordering::SeqCst), 0);
+            let id = b.r.center.posted()[0].id.clone();
+            assert_eq!(
+                b.r.center.posted(),
+                [Note {
+                    id: id.clone(),
+                    title: "T".into(),
+                    body: "Q <b>?</b>".into(),
+                    sound: false,
+                    category: Some(id.clone()),
+                    about: About::Question(id.clone()),
+                }]
+            );
+            // When it ends the notification goes and the category is dropped.
+            let seen = b.r.center.0.lock().unwrap();
+            assert_eq!(seen.removed, std::slice::from_ref(&id));
+            assert_eq!(
+                seen.categories,
+                [
+                    vec![Category {
+                        id,
+                        titles: options
+                    }],
+                    Vec::new()
+                ]
+            );
+            assert_eq!(b.waiting.live(), None);
+            assert!(b.r.questions.pending().is_none());
+        }
+    }
+
+    #[test]
+    fn question_with_5_choices_opens_the_window_with_a_plain_notification() {
+        let b = buttons(FakeCenter::new(Permission::Allowed), true);
+        let center = b.r.center.clone();
+        let questions = b.r.questions.clone();
         let click = std::thread::spawn(move || {
             center.wait_posted();
-            let pending = questions.pending().expect("the question");
-            assert!(questions.choose(pending.token, 1));
+            let pending = questions.pending().unwrap();
+            assert!(questions.choose(pending.token, 4));
         });
-        let reply = r.actions.run(&cmd(
+        let answer = b.desktop.ask("T", "Q", &choices(5), Duration::from_secs(5));
+        click.join().unwrap();
+        assert_eq!(answer, Ok(Some("choice <4>".to_owned())));
+        assert_eq!(b.shown.load(Ordering::SeqCst), 1);
+        let note = b.r.center.posted().remove(0);
+        assert_eq!(note.category, None);
+        assert_eq!(note.body, QUESTION_WAITS);
+        assert_eq!(note.about, About::Question(note.id.clone()));
+        let seen = b.r.center.0.lock().unwrap();
+        assert!(seen.categories.is_empty());
+        assert_eq!(seen.removed, [note.id]);
+    }
+
+    #[test]
+    fn question_text_opens_the_window_with_a_plain_notification() {
+        let r = rig();
+        *r.on_show.lock().unwrap() = Some(Box::new(|q| {
+            assert!(q.answer(q.pending().unwrap().token, "blue"));
+        }));
+        let reply = r
+            .actions
+            .run(&cmd("askUser", json!({ "question": "Colour?" })));
+        assert_eq!(reply.response, "blue");
+        assert_eq!(r.shown.load(Ordering::SeqCst), 1);
+        assert!(r.center.0.lock().unwrap().categories.is_empty());
+    }
+
+    #[test]
+    fn question_shows_the_window_when_no_notification_shows() {
+        let denied = FakeCenter::new(Permission::Denied);
+        let refusing = FakeCenter::new(Permission::Allowed);
+        refusing.0.lock().unwrap().refuses = true;
+        for center in [denied, refusing] {
+            let b = buttons(center, true);
+            let answer = b
+                .desktop
+                .ask("T", "Q", &choices(2), Duration::from_millis(200));
+            assert_eq!(answer, Ok(None));
+            assert_eq!(b.shown.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    /// Ended with no click: by time here. Every end is the return of `ask`.
+    #[test]
+    fn question_that_times_out_leaves_no_notification_and_no_category() {
+        let b = buttons(FakeCenter::new(Permission::Allowed), true);
+        let answer = b
+            .desktop
+            .ask("T", "Q", &choices(2), Duration::from_millis(100));
+        assert_eq!(answer, Ok(None));
+        let id = b.waiting.id(1);
+        let seen = b.r.center.0.lock().unwrap();
+        assert!(seen.removed.contains(&id));
+        assert_eq!(seen.categories.last(), Some(&Vec::new()));
+        assert_eq!(b.waiting.live(), None);
+    }
+
+    #[test]
+    fn question_button_is_plain_text_cut_as_on_windows() {
+        let r = rig();
+        let long = format!("<b>{}", "x".repeat(80));
+        let center = r.center.clone();
+        let questions = r.questions.clone();
+        let click = std::thread::spawn(move || {
+            center.wait_posted();
+            let pending = questions.pending().unwrap();
+            assert!(questions.choose(pending.token, 0));
+        });
+        r.actions.run(&cmd(
             "askUser",
-            json!({ "question": "Ship it?", "options": ["Yes", "No"] }),
+            json!({ "question": "Q", "options": [long, "two\nlines"] }),
         ));
         click.join().unwrap();
-        assert_eq!(reply.response, "No");
-        assert_eq!(r.shown.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            r.center.posted(),
-            [Note {
-                id: "question".into(),
-                title: "Question from Duet (connected app)".into(),
-                body: "A question is waiting in the Agent's window.".into(),
-                sound: false,
-            }]
-        );
-        assert_eq!(r.center.0.lock().unwrap().removed, ["question"]);
-        assert!(r.questions.pending().is_none());
+        let titles = r.center.0.lock().unwrap().categories[0][0].titles.clone();
+        assert_eq!(titles[0], format!("<b>{}", "x".repeat(37)));
+        assert_eq!(titles[1], "two lines");
+    }
+
+    #[test]
+    fn question_notes_of_an_earlier_run_are_cleared_at_start() {
+        let center = FakeCenter::new(Permission::Allowed);
+        let (mine, earlier) = (Waiting::default(), Waiting::default());
+        center.0.lock().unwrap().delivered = vec![
+            earlier.id(2),
+            mine.id(1),
+            "missed".into(),
+            "report-c1".into(),
+        ];
+        Notices::new(true, Box::new(center.clone())).clear_stale(&mine);
+        let seen = center.0.lock().unwrap();
+        assert_eq!(seen.removed, [earlier.id(2)]);
+        assert_eq!((seen.checks, seen.asks), (0, 0));
     }
 
     #[test]
@@ -1222,6 +1650,7 @@ mod tests {
         ));
         let posted = r.center.posted();
         assert_eq!(posted[0].id, "report-c1");
+        assert_eq!(posted[0].about, About::Report("c1".into()));
         assert_eq!(posted[0].title, "New report: Week");
         let center = FakeCenter::new(Permission::Allowed);
         let desktop = MacDesktop::new(
@@ -1233,6 +1662,7 @@ mod tests {
         );
         desktop.announce_missed("a", "b").unwrap();
         assert_eq!(center.posted()[0].id, "missed");
+        assert_eq!(center.posted()[0].about, About::Missed);
     }
 
     #[test]

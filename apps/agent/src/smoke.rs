@@ -24,6 +24,7 @@ use tauri::menu::{Menu, MenuItemKind};
 use tauri::{AppHandle, Manager, Wry};
 
 use crate::lane::{self, Lane};
+use crate::mac_desktop::Permission;
 use crate::sessions::Sessions;
 use crate::{enrollment, files, mac_desktop, paths, sessions_unix, startup, updater};
 
@@ -94,7 +95,58 @@ struct Report {
     claude_found: bool,
     /// Sessions running.
     sessions: Option<usize>,
+    notifications: Notifications,
     errors: Vec<&'static str>,
+}
+
+/// What this run asked of the notification center. It asks nothing of the
+/// person and posts nothing.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Notifications {
+    delegate: bool,
+    /// Categories registered after start-up.
+    categories: usize,
+    asked: bool,
+    posted: u64,
+    /// What the person allowed, read and not asked. In a bundle only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    permission: Option<&'static str>,
+}
+
+fn notifications(errors: &mut Vec<&'static str>) -> Notifications {
+    let (asked, posted) = mac_desktop::asked_and_posted();
+    let state = mac_desktop::center_state();
+    if asked {
+        errors.push("the person was asked about notifications");
+    }
+    if posted > 0 {
+        errors.push("a notification was posted");
+    }
+    let mut out = Notifications {
+        delegate: false,
+        categories: 0,
+        asked,
+        posted,
+        permission: None,
+    };
+    if let Some((delegate, categories, permission)) = state {
+        if !delegate {
+            errors.push("no notification delegate");
+        }
+        if categories.is_none() {
+            errors.push("the categories could not be read");
+        }
+        out.delegate = delegate;
+        out.categories = categories.unwrap_or_default();
+        out.permission = Some(match permission {
+            Some(Permission::NotAsked) => "not determined",
+            Some(Permission::Allowed) => "allowed",
+            Some(Permission::Denied) => "denied",
+            None => "no answer",
+        });
+    }
+    out
 }
 
 /// Only a local lane goes on. Undecided and unknown are refused too.
@@ -305,6 +357,7 @@ fn report(app: &AppHandle, run: &Run) -> Report {
     if terminal.is_empty() {
         errors.push("the layout names no Terminal");
     }
+    let notifications = notifications(&mut errors);
     let updater = updater::state_here();
     if updater != updater::State::DevBuild {
         errors.push("a smoke run could update");
@@ -331,6 +384,7 @@ fn report(app: &AppHandle, run: &Run) -> Report {
         idle_seconds,
         claude_found,
         sessions,
+        notifications,
         errors,
     }
 }

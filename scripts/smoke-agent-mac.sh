@@ -180,6 +180,13 @@ check "the idle time is a number, 0 or more" \
   test "$(grep -cE '^  "idleSeconds": [0-9]+,$' "$out" || true)" = 1
 has() { grep -qF -- "  $1" "$out"; }
 check "a debug build does not update" has '"updater": "off: dev build",'
+check "the person was not asked about notifications" has '  "asked": false,'
+check "no notification was posted" has '  "posted": 0'
+if [ -n "$app" ]; then
+  check "the notification delegate is set" has '  "delegate": true,'
+else
+  check "outside a bundle there is no delegate" has '  "delegate": false,'
+fi
 if [ -n "$app" ]; then
   check "it runs as the helper app" has '"bundled": true,'
   check "with the Agent's identifier" has '"bundleIdentifier": "dev.626labs.agent",'
