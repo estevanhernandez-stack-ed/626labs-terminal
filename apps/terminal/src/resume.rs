@@ -433,6 +433,15 @@ pub struct Resumes {
 }
 
 impl Resumes {
+    /// No records and no file, for a Terminal with no Agent (`connected.rs`):
+    /// the Agent home is neither read nor written.
+    pub fn none() -> Self {
+        Self {
+            store: Mutex::new(Store::default()),
+            path: None,
+        }
+    }
+
     pub fn open() -> Self {
         let path = file_path();
         let records = path.as_deref().map(load).unwrap_or_default();

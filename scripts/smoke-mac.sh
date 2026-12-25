@@ -23,6 +23,10 @@
 # --bundle <path to .app> makes no build: it runs the program inside that
 # bundle (scripts/build-mac.sh --debug makes one), in the default run.
 #
+# With no Agent beside the program (a --terminal-only bundle, or a build
+# folder without one) the run is of a plain terminal: the alone step says so,
+# and the steps of the connected parts are skipped, not passed.
+#
 # The window also opens a folder and a Markdown file by the function that a
 # macOS open event calls. With --bundle this also sends one real open event,
 # with `open -g` (in the background) to the bundle, once. `open` gets the
@@ -62,11 +66,19 @@ if [ -n "$app" ]; then
   bin="$app/Contents/MacOS/$exe"
   # A release build has no smoke run: it would open a window that takes the
   # keyboard, and stay open. Only a debug build knows the variable.
-  if [ "$(strings - "$bin" | grep -cF LABS_SMOKE_OUT || true)" = 0 ]; then
+  # The bytes, not "strings": that lists only text with a zero byte or a line
+  # end after it, and Rust's text has neither.
+  if ! LC_ALL=C grep -qaF LABS_SMOKE_OUT "$bin"; then
     echo "smoke: that bundle has no smoke run. Make one with scripts/build-mac.sh --debug." >&2
     exit 2
   fi
-  bundle_want="bundle $identifier $version, production form; helper dev.626labs.agent, LSUIElement true"
+  if [ -f "$app/Contents/Helpers/626 Labs Agent.app/Contents/MacOS/agent" ]; then
+    alone=0
+    bundle_want="bundle $identifier $version, production form; helper dev.626labs.agent, LSUIElement true"
+  else
+    alone=1
+    bundle_want="bundle $identifier $version, production form; no helper"
+  fi
   agent_want="agent Contents/Helpers/626 Labs Agent.app/Contents/MacOS/agent, there"
 else
   cargo build -p terminal
@@ -78,6 +90,8 @@ else
   bin="$target/debug/terminal"
   bundle_want="no bundle"
   agent_want="agent beside this program"
+  alone=0
+  [ -f "$target/debug/agent" ] || alone=1
 fi
 
 # The removal below spells out the fixed start of the folder's name, so it can
@@ -255,29 +269,55 @@ for want in "heading Smoke 626" "data-file second.md" "an svg is in the panel" \
     exit 1
   fi
 done
-# The approval tab: a skipped step passes in the window, so each must say so.
-for want in "bar shows printf 'approve-%s\\\\n' 626 in the first tab's folder; shell " \
-  "click() and sent events did nothing: still proposed, " \
-  "bar said Withdrawn, not run"; do
-  if ! grep -qF -- "\"detail\": \"$want" "$out"; then
-    echo "smoke: failed: the approval tab did not report: $want" >&2
+# No run makes an Agent folder: looked at here, after the program ended.
+if [ -e "$work/home/.626labs/agent" ]; then
+  echo "smoke: failed: the run made .626labs/agent in the temporary home." >&2
+  exit 1
+fi
+echo "smoke: the temporary home has no .626labs/agent."
+if [ "$alone" = 1 ]; then
+  if ! grep -qF -- '"detail": "alone; no link element;' "$out"; then
+    echo "smoke: failed: the alone step did not report a plain terminal." >&2
     exit 1
   fi
-done
-# The marks of a result tab, read by the page.
-if ! grep -qF -- '"detail": "exit 0, output result-626; the forged marks did nothing"' "$out"; then
-  echo "smoke: failed: the result marks step did not report." >&2
-  exit 1
-fi
-# A closed Claude tab is in the list, and a script cannot resume it.
-if ! grep -qF -- '"detail": "Smoke session in proj-626, no path; a scripted click opened no tab' "$out"; then
-  echo "smoke: failed: the resume-list step did not report." >&2
-  exit 1
-fi
-# No Agent runs here: the link is down, and the Terminal made no Agent folder.
-if ! grep -qF -- '"detail": "link down; no Agent folder; '"$agent_want"'"' "$out"; then
-  echo "smoke: failed: the agent-link step did not report." >&2
-  exit 1
+  # A step of a part that is not there must say that it was not run.
+  for name in agent-link approval-bar approval-scripted-click approval-withdraw result-marks resume-list; do
+    got="$(grep -A3 -F -- "\"name\": \"$name\"," "$out" || true)"
+    if ! grep -qF '"skipped": true' <<<"$got" || ! grep -qF '"detail": "alone"' <<<"$got"; then
+      echo "smoke: failed: the step $name was not skipped as alone." >&2
+      exit 1
+    fi
+  done
+  echo "smoke: a plain terminal: 6 steps of the connected parts were skipped, not passed."
+else
+  if ! grep -qF -- '"detail": "connected; the link element is there"' "$out"; then
+    echo "smoke: failed: the alone step did not report a connected Terminal." >&2
+    exit 1
+  fi
+  # The approval tab: a skipped step passes in the window, so each must say so.
+  for want in "bar shows printf 'approve-%s\\\\n' 626 in the first tab's folder; shell " \
+    "click() and sent events did nothing: still proposed, " \
+    "bar said Withdrawn, not run"; do
+    if ! grep -qF -- "\"detail\": \"$want" "$out"; then
+      echo "smoke: failed: the approval tab did not report: $want" >&2
+      exit 1
+    fi
+  done
+  # The marks of a result tab, read by the page.
+  if ! grep -qF -- '"detail": "exit 0, output result-626; the forged marks did nothing"' "$out"; then
+    echo "smoke: failed: the result marks step did not report." >&2
+    exit 1
+  fi
+  # A closed Claude tab is in the list, and a script cannot resume it.
+  if ! grep -qF -- '"detail": "Smoke session in proj-626, no path; a scripted click opened no tab' "$out"; then
+    echo "smoke: failed: the resume-list step did not report." >&2
+    exit 1
+  fi
+  # No Agent runs here: the link is down, and the Terminal made no Agent folder.
+  if ! grep -qF -- '"detail": "link down; no Agent folder; '"$agent_want"'"' "$out"; then
+    echo "smoke: failed: the agent-link step did not report." >&2
+    exit 1
+  fi
 fi
 if [ "${#full[@]}" -eq 0 ] && [ "$front" -gt 0 ]; then
   echo "smoke: failed: a default run must not come to the front, and it did." >&2

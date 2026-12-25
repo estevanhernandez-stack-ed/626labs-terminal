@@ -147,3 +147,56 @@ fn the_script_puts_both_programs_where_the_layout_rule_looks() {
     let layout = include_str!("../../../crates/pipe/src/unix.rs");
     assert!(layout.contains("const AGENT_HELPER: &str = \"626 Labs Agent.app\";"));
 }
+
+const SCRIPT: &str = include_str!("../../../scripts/build-mac.sh");
+
+/// The script with no comment lines and no white space.
+fn script() -> String {
+    SCRIPT
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .flat_map(str::split_whitespace)
+        .collect()
+}
+
+/// The Terminal-only package is the full one without the Agent: every step
+/// that makes or signs a part of the helper is behind the one switch, the
+/// outer plist is written by one line for both, and the list of files that
+/// the finished bundle may hold has no helper and nothing named `agent`.
+#[test]
+fn the_terminal_only_bundle_has_no_agent_and_the_same_plist() {
+    let script = script();
+    for guarded in [
+        "if[\"$with_agent\"=1];thenmkdir-p\"$helper/Contents/MacOS\"",
+        "if[\"$with_agent\"=1];thenmake_iconapps/agent/icons/icon.png",
+        "if[\"$with_agent\"=1];thencodesign--force--sign---optionsruntime\\--entitlementspackaging/mac/agent.entitlements",
+        "[\"$with_agent\"=0]||packages+=(-pagent)",
+        "agent_files=()if[\"$with_agent\"=1];thenagent_files=(\"$h/Info.plist\"",
+        "[!-e\"$app/Contents/Helpers\"]||fail",
+    ] {
+        assert!(script.contains(guarded), "{guarded}");
+    }
+    assert_eq!(
+        script.matches("packaging/mac/Terminal.Info.plist").count(),
+        1
+    );
+    assert_eq!(script.matches("mkdir-p\"$helper").count(), 1);
+    let own = &script[script.find("own_files=(").unwrap()..];
+    let own = &own[..own.find(')').unwrap()];
+    assert!(!own.contains("Helpers") && !own.contains("$h") && !own.contains("agent"));
+}
+
+/// Four builds, four folders, and no argument but the two.
+#[test]
+fn the_two_packages_cannot_be_confused() {
+    let script = script();
+    assert!(script.contains(
+        "kind=package-mac[\"$with_agent\"=1]||kind=\"$kind-terminal-only\"\
+         [\"$profile\"=release]||kind=\"$kind-debug\""
+    ));
+    assert!(script.contains("--terminal-only)[\"$with_agent\"=1]||refusewith_agent=0;;*)refuse;;"));
+    assert!(script.contains("--debug)[\"$profile\"=release]||refuse"));
+    // The release package script makes the full one.
+    let pack = include_str!("../../../scripts/pack-mac.sh");
+    assert!(!pack.contains("--terminal-only"));
+}

@@ -911,16 +911,6 @@
     listening.push(listen(name, fn));
   }
 
-  on("approval-open", function (event) {
-    var p = event.payload;
-    newTab(p.folder, { adopt: p.tab, bar: p.bar, nonce: p.nonce, host: p.host });
-  });
-
-  on("approval-state", function (event) {
-    var tab = tabForBar(event.payload.id);
-    if (tab) applyView(tab, event.payload);
-  });
-
   function markExited(tab) {
     tab.exited = true;
     showProgress(tab, null);
@@ -952,22 +942,6 @@
     if (tab !== active) activate(tab);
     window.DocPanel.open(tab, p.path, null);
   });
-
-  var link = document.getElementById("link");
-  var linkLabel = document.getElementById("link-label");
-  function setLink(connected) {
-    link.className = connected ? "link on" : "link";
-    var text = connected ? "Agent connected" : "Agent not connected";
-    link.setAttribute("title", text);
-    linkLabel.textContent = text;
-  }
-  setLink(false);
-  on("agent-link", function (event) {
-    setLink(!!event.payload.connected);
-  });
-  invoke("agent_link_status").then(setLink, function () {});
-  // Other Agent messages are ignored for now; proposals never reach here.
-  on("agent-message", function () {});
 
   on("terminal-notice", function (event) {
     showNotice(event.payload.message);
@@ -1070,6 +1044,7 @@
   }
 
   function refreshClosed() {
+    if (!isConnected) return;
     var seq = ++closedSeq;
     invoke("resumable").then(function (list) {
       if (seq !== closedSeq) return;
@@ -1083,6 +1058,54 @@
       });
     });
   }
+
+  // ---- What only a connected Terminal has: the link in the title bar, the
+  // approval bar and the list of closed tabs. Rust says which this is
+  // (connected.rs). A plain terminal listens for none of it and holds none
+  // of its elements.
+  var isConnected = false;
+  function connectedParts() {
+    isConnected = true;
+    var template = document.getElementById("link-template");
+    document.querySelector("header.bar").appendChild(template.content.cloneNode(true));
+    var link = document.getElementById("link");
+    var linkLabel = document.getElementById("link-label");
+    function setLink(connected) {
+      link.className = connected ? "link on" : "link";
+      var text = connected ? "Agent connected" : "Agent not connected";
+      link.setAttribute("title", text);
+      linkLabel.textContent = text;
+    }
+    setLink(false);
+    var heard = [
+      listen("approval-open", function (event) {
+        var p = event.payload;
+        newTab(p.folder, { adopt: p.tab, bar: p.bar, nonce: p.nonce, host: p.host });
+      }),
+      listen("approval-state", function (event) {
+        var tab = tabForBar(event.payload.id);
+        if (tab) applyView(tab, event.payload);
+      }),
+      listen("agent-link", function (event) {
+        setLink(!!event.payload.connected);
+      }),
+      // Other Agent messages are ignored for now; proposals never reach here.
+      listen("agent-message", function () {}),
+    ];
+    invoke("agent_link_status").then(setLink, function () {});
+    refreshClosed();
+    return Promise.all(heard);
+  }
+  function plainParts() {
+    closedBtn.remove();
+    closedPanel.remove();
+  }
+  listening.push(
+    invoke("connected_terminal").then(function (yes) {
+      if (yes === true) return connectedParts();
+      plainParts();
+    })
+  );
 
   closedBtn.addEventListener("click", function () {
     setClosedOpen(closedPanel.hidden);
@@ -1098,7 +1121,6 @@
       closedBtn.focus();
     }
   });
-  refreshClosed();
 
   window.DocPanel.init({
     invoke: invoke,
