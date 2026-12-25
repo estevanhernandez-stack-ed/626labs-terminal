@@ -2,6 +2,8 @@
 
 This guide takes you from a new install to an AI agent that opens Terminal tabs with tasks, which you approve from your phone. The rules behind phone approvals are in [phone-approvals.md](phone-approvals.md).
 
+The steps below are for Windows. A Mac has the same parts with some differences: read [On macOS](#on-macos) in section 2 first.
+
 ## 1. What you get
 
 - **The Lab** is the 626 Labs server, with its dashboard. It carries requests to your machine. It cannot approve one.
@@ -37,12 +39,95 @@ The Agent looks for an update 2 minutes after it starts, then every 6 hours. An 
 
 No download is published yet: build the app from the source and install it by hand. The Agent is a helper app inside **626 Labs Terminal**.
 
+The macOS build was made on one Mac and is not complete as a product. No release build of it was run and nothing was installed from it. [mac-parity.md](mac-parity.md) says what is proven, what was not checked and how to check it.
+
+**You need:**
+
+- macOS 13 or later.
+- Rust 1.88 or newer.
+- The Xcode command line tools (`xcode-select --install`).
+
+**Build and install:**
+
 1. On a work machine, set the work lane first (section 9).
-2. Run `bash scripts/build-mac.sh`. The app is in `target/package-mac/`.
+2. Run `bash scripts/build-mac.sh`. The app is in `target/package-mac/`, for this Mac's processor only.
 3. Copy **626 Labs Terminal.app** to `/Applications` or to `~/Applications`.
 4. Start the Agent once: `open "/Applications/626 Labs Terminal.app/Contents/Helpers/626 Labs Agent.app"`. It shows in the menu bar.
 
 The Agent then starts at each login. It writes its login item only when it runs from one of those two folders. A copy built this way does not update itself.
+
+For a plain terminal with no Agent, run `bash scripts/build-mac.sh --terminal-only`. The app is in `target/package-mac-terminal-only/`. It has no Lab features and it cannot update itself.
+
+**Nothing is signed yet.** The script signs the app for local use only, with no Developer ID, and nothing is notarized. Gatekeeper behaviour was not tried. A copy that you build on the same Mac is expected to open. Expect macOS to block a copy that came from another computer or from a download. Do not turn Gatekeeper off. Build the app on the Mac that runs it.
+
+#### First run
+
+- A Mac with no lane file and no machine record asks once in **Status**: **Keep this Mac local** or **Connect this Mac to the Lab**. Until you answer, the Mac is local.
+- Choose local on any machine that belongs to an employer.
+- A choice of the Lab starts with the next start of the Agent. Then enroll as on Windows.
+- A new Mac allows no folder. Add your folders in **Settings**.
+
+#### The menu bar
+
+The Agent has no Dock icon. Its menu bar item has the menu that the Windows tray has. Where this guide says "the tray", use the menu bar item. A click opens the menu. **Quit** is there and only there.
+
+The wall is in the same menu. It moves the Agent between the Lab lane and the local lane (section 9).
+
+#### Keys that differ from Windows
+
+| Action | Windows | macOS |
+|---|---|---|
+| New tab | Ctrl+Shift+T | Cmd+T |
+| Close tab | Ctrl+Shift+W | Cmd+W |
+| Next and previous tab | Ctrl+Tab, Ctrl+Shift+Tab | The same, or Cmd+Shift+] and Cmd+Shift+[ |
+| Copy | Ctrl+Shift+C, or Ctrl+C with a selection | Cmd+C |
+| Interrupt | Ctrl+C with no selection | Ctrl+C, always |
+| Paste | Ctrl+V | Cmd+V |
+| Show or hide the Markdown panel | Ctrl+Shift+M | Cmd+Shift+M |
+| Save in the editor | Ctrl+S | Cmd+S |
+| Back and Forward in the panel | Alt+Left, Alt+Right | Cmd+[, Cmd+] |
+| Open a path in the output | Ctrl+click | Cmd+click |
+
+Option is not Meta. Cmd+Q and Cmd+Shift+W close the Terminal window, which ends every shell.
+
+A tab runs zsh, bash, fish or PowerShell 7, as a login shell. Your login shell is the default when it is one of them, else zsh.
+
+#### Finder
+
+macOS has no **Open in 626 Terminal** right-click entry. Use one of these:
+
+- Drop a folder or a Markdown file on the Terminal's Dock icon.
+- Choose **Open With** on the folder or the file.
+- Run `open -a "626 Labs Terminal" <folder or file>`.
+
+A folder opens a tab there. A Markdown file opens a tab at its folder with the file in the panel. One action opens 8 items at most. A network folder is refused. The Terminal is never the default app for these.
+
+#### Notifications
+
+macOS asks you to allow notifications at the first one.
+
+- A question with 1 to 4 choices shows as a silent notification with one button for each choice. On a banner the buttons can sit under **Options**. No window opens. Click the body of the note to open the window.
+- A question with 5 choices, or with a text answer, opens the window.
+- A locked Mac asks you to unlock before a button works.
+- With Focus on, you can miss a question. It then goes to **Missed**.
+- With notifications denied, a question opens the window.
+
+No notification was posted while this was built. Check them by hand (the steps are in [mac-parity.md](mac-parity.md)).
+
+#### Approvals on macOS
+
+- An approved command runs in a zsh tab, else a bash tab, with your start files.
+- The command is typed into your shell, so it must be plain ASCII. The Agent and the Terminal also refuse a tab character, a history `!`, a leading `^` and a line over 1023 bytes.
+- A command with `sudo`, `su`, `doas`, administrator rights through `osascript` or `launchctl bootstrap system` gets **Approve once** only.
+- A recipe is written for zsh or bash (section 5).
+- Sessions need one run by hand in each repo (section 9).
+
+#### What is not built
+
+- A signed and notarized download, and the release job that makes it.
+- Updates: the updater is built, but no macOS release exists for it to find.
+- A Finder right-click entry.
+- Phone approval is built, but was never tried with a phone from a Mac.
 
 **Remove it.** Do this before you move the app to the Trash.
 
