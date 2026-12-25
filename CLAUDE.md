@@ -6,7 +6,7 @@ The 626 Labs Agent: a small always-on Windows tray app and macOS menu bar app (T
 
 These are not negotiable. Each exists because the repo is public and the Agent acts on a real machine.
 
-1. **Employer machines are never enrolled or targeted.** work-mac stays out entirely.
+1. **The wall stays up during employer work.** A machine also used for an employer's work is in the local lane whenever that work is under way. Only the owner, by his own click, takes the wall down. No agent, test or build run enrolls such a machine or takes its wall down.
 2. **No key, token or code goes in the repo, a log, a settings file or chat.** The machine key lives in Windows Credential Manager, and on macOS in the login Keychain.
 3. **Outbound only.** Nothing listens on a network port.
 4. **The sender of a command is the one the Lab stamps from the caller's key or grant.** The Agent checks that against its local policy and ignores any name in the payload.

@@ -283,8 +283,8 @@ Not known: whether macOS shows the buttons for a category that was registered ju
 
 1. **Name and identifier of the Terminal alone.** It now has the same name and identifier (`com.626labs.terminal`) as the full package. What is the public name, and how does it update?
 2. **Licence** of the Terminal alone.
-3. **Wording of ground rule 1.** The run did not change it. Proposed: "The wall stays up during employer work. A machine also used for an employer's work is in the local lane whenever that work is under way. Only the owner, by his own click, takes the wall down. No agent, test or build run enrolls such a machine or takes its wall down."
-4. **The pipe's peer check gap.** A real fix is another design: an XPC service with a code-signing requirement, or an inherited socket pair from the Agent to the Terminal. Which one, if any?
+3. **Wording of ground rule 1.** Answered on 2026-12-25: the owner approved the new wording, and `CLAUDE.md` has it. The Status view and the guide still tell a person not to connect a machine that belongs to an employer. Keep that caution for other people, or change it?
+4. **The pipe's peer check gap.** Answered on 2026-12-25: the real fix comes before the first Mac build. Two designs fit: an XPC service with a code-signing requirement, or an inherited socket pair from the Agent to the Terminal. The run recommends the XPC service, because a person starts the Terminal and the Agent does not. The choice of design is open.
 5. **Command delivery by file.** Write the approved command to a private file and type one fixed ASCII line that reads it. That removes the ASCII, tab, `!` and long-line refusals. Build it?
 6. **Question notifications or the window.** A question with 1 to 4 choices shows as a notification, as on Windows. With Focus on it can time out unseen. Keep this?
 7. **Approvals on notifications.** Folder approvals get buttons on macOS, and a banner can cut off the path. Keep this, or ask in the window only?

@@ -1,6 +1,6 @@
 //! The lane: may this machine reach the Lab at all.
 //!
-//! Ground rule 1 says that an employer machine is never enrolled. One build
+//! Ground rule 1 says that the wall stays up during employer work. One build
 //! serves both kinds of machine: `lane.json` in the Agent home says `lab` or
 //! `local`. The lane is read once at start-up and never changes while the
 //! process lives. Only [`Lane::Lab`] may call the Lab.

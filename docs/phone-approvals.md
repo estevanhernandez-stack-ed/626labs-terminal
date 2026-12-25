@@ -11,7 +11,7 @@ These limits do not change:
 - A phone can answer `once` or `deny`. Timed approvals stay at the keyboard.
 - A command that asks for admin rights stays at the keyboard.
 - The approval bar in the Terminal works as before. The first answer wins, from the bar or from the phone.
-- Employer machines are never enrolled. A phone that an employer manages is never paired.
+- The wall stays up during employer work (ground rule 1), and a machine behind the wall sends nothing to a phone. A phone that an employer manages is never paired.
 
 ## 2. The parts
 
