@@ -25,7 +25,7 @@ use tauri::{AppHandle, Manager, Wry};
 
 use crate::lane::{self, Lane};
 use crate::sessions::Sessions;
-use crate::{enrollment, files, mac_desktop, paths, sessions_unix, startup};
+use crate::{enrollment, files, mac_desktop, paths, sessions_unix, startup, updater};
 
 const OUT_VAR: &str = "LABS_AGENT_SMOKE_OUT";
 const SECOND_VAR: &str = "LABS_AGENT_SMOKE_SECOND";
@@ -77,6 +77,16 @@ struct Report {
     home_mode: String,
     launch_agent_written: bool,
     hosts: Vec<String>,
+    /// Whether this program updates itself, in fixed words. A release build in
+    /// an installed bundle asks the release feed, whatever the lane.
+    updater: &'static str,
+    /// Whether it runs as an app bundle, and which.
+    bundled: bool,
+    bundle_identifier: Option<String>,
+    /// Where the layout puts the Terminal: from the outer bundle, or the file
+    /// name beside this program.
+    terminal: String,
+    terminal_there: bool,
     second_launch: bool,
     /// Seconds since the last input, as the approval wait reads it.
     idle_seconds: Option<u64>,
@@ -216,6 +226,17 @@ fn words(mode: Option<u32>) -> String {
     mode.map(|m| format!("{m:04o}")).unwrap_or_default()
 }
 
+/// The Terminal's path as the layout gives it, and whether the file is there.
+/// The path is cut at the bundle, or at this program's folder, so the result
+/// names no one.
+fn terminal() -> Option<(String, bool)> {
+    let own = std::fs::canonicalize(std::env::current_exe().ok()?).ok()?;
+    let found = pipe::transport::sibling_exe("terminal.exe").ok()?;
+    let from = pipe::transport::outer_bundle(&own).unwrap_or(own.parent()?.to_owned());
+    let path = found.strip_prefix(from).ok()?.display().to_string();
+    Some((path, found.is_file()))
+}
+
 /// The hosts the lane lets this Agent contact.
 fn hosts(lane: Lane) -> Vec<String> {
     if !lane.may_call_lab() {
@@ -279,6 +300,15 @@ fn report(app: &AppHandle, run: &Run) -> Report {
     let claude_found =
         sessions_unix::find_claude_on_disk(profile, std::env::var_os("PATH").as_deref(), None)
             .is_some();
+    let bundle_identifier = mac_desktop::running_identifier();
+    let (terminal, terminal_there) = terminal().unwrap_or_default();
+    if terminal.is_empty() {
+        errors.push("the layout names no Terminal");
+    }
+    let updater = updater::state_here();
+    if updater != updater::State::DevBuild {
+        errors.push("a smoke run could update");
+    }
     Report {
         version: 1,
         ok: errors.is_empty(),
@@ -292,6 +322,11 @@ fn report(app: &AppHandle, run: &Run) -> Report {
         home_mode: words(home_mode),
         launch_agent_written,
         hosts,
+        updater: updater.word(),
+        bundled: bundle_identifier.is_some(),
+        bundle_identifier,
+        terminal,
+        terminal_there,
         second_launch,
         idle_seconds,
         claude_found,
@@ -351,6 +386,9 @@ mod tests {
     fn a_local_lane_names_no_host() {
         assert!(hosts(Lane::Local).is_empty());
         assert!(hosts(Lane::Undecided).is_empty());
+        // The update check is the other thing that reaches a network, and the
+        // smoke run's build never makes it.
+        assert_eq!(updater::state_here().word(), "off: dev build");
     }
 
     #[test]

@@ -66,7 +66,8 @@ if [ -n "$app" ]; then
     echo "smoke: that bundle has no smoke run. Make one with scripts/build-mac.sh --debug." >&2
     exit 2
   fi
-  bundle_want="bundle $identifier $version, production form"
+  bundle_want="bundle $identifier $version, production form; helper dev.626labs.agent, LSUIElement true"
+  agent_want="agent Contents/Helpers/626 Labs Agent.app/Contents/MacOS/agent, there"
 else
   cargo build -p terminal
   target="${CARGO_TARGET_DIR:-target}"
@@ -76,6 +77,7 @@ else
   esac
   bin="$target/debug/terminal"
   bundle_want="no bundle"
+  agent_want="agent beside this program"
 fi
 
 # The removal below spells out the fixed start of the folder's name, so it can
@@ -273,7 +275,7 @@ if ! grep -qF -- '"detail": "Smoke session in proj-626, no path; a scripted clic
   exit 1
 fi
 # No Agent runs here: the link is down, and the Terminal made no Agent folder.
-if ! grep -qF -- '"detail": "link down; no Agent folder"' "$out"; then
+if ! grep -qF -- '"detail": "link down; no Agent folder; '"$agent_want"'"' "$out"; then
   echo "smoke: failed: the agent-link step did not report." >&2
   exit 1
 fi

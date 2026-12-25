@@ -12,25 +12,46 @@
 # what kind of app the Agent is: a menu bar app with no Dock icon is a
 # "UIElement".
 #
+# --bundle <path to .app> makes no build: it starts the program of the helper
+# app inside that bundle (scripts/build-mac.sh --debug makes one), and the
+# result must name the bundle and its Terminal.
+#
 # An Agent that is already running takes the launch over: quit it first.
 set -euo pipefail
 
-if [ "$#" -ne 0 ]; then
-  echo "smoke: this takes no arguments." >&2
-  exit 2
-fi
+app=""
+case "$#:${1-}" in
+  0:) ;;
+  2:--bundle)
+    # Before the cd below, so a relative path is read from here.
+    app="$(cd "$2" && pwd -P)" || exit 2
+    ;;
+  *)
+    echo "smoke: the only argument is --bundle <path to .app>." >&2
+    exit 2
+    ;;
+esac
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 export PATH="$HOME/.cargo/bin:$PATH"
 
-cargo build -p agent
-target="${CARGO_TARGET_DIR:-target}"
-case "$target" in
-  /*) ;;
-  *) target="$root/$target" ;;
-esac
-bin="$target/debug/agent"
+if [ -n "$app" ]; then
+  bin="$app/Contents/Helpers/626 Labs Agent.app/Contents/MacOS/agent"
+  # A release build has no smoke run: it would be a real Agent.
+  if [ ! -x "$bin" ] || [ "$(strings - "$bin" | grep -cF LABS_AGENT_SMOKE_OUT || true)" = 0 ]; then
+    echo "smoke: that bundle has no smoke run. Make one with scripts/build-mac.sh --debug." >&2
+    exit 2
+  fi
+else
+  cargo build -p agent
+  target="${CARGO_TARGET_DIR:-target}"
+  case "$target" in
+    /*) ;;
+    *) target="$root/$target" ;;
+  esac
+  bin="$target/debug/agent"
+fi
 
 # The removal below spells out the fixed start of the folder's name, so it can
 # reach no other folder, whatever the variable holds.
@@ -157,6 +178,17 @@ check "the system calls it a menu bar app (${kind:-no answer})" test "$kind" = U
 check "the second launch handed over and exited ($second_status)" test "$second_status" = 0
 check "the idle time is a number, 0 or more" \
   test "$(grep -cE '^  "idleSeconds": [0-9]+,$' "$out" || true)" = 1
+has() { grep -qF -- "  $1" "$out"; }
+check "a debug build does not update" has '"updater": "off: dev build",'
+if [ -n "$app" ]; then
+  check "it runs as the helper app" has '"bundled": true,'
+  check "with the Agent's identifier" has '"bundleIdentifier": "dev.626labs.agent",'
+  check "its Terminal is the bundle's program" has '"terminal": "Contents/MacOS/terminal",'
+  check "that program is there" has '"terminalThere": true,'
+else
+  check "it is in no bundle" has '"bundled": false,'
+  check "its Terminal is beside it" has '"terminal": "terminal",'
+fi
 check "it was never in front" test "$front" -eq 0
 check "the real ~/.626labs does not exist" absent "$HOME/.626labs"
 check "the real LaunchAgents folder has no dev.626labs.agent.plist" \

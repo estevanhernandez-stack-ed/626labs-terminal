@@ -1,6 +1,7 @@
-//! Pins on the files of the macOS bundle: the `Info.plist` template and the
-//! entitlements in `packaging/mac/`. They only read files, so they run on
-//! every platform. `scripts/build-mac.sh` checks the finished bundle.
+//! Pins on the files of the macOS bundle: the two `Info.plist` templates and
+//! the entitlements in `packaging/mac/`, and the layout that
+//! `scripts/build-mac.sh` makes. They only read files, so they run on every
+//! platform. The script checks the finished bundle.
 //!
 //! The rules: the identifier is the app's, the Terminal never becomes the
 //! default app for a folder or for Markdown (rank Alternate on both), no
@@ -80,4 +81,69 @@ fn the_signature_asks_for_no_entitlement() {
             r#"<plist version="1.0"><dict/></plist>"#,
         ))
     );
+}
+
+const AGENT_PLIST: &str = include_str!("../../../packaging/mac/Agent.Info.plist");
+
+#[test]
+fn the_helper_is_a_menu_bar_app_with_its_own_identifier() {
+    let conf: serde_json::Value =
+        serde_json::from_str(include_str!("../../agent/tauri.conf.json")).unwrap();
+    let plist = squeezed(AGENT_PLIST);
+    for (key, value) in [
+        ("CFBundleIdentifier", conf["identifier"].as_str().unwrap()),
+        ("CFBundleName", "626 Labs Agent"),
+        ("CFBundleDisplayName", "626 Labs Agent"),
+        ("CFBundleExecutable", "agent"),
+        ("CFBundleIconFile", "agent.icns"),
+        ("CFBundlePackageType", "APPL"),
+        ("CFBundleShortVersionString", "__VERSION__"),
+        ("CFBundleVersion", "__VERSION__"),
+        ("LSMinimumSystemVersion", "13.0"),
+    ] {
+        assert_eq!(plist.matches(&pair(key, value)).count(), 1, "{key}");
+    }
+    assert!(plist.contains("<key>LSUIElement</key><true/>"));
+    // The Terminal is in the Dock.
+    assert!(!PLIST.contains("LSUIElement"));
+    for absent in [
+        "NSAppTransportSecurity",
+        "NSServices",
+        "UsageDescription",
+        "CFBundleDocumentTypes",
+        "CFBundleURLTypes",
+    ] {
+        assert!(!AGENT_PLIST.contains(absent), "{absent}");
+    }
+    assert!(!PLIST.contains("NSAppTransportSecurity"));
+    assert_eq!(
+        squeezed(include_str!("../../../packaging/mac/agent.entitlements")),
+        squeezed(ENTITLEMENTS)
+    );
+}
+
+/// One version for both programs and both plists, and the helper where the
+/// pipe's layout rule looks for it.
+#[test]
+fn the_script_puts_both_programs_where_the_layout_rule_looks() {
+    let version = |toml: &str| {
+        toml.lines()
+            .find_map(|line| line.strip_prefix("version = "))
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(
+        version(include_str!("../Cargo.toml")),
+        version(include_str!("../../agent/Cargo.toml"))
+    );
+    let script = include_str!("../../../scripts/build-mac.sh");
+    for text in [
+        "helper=\"$app/Contents/Helpers/626 Labs Agent.app\"",
+        "bin=\"$app/Contents/MacOS/terminal\"",
+        "agent_bin=\"$helper/Contents/MacOS/agent\"",
+    ] {
+        assert!(script.contains(text), "{text}");
+    }
+    let layout = include_str!("../../../crates/pipe/src/unix.rs");
+    assert!(layout.contains("const AGENT_HELPER: &str = \"626 Labs Agent.app\";"));
 }

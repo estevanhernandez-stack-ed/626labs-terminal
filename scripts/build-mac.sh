@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
 # Builds "626 Labs Terminal.app" for this Mac's architecture and checks it.
+# The Agent is a helper app inside it:
+# Contents/Helpers/626 Labs Agent.app. The pipe's layout rule
+# (crates/pipe/src/unix.rs) looks for it there.
+#
+# The bundle has no update helper: "vpk pack" (scripts/pack-mac.sh) adds it,
+# so a bundle from this script alone does not update itself.
 #
 #   bash scripts/build-mac.sh          release: <target>/package-mac/
 #   bash scripts/build-mac.sh --debug  debug:   <target>/package-mac-debug/
@@ -42,8 +48,10 @@ export PATH="$HOME/.cargo/bin:$PATH"
 
 version="$(sed -n 's/^version = "\([^"]*\)".*$/\1/p' apps/terminal/Cargo.toml)"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "no X.Y.Z version in apps/terminal/Cargo.toml: '$version'."
+agent_version="$(sed -n 's/^version = "\([^"]*\)".*$/\1/p' apps/agent/Cargo.toml)"
+[ "$agent_version" = "$version" ] || fail "the Agent is version '$agent_version', the Terminal '$version'."
 
-cargo build --locked ${flags[@]+"${flags[@]}"} -p terminal --features tauri/custom-protocol
+cargo build --locked ${flags[@]+"${flags[@]}"} -p terminal -p agent --features tauri/custom-protocol
 
 target="${CARGO_TARGET_DIR:-target}"
 case "$target" in
@@ -54,35 +62,52 @@ esac
 # Only this script's own bundle and iconset are removed. Each removal spells
 # out a fixed end of the path, and an empty part stops the script.
 app="${target:?}/${kind:?}/626 Labs Terminal.app"
-iconset="${target:?}/${kind:?}/terminal.iconset"
-rm -rf "${target:?}/${kind:?}/626 Labs Terminal.app" "${target:?}/${kind:?}/terminal.iconset"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$iconset"
+helper="$app/Contents/Helpers/626 Labs Agent.app"
+iconset="${target:?}/${kind:?}/bundle.iconset"
+rm -rf "${target:?}/${kind:?}/626 Labs Terminal.app" "${target:?}/${kind:?}/bundle.iconset"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" \
+  "$helper/Contents/MacOS" "$helper/Contents/Resources"
 
 bin="$app/Contents/MacOS/terminal"
 cp "$target/$profile/terminal" "$bin"
 sed "s/__VERSION__/$version/g" packaging/mac/Terminal.Info.plist > "$app/Contents/Info.plist"
 printf 'APPL????' > "$app/Contents/PkgInfo"
+agent_bin="$helper/Contents/MacOS/agent"
+cp "$target/$profile/agent" "$agent_bin"
+sed "s/__VERSION__/$version/g" packaging/mac/Agent.Info.plist > "$helper/Contents/Info.plist"
+printf 'APPL????' > "$helper/Contents/PkgInfo"
 
-# The icon: each size of an iconset that the source can give without being
+# An icon: each size of an iconset that the source can give without being
 # scaled up.
-icon=apps/terminal/icons/icon.png
-width="$(sips -g pixelWidth "$icon" | awk '/pixelWidth/ { print $2 }')"
-for entry in 16:16x16 32:16x16@2x 32:32x32 64:32x32@2x 128:128x128 256:128x128@2x \
-  256:256x256 512:256x256@2x 512:512x512 1024:512x512@2x; do
-  size="${entry%%:*}"
-  if [ "$size" -le "$width" ]; then
-    sips -z "$size" "$size" "$icon" --out "$iconset/icon_${entry#*:}.png" >/dev/null
-  fi
-done
-iconutil --convert icns --output "$app/Contents/Resources/terminal.icns" "$iconset"
-rm -rf "${target:?}/${kind:?}/terminal.iconset"
+make_icon() {
+  local icon="$1" out="$2" width size entry
+  rm -rf "${target:?}/${kind:?}/bundle.iconset"
+  mkdir "$iconset"
+  width="$(sips -g pixelWidth "$icon" | awk '/pixelWidth/ { print $2 }')"
+  for entry in 16:16x16 32:16x16@2x 32:32x32 64:32x32@2x 128:128x128 256:128x128@2x \
+    256:256x256 512:256x256@2x 512:512x512 1024:512x512@2x; do
+    size="${entry%%:*}"
+    if [ "$size" -le "$width" ]; then
+      sips -z "$size" "$size" "$icon" --out "$iconset/icon_${entry#*:}.png" >/dev/null
+    fi
+  done
+  iconutil --convert icns --output "$out" "$iconset"
+  rm -rf "${target:?}/${kind:?}/bundle.iconset"
+}
+make_icon apps/terminal/icons/icon.png "$app/Contents/Resources/terminal.icns"
+make_icon apps/agent/icons/icon.png "$helper/Contents/Resources/agent.icns"
 
+# Inside out: the helper first, then the app that holds it. Never --deep for
+# signing: each gets its own entitlements.
+codesign --force --sign - --options runtime \
+  --entitlements packaging/mac/agent.entitlements "$helper"
 codesign --force --sign - --options runtime \
   --entitlements packaging/mac/terminal.entitlements "$app"
 
 # The checks of the finished bundle. CI runs this script, so they run there.
 plist="$app/Contents/Info.plist"
 plutil -lint "$plist"
+plutil -lint "$helper/Contents/Info.plist"
 
 read_key() {
   plutil -extract "$1" raw -o - "$plist"
@@ -113,32 +138,74 @@ want CFBundleDocumentTypes.1.LSHandlerRank Alternate
 if read_key NSServices >/dev/null 2>&1; then
   fail "Info.plist has NSServices."
 fi
-[ -x "$bin" ] || fail "no program in the bundle."
-[ -s "$app/Contents/Resources/terminal.icns" ] || fail "no icon in the bundle."
-
-codesign --verify --deep --strict --verbose=2 "$app"
-signature="$(codesign -d -v "$app" 2>&1)"
-flags_line="$(grep 'flags=' <<<"$signature")" || fail "codesign gave no flags."
-echo "build-mac: $flags_line"
-grep -Eq 'flags=0x[0-9a-f]+\([a-z,-]*runtime' <<<"$flags_line" || fail "not under the hardened runtime."
-# The file in packaging/mac has no key, so the signature must have none.
-entitlements="$(codesign -d --entitlements - --xml "$app" 2>/dev/null)"
-echo "build-mac: entitlements in the signature: ${entitlements:-none}"
-if grep -q '<key>' <<<"$entitlements"; then
-  fail "the signature holds an entitlement."
+if read_key LSUIElement >/dev/null 2>&1; then
+  fail "the Terminal's Info.plist has LSUIElement."
 fi
+for key in NSAppTransportSecurity; do
+  if read_key "$key" >/dev/null 2>&1; then
+    fail "Info.plist has $key."
+  fi
+done
+
+plist="$helper/Contents/Info.plist"
+agent_identifier="$(plutil -extract identifier raw -o - apps/agent/tauri.conf.json)"
+want CFBundleIdentifier "$agent_identifier"
+want CFBundleShortVersionString "$version"
+want CFBundleVersion "$version"
+want CFBundleExecutable agent
+want LSMinimumSystemVersion 13.0
+want LSUIElement true
+for key in NSAppTransportSecurity NSServices CFBundleDocumentTypes; do
+  if read_key "$key" >/dev/null 2>&1; then
+    fail "the helper's Info.plist has $key."
+  fi
+done
+
+[ -x "$bin" ] || fail "no program in the bundle."
+[ -x "$agent_bin" ] || fail "no Agent in the bundle."
+[ -s "$app/Contents/Resources/terminal.icns" ] || fail "no icon in the bundle."
+[ -s "$helper/Contents/Resources/agent.icns" ] || fail "no icon in the helper."
+
+# These files and no other: nothing from a smoke run or a build.
+h="Contents/Helpers/626 Labs Agent.app/Contents"
+wanted_files="$(printf '%s\n' Contents/Info.plist Contents/PkgInfo Contents/MacOS/terminal \
+  Contents/Resources/terminal.icns Contents/_CodeSignature/CodeResources \
+  "$h/Info.plist" "$h/PkgInfo" "$h/MacOS/agent" "$h/Resources/agent.icns" \
+  "$h/_CodeSignature/CodeResources" | LC_ALL=C sort)"
+found_files="$(cd "$app" && find . ! -type d | sed 's|^\./||' | LC_ALL=C sort)"
+[ "$found_files" = "$wanted_files" ] || fail "the bundle holds other files: $found_files"
+
+check_signature() {
+  local signature flags_line entitlements
+  codesign --verify --deep --strict --verbose=2 "$1"
+  signature="$(codesign -d -v "$1" 2>&1)"
+  flags_line="$(grep 'flags=' <<<"$signature")" || fail "codesign gave no flags."
+  echo "build-mac: $flags_line"
+  grep -Eq 'flags=0x[0-9a-f]+\([a-z,-]*runtime' <<<"$flags_line" || fail "not under the hardened runtime."
+  # The files in packaging/mac have no key, so the signatures must have none.
+  entitlements="$(codesign -d --entitlements - --xml "$1" 2>/dev/null)"
+  echo "build-mac: entitlements in the signature: ${entitlements:-none}"
+  if grep -q '<key>' <<<"$entitlements"; then
+    fail "the signature holds an entitlement."
+  fi
+}
+check_signature "$helper"
+check_signature "$app"
 
 # The development form carries an Info.plist inside the program
 # (tauri-codegen); the production form carries none.
 count() {
-  strings - "$bin" | grep -cF -- "$1" || true
+  strings - "$1" | grep -cF -- "$2" || true
 }
-[ "$(count '<key>CFBundleShortVersionString</key>')" = 0 ] ||
-  fail "this is the development form of the program."
-if [ "$profile" = release ]; then
-  for text in LABS_SMOKE localhost: 127.0.0.1; do
-    [ "$(count "$text")" = 0 ] || fail "the release program holds '$text'."
-  done
-fi
+for program in "$bin" "$agent_bin"; do
+  [ "$(count "$program" '<key>CFBundleShortVersionString</key>')" = 0 ] ||
+    fail "this is the development form of $(basename "$program")."
+  if [ "$profile" = release ]; then
+    for text in LABS_SMOKE LABS_AGENT_SMOKE localhost: 127.0.0.1; do
+      [ "$(count "$program" "$text")" = 0 ] || fail "the release $(basename "$program") holds '$text'."
+    done
+  fi
+done
 
 echo "build-mac: $app"
+echo "build-mac: no update helper in this bundle; scripts/pack-mac.sh adds it."

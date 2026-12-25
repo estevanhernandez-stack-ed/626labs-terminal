@@ -15,6 +15,9 @@ pub const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 pub const RUN_VALUE_NAME: &str = "626 Labs Agent";
 /// The argument a login launch carries.
 pub const AUTOSTART_ARG: &str = "--autostart";
+/// The argument of the uninstall step on macOS (main.rs).
+#[cfg(target_os = "macos")]
+pub const CLEANUP_ARG: &str = "--uninstall-cleanup";
 /// The AppUserModelID toasts are sent under (the Tauri identifier).
 pub const TOAST_APP_ID: &str = "dev.626labs.agent";
 /// `HKCU\<APP_ID_KEY>\<TOAST_APP_ID>` names the toast sender for Windows.
@@ -124,9 +127,11 @@ pub fn disable() -> std::io::Result<()> {
 /// The LaunchAgent that starts the Agent at login on macOS.
 ///
 /// The file is `~/Library/LaunchAgents/dev.626labs.agent.plist`. It is written
-/// at each start, so a moved app keeps starting at login, and left alone when
-/// it already says the same. A debug build writes and removes nothing: it
-/// would point the login item at the build folder. There is no `KeepAlive`, so
+/// at each start from an installed bundle, so a moved app keeps starting at
+/// login, and left alone when it already says the same. A debug build writes
+/// and removes nothing: it would point the login item at the build folder. A
+/// release build writes nothing from a place that is not installed (a build
+/// folder, a download, a translocated copy), and leaves what is there. There is no `KeepAlive`, so
 /// Quit stays quit, and `Aqua` keeps it out of an ssh or background session,
 /// which has no menu bar. Nothing here is written through a link.
 #[cfg(target_os = "macos")]
@@ -257,13 +262,28 @@ pub mod launch_agent {
             .ok_or_else(|| refused("home"))
     }
 
+    /// [`write_in`], only for a program in an installed bundle
+    /// (`pipe::transport::installed_bundle`).
+    pub fn enable_in(
+        folder: &Path,
+        exe: &Path,
+        home: Option<&Path>,
+        release: bool,
+    ) -> io::Result<()> {
+        if pipe::transport::installed_bundle(exe, home).is_none() {
+            return Ok(());
+        }
+        write_in(folder, exe, release)
+    }
+
     /// Points the login item at the running program.
     pub fn enable() -> io::Result<()> {
         if !RELEASE {
             return Ok(());
         }
         let exe = fs::canonicalize(std::env::current_exe()?)?;
-        write_in(&folder()?, &exe, RELEASE)
+        let home = std::env::var_os(paths::PROFILE_VAR).map(PathBuf::from);
+        enable_in(&folder()?, &exe, home.as_deref(), RELEASE)
     }
 
     /// Takes the login item away.
@@ -499,6 +519,29 @@ mod tests {
             assert!(remove_in(&folder, true).is_err());
             assert!(fs::symlink_metadata(&file).unwrap().is_symlink());
             assert_eq!(fs::read_to_string(real.join(FILE_NAME)).unwrap(), "keep");
+        }
+
+        #[test]
+        fn only_an_installed_bundle_gets_a_login_item() {
+            let (_dir, folder) = temp();
+            let home = Some(Path::new("/Users/someone"));
+            let helper = "Contents/Helpers/626 Labs Agent.app/Contents/MacOS/agent";
+            for app in [
+                "/Users/someone/repo/target/package-mac/626 Labs Terminal.app",
+                "/private/var/folders/ab/T/AppTranslocation/1/d/626 Labs Terminal.app",
+                "/Users/someone/Downloads/626 Labs Terminal.app",
+            ] {
+                let exe = format!("{app}/{helper}");
+                enable_in(&folder, Path::new(&exe), home, true).unwrap();
+                assert!(!folder.exists(), "{exe}");
+            }
+            let build = Path::new("/Users/someone/repo/target/release/agent");
+            enable_in(&folder, build, home, true).unwrap();
+            assert!(!folder.exists());
+            let installed = format!("/Applications/626 Labs Terminal.app/{helper}");
+            enable_in(&folder, Path::new(&installed), home, true).unwrap();
+            let text = fs::read_to_string(folder.join(FILE_NAME)).unwrap();
+            assert!(text.contains(&installed), "{text}");
         }
 
         /// The tests are a debug build, so this is what a debug Agent does.

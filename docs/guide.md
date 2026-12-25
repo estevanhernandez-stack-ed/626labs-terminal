@@ -33,6 +33,25 @@ No command from the Lab runs without your approval: at the bar, on the phone, or
 
 The Agent looks for an update 2 minutes after it starts, then every 6 hours. An update installs when the Agent next starts, or from the tray item **Restart to install**.
 
+### On macOS
+
+No download is published yet: build the app from the source and install it by hand. The Agent is a helper app inside **626 Labs Terminal**.
+
+1. On a work machine, set the work lane first (section 9).
+2. Run `bash scripts/build-mac.sh`. The app is in `target/package-mac/`.
+3. Copy **626 Labs Terminal.app** to `/Applications` or to `~/Applications`.
+4. Start the Agent once: `open "/Applications/626 Labs Terminal.app/Contents/Helpers/626 Labs Agent.app"`. It shows in the menu bar.
+
+The Agent then starts at each login. It writes its login item only when it runs from one of those two folders. A copy built this way does not update itself.
+
+**Remove it.** Do this before you move the app to the Trash.
+
+1. Choose **Quit** in the Agent's menu bar item.
+2. Run `"/Applications/626 Labs Terminal.app/Contents/Helpers/626 Labs Agent.app/Contents/MacOS/agent" --uninstall-cleanup`. It removes the login item.
+3. Move the app to the Trash.
+
+`~/.626labs` and the machine key in the Keychain stay, so a new install resumes. If you skip step 2, the login item points at a program that is gone: macOS cannot start it, and nothing else happens. Delete `~/Library/LaunchAgents/dev.626labs.agent.plist` to remove it.
+
 ## 3. Say what is allowed
 
 Open **Settings** from the tray.
@@ -223,7 +242,7 @@ If the Lab is down, nothing arrives and nothing runs.
 
 A work machine is local only. The Agent on it never enrolls and never calls the Lab. This is for any machine that belongs to an employer: do not connect one.
 
-**What works:** Sessions, Reports, Recipes, Settings, Missed, the link to the Terminal, start at login and the update check. The update check asks GitHub for a new release, not the Lab. On macOS the Agent does not yet check for updates, and start at login begins with the next login.
+**What works:** Sessions, Reports, Recipes, Settings, Missed, the link to the Terminal, start at login and the update check. The update check asks GitHub for a new release, not the Lab. A release build on macOS in an Applications folder, packed with its update helper, contacts `api.github.com`, `github.com` and GitHub's download hosts under `githubusercontent.com`; it contacts no other host in this lane. A dev build and a copy elsewhere contact none. On macOS start at login begins with the next login.
 
 **What is off:** enrollment, the connection to the Lab, commands from the Lab, phone pairing and phone approval, and late answers. **Status** reads "Local only", and so does the tray or menu bar tooltip.
 

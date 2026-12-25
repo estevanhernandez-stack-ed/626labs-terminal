@@ -127,6 +127,39 @@ fn bundle_words(identifier: Option<&str>, version: Option<&str>, dev: bool) -> S
     format!("bundle {identifier} {version}, {form} form")
 }
 
+/// What the bundle step says of the Agent's helper app, from its
+/// `Info.plist` as `scripts/build-mac.sh` writes it.
+fn helper_words(plist: Option<&str>) -> String {
+    let Some(plist) = plist else {
+        return "no helper".to_owned();
+    };
+    let plist: String = plist.split_whitespace().collect();
+    let identifier = plist
+        .split_once("<key>CFBundleIdentifier</key><string>")
+        .and_then(|(_, rest)| rest.split_once("</string>"))
+        .map_or("with no identifier", |(value, _)| value);
+    let menu_bar = plist.contains("<key>LSUIElement</key><true/>");
+    format!("helper {identifier}, LSUIElement {menu_bar}")
+}
+
+/// Where this program's layout puts the Agent, and in a bundle whether it is
+/// there. The path is cut at the bundle, so it names no one.
+#[tauri::command]
+pub fn smoke_agent_path() -> Result<String, String> {
+    let own = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .map_err(|_| "this program's path is not known")?;
+    let agent = pipe::transport::sibling_exe("agent.exe").map_err(|e| e.to_string())?;
+    let Some(app) = pipe::transport::outer_bundle(&own) else {
+        return Ok("agent beside this program".to_owned());
+    };
+    let inside = agent
+        .strip_prefix(&app)
+        .map_err(|_| "the Agent is outside the bundle")?;
+    let there = if agent.is_file() { "there" } else { "missing" };
+    Ok(format!("agent {}, {there}", inside.display()))
+}
+
 /// The main bundle as macOS sees it in this process, and whether Tauri was
 /// built in its development form.
 #[tauri::command]
@@ -137,7 +170,14 @@ pub fn smoke_bundle() -> String {
         .objectForInfoDictionaryKey(&NSString::from_str("CFBundleShortVersionString"))
         .and_then(|v| v.downcast::<NSString>().ok())
         .map(|s| s.to_string());
-    bundle_words(identifier.as_deref(), version.as_deref(), tauri::is_dev())
+    let words = bundle_words(identifier.as_deref(), version.as_deref(), tauri::is_dev());
+    if identifier.is_none() {
+        return words;
+    }
+    let plist = Path::new(&bundle.bundlePath().to_string())
+        .join("Contents/Helpers/626 Labs Agent.app/Contents/Info.plist");
+    let plist = std::fs::read_to_string(plist).ok();
+    format!("{words}; {}", helper_words(plist.as_deref()))
 }
 
 /// A folder that the script made beside the first tab's folder, or none
@@ -450,6 +490,12 @@ mod tests {
     #[test]
     fn the_bundle_step_names_the_bundle_or_says_there_is_none() {
         assert_eq!(bundle_words(None, Some("1.2.3"), true), "no bundle");
+        let plist = include_str!("../../../packaging/mac/Agent.Info.plist");
+        assert_eq!(
+            helper_words(Some(plist)),
+            "helper dev.626labs.agent, LSUIElement true"
+        );
+        assert_eq!(helper_words(None), "no helper");
         assert_eq!(
             bundle_words(Some("com.example.app"), Some("1.2.3"), false),
             "bundle com.example.app 1.2.3, production form"

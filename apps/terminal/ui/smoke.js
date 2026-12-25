@@ -862,7 +862,10 @@
     return invoke("agent_link_status").then(function (up) {
       if (up) return failed("the link to an Agent is up");
       return invoke("smoke_agent_folder").then(function (there) {
-        return there ? failed("an Agent folder is in the home folder") : passed("link down; no Agent folder");
+        if (there) return failed("an Agent folder is in the home folder");
+        return invoke("smoke_agent_path").then(function (where) {
+          return passed("link down; no Agent folder; " + where);
+        });
       });
     });
   }

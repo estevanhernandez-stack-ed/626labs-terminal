@@ -213,10 +213,16 @@ pub fn bundled(identifier: Option<&str>, bundle_path: &str) -> bool {
     identifier.is_some_and(|i| !i.is_empty()) && bundle_path.ends_with(".app")
 }
 
-fn running_bundled() -> bool {
+/// The identifier of the running bundle, when the program is [`bundled`].
+/// It asks the main bundle alone, never the notification center.
+pub(crate) fn running_identifier() -> Option<String> {
     let bundle = NSBundle::mainBundle();
     let identifier = bundle.bundleIdentifier().map(|i| i.to_string());
-    bundled(identifier.as_deref(), &bundle.bundlePath().to_string())
+    identifier.filter(|i| bundled(Some(i), &bundle.bundlePath().to_string()))
+}
+
+fn running_bundled() -> bool {
+    running_identifier().is_some()
 }
 
 /// The center, behind the bundle guard and the person's permission.

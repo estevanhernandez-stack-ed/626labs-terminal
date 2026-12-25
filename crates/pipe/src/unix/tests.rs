@@ -759,3 +759,92 @@ fn a_sibling_is_named_as_on_windows_and_no_other_name_is_taken() {
     // This test program is neither of the two.
     assert_eq!(word(sibling_exe("agent.exe")), "layout");
 }
+
+/// A real tree for each layout, and the wrong ones.
+#[test]
+fn each_layout_on_disk_names_the_other_program() {
+    let tmp = Tmp::new();
+    let root = std::fs::canonicalize(&tmp.0).unwrap();
+    let make = |path: &str| {
+        let file = root.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "").unwrap();
+        file
+    };
+    let app = "Applications/626 Labs Terminal.app/Contents";
+    let terminal = make(&format!("{app}/MacOS/terminal"));
+    let agent = make(&format!(
+        "{app}/Helpers/626 Labs Agent.app/Contents/MacOS/agent"
+    ));
+    assert_eq!(sibling_from(&terminal, Role::Agent).unwrap(), agent);
+    assert_eq!(sibling_from(&agent, Role::Terminal).unwrap(), terminal);
+    let dev_terminal = make("debug/terminal");
+    let dev_agent = make("debug/agent");
+    assert_eq!(sibling_from(&dev_terminal, Role::Agent).unwrap(), dev_agent);
+    assert_eq!(
+        sibling_from(&dev_agent, Role::Terminal).unwrap(),
+        dev_terminal
+    );
+    // A link in the path is resolved first, to a program and to an app.
+    std::os::unix::fs::symlink(&agent, root.join("agent")).unwrap();
+    assert_eq!(
+        sibling_from(&root.join("agent"), Role::Terminal).unwrap(),
+        terminal
+    );
+    std::os::unix::fs::symlink(root.join("Applications"), root.join("apps")).unwrap();
+    let through = root.join("apps/626 Labs Terminal.app/Contents/MacOS/terminal");
+    assert_eq!(sibling_from(&through, Role::Agent).unwrap(), agent);
+    // A link that leads out of the bundle takes the bundle's answer with it.
+    let outside = make("elsewhere/agent");
+    let linked = root.join("Other.app/Contents/Helpers/626 Labs Agent.app/Contents/MacOS");
+    std::fs::create_dir_all(&linked).unwrap();
+    std::os::unix::fs::symlink(&outside, linked.join("agent")).unwrap();
+    assert_eq!(
+        sibling_from(&linked.join("agent"), Role::Terminal).unwrap(),
+        root.join("elsewhere/terminal")
+    );
+    // The helper of another app never gives this app's Terminal.
+    let other = make("Two.app/Contents/Helpers/626 Labs Agent.app/Contents/MacOS/agent");
+    assert_eq!(
+        sibling_from(&other, Role::Terminal).unwrap(),
+        root.join("Two.app/Contents/MacOS/terminal")
+    );
+    // A helper that is in no app.
+    let loose = make("626 Labs Agent.app/Contents/MacOS/agent");
+    assert!(sibling_from(&loose, Role::Terminal).is_err());
+}
+
+#[test]
+fn installed_is_a_bundle_in_one_of_the_two_applications_folders() {
+    let home = Some(Path::new("/Users/someone"));
+    let helper = "Contents/Helpers/626 Labs Agent.app/Contents/MacOS/agent";
+    for app in [
+        "/Applications/626 Labs Terminal.app",
+        "/Users/someone/Applications/626 Labs Terminal.app",
+    ] {
+        for own in [
+            format!("{app}/{helper}"),
+            format!("{app}/Contents/MacOS/terminal"),
+        ] {
+            assert_eq!(outer_bundle(Path::new(&own)), Some(app.into()), "{own}");
+            let got = installed_bundle(Path::new(&own), home);
+            assert_eq!(got, Some(app.into()), "{own}");
+        }
+    }
+    for app in [
+        "/Users/someone/repo/target/package-mac/626 Labs Terminal.app",
+        "/Users/someone/Downloads/626 Labs Terminal.app",
+        "/private/var/folders/ab/cd/T/AppTranslocation/12AB/d/626 Labs Terminal.app",
+        "/Users/another/Applications/626 Labs Terminal.app",
+        "/ApplicationsX/626 Labs Terminal.app",
+        "/Applications/Folder.app/626 Labs Terminal.app",
+    ] {
+        let own = format!("{app}/{helper}");
+        assert_eq!(installed_bundle(Path::new(&own), home), None, "{own}");
+    }
+    for own in ["/Applications/debug/agent", "/Applications/debug/terminal"] {
+        assert_eq!(outer_bundle(Path::new(own)), None, "{own}");
+    }
+    let own = format!("/Users/someone/Applications/A.app/{helper}");
+    assert_eq!(installed_bundle(Path::new(&own), None), None);
+}

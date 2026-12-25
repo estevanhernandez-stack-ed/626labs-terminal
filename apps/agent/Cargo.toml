@@ -47,6 +47,8 @@ harness = false
 libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# The updater (updater.rs, main.rs). The same pin as on Windows.
+velopack = "=1.2.161"
 # The machine key and the phone seal keys, in the login Keychain.
 keyring = { version = "3", features = ["apple-native"] }
 # Only for the status code of a Keychain error. keyring already takes it.

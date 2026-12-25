@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agent_link;
+#[cfg(target_os = "macos")]
+mod agent_start;
 mod approval;
 mod attention;
 mod browse;
@@ -763,6 +765,11 @@ fn approval_decide_inner(
 fn main() {
     let _ = dll::limit();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // A restart after an update, or the first run after an install.
+    #[cfg(target_os = "macos")]
+    if agent_start::run(&args) {
+        return;
+    }
     let cwd = std::env::current_dir()
         .ok()
         .map(|p| p.to_string_lossy().into_owned());
@@ -823,6 +830,8 @@ fn main() {
             smoke_mac::smoke_clipboard,
             #[cfg(all(debug_assertions, target_os = "macos"))]
             smoke_mac::smoke_bundle,
+            #[cfg(all(debug_assertions, target_os = "macos"))]
+            smoke_mac::smoke_agent_path,
             #[cfg(all(debug_assertions, target_os = "macos"))]
             smoke_mac::smoke_open,
             #[cfg(all(debug_assertions, target_os = "macos"))]

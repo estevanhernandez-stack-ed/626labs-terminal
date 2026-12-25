@@ -160,6 +160,41 @@ pub fn expected_program(own: &Path, wanted: Role) -> Result<PathBuf, &'static st
     }
 }
 
+/// The app that holds both programs, seen from either one in the bundle
+/// layout. None in one folder and for every other place. Text only.
+pub fn outer_bundle(own: &Path) -> Option<PathBuf> {
+    let terminal = match expected_program(own, Role::Terminal) {
+        Ok(found) => found,
+        Err(_) => expected_program(own, Role::Agent)
+            .ok()
+            .map(|_| own.to_owned())?,
+    };
+    app_of(terminal.parent()?).map(Path::to_owned)
+}
+
+/// The bundle of `own` when it is installed: in `/Applications` or in the
+/// `Applications` folder of `home`, the two places the installer offers. A
+/// build folder, a download and a translocated copy are not. The update
+/// library takes the first `.app/` of the path for the bundle, so that one
+/// must be this bundle. Text only, on a canonical path.
+pub fn installed_bundle(own: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    let app = outer_bundle(own)?;
+    let in_home = home
+        .filter(|h| h.is_absolute())
+        .is_some_and(|h| app.starts_with(h.join("Applications")));
+    let text = own.to_str()?;
+    let first = &text[..text.find(".app/")? + ".app".len()];
+    let fits = (app.starts_with("/Applications") || in_home) && Path::new(first) == app;
+    fits.then_some(app)
+}
+
+/// [`installed_bundle`] of the running program.
+pub fn running_installed() -> Option<PathBuf> {
+    let own = std::fs::canonicalize(std::env::current_exe().ok()?).ok()?;
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    installed_bundle(&own, home.as_deref())
+}
+
 /// The path of the other program, seen from the running one. The callers name
 /// it as on Windows (`agent.exe`, `terminal.exe`); the `.exe` is dropped.
 /// Whether the file is there is the caller's question.
@@ -169,7 +204,13 @@ pub fn sibling_exe(file: &str) -> io::Result<PathBuf> {
         "terminal" => Role::Terminal,
         _ => return Err(refusal("layout")),
     };
-    let own = std::fs::canonicalize(std::env::current_exe()?)?;
+    sibling_from(&std::env::current_exe()?, wanted)
+}
+
+/// [`expected_program`] for a program path as the system gave it: links are
+/// resolved first.
+fn sibling_from(own: &Path, wanted: Role) -> io::Result<PathBuf> {
+    let own = std::fs::canonicalize(own)?;
     expected_program(&own, wanted).map_err(refusal)
 }
 
