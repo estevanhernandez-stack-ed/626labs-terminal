@@ -230,8 +230,11 @@ check_signature "$app"
 
 # The development form carries an Info.plist inside the program
 # (tauri-codegen); the production form carries none.
+# The bytes, not "strings": that tool lists only text with a zero byte or a
+# line end after it, and Rust's text has neither, so it can miss a word that
+# is in the program.
 count() {
-  strings - "$1" | grep -cF -- "$2" || true
+  LC_ALL=C grep -caF -- "$2" "$1" || true
 }
 for program in "${programs[@]}"; do
   [ "$(count "$program" '<key>CFBundleShortVersionString</key>')" = 0 ] ||

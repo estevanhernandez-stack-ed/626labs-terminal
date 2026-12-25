@@ -47,7 +47,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 if [ -n "$app" ]; then
   bin="$app/Contents/Helpers/626 Labs Agent.app/Contents/MacOS/agent"
   # A release build has no smoke run: it would be a real Agent.
-  if [ ! -x "$bin" ] || [ "$(strings - "$bin" | grep -cF LABS_AGENT_SMOKE_OUT || true)" = 0 ]; then
+  if [ ! -x "$bin" ] || ! LC_ALL=C grep -qaF LABS_AGENT_SMOKE_OUT "$bin"; then
     echo "smoke: that bundle has no smoke run. Make one with scripts/build-mac.sh --debug." >&2
     exit 2
   fi
