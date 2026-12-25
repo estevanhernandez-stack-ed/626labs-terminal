@@ -1,6 +1,7 @@
 //! The tray icon: Status, Missed (with the open count), Sessions (with the
 //! running count), Stop all
-//! sessions, Reports, Recipes, Settings, the update item and Quit.
+//! sessions, Reports, Recipes, Settings, the lane and its switch, the update
+//! item and Quit.
 //!
 //! Status and Settings open the one main window at that view. Closing the
 //! window hides it; the Agent keeps running in the tray until Quit.
@@ -18,6 +19,7 @@ use crate::updater;
 use std::sync::Arc;
 
 use crate::activity_log::{ActivityLog, Event};
+use crate::lane::{self, Shown};
 
 /// Menu item ids.
 pub const STATUS_ID: &str = "status";
@@ -30,6 +32,10 @@ pub const PHONES_ID: &str = "phones";
 pub const MISSED_ID: &str = "missed";
 pub const STOP_SESSIONS_ID: &str = "stop-sessions";
 pub const QUIT_ID: &str = "quit";
+/// The line that says the lane. It is never clickable.
+pub const LANE_STATE_ID: &str = "lane-state";
+/// The switch: a person's click is one of the two ways to it (`wall.rs`).
+pub const LANE_SWITCH_ID: &str = "lane-switch";
 
 /// The views of the main window, selected by the URL hash.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +81,8 @@ pub enum TrayAction {
     /// Apply a downloaded update and restart.
     Update,
     StopSessions,
+    /// Put the wall up, or ask about taking it down.
+    LaneSwitch,
     Quit,
     Ignore,
 }
@@ -91,6 +99,7 @@ pub fn action_for(menu_id: &str) -> TrayAction {
         MISSED_ID => TrayAction::Show(View::Missed),
         STOP_SESSIONS_ID => TrayAction::StopSessions,
         updater::UPDATE_ID => TrayAction::Update,
+        LANE_SWITCH_ID => TrayAction::LaneSwitch,
         QUIT_ID => TrayAction::Quit,
         _ => TrayAction::Ignore,
     }
@@ -156,6 +165,41 @@ pub fn set_sessions<R: Runtime>(app: &AppHandle<R>, running: usize) {
     }
 }
 
+/// The two lane items: their texts and whether the switch can be clicked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LaneMenu {
+    pub state: &'static str,
+    pub switch: &'static str,
+    pub on: bool,
+}
+
+/// The menu's words for each state. The Status view takes the same ones.
+pub fn lane_menu(shown: Shown) -> LaneMenu {
+    const DOWN: &str = "Take the wall down (connect to the Lab)…";
+    let (state, switch, on) = match shown {
+        Shown::Lab => ("Lab connection: on", "Put the wall up (local only)", true),
+        Shown::Local => ("Wall up: local only", DOWN, true),
+        Shown::Ask => ("Not connected yet", "Choose in Status…", true),
+        Shown::Damaged => ("Wall up: local only (lane file damaged)", DOWN, false),
+    };
+    LaneMenu { state, switch, on }
+}
+
+/// The tray's lane items, so they follow the first-run choice.
+pub struct LaneItems {
+    state: MenuItem<tauri::Wry>,
+    switch: MenuItem<tauri::Wry>,
+}
+
+pub fn set_lane<R: Runtime>(app: &AppHandle<R>, shown: Shown) {
+    if let Some(items) = app.try_state::<LaneItems>() {
+        let words = lane_menu(shown);
+        let _ = items.state.set_text(words.state);
+        let _ = items.switch.set_text(words.switch);
+        let _ = items.switch.set_enabled(words.on);
+    }
+}
+
 pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, STATUS_ID, "Status", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, SETTINGS_ID, "Settings", true, None::<&str>)?;
@@ -172,6 +216,13 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         false,
         None::<&str>,
     )?;
+    // With no Agent home there is no switch, and a click does nothing.
+    let shown = app
+        .try_state::<Arc<lane::Switch>>()
+        .map_or(Shown::Ask, |s| s.shown(app.state::<lane::Chooser>().view()));
+    let words = lane_menu(shown);
+    let lane_state = MenuItem::with_id(app, LANE_STATE_ID, words.state, false, None::<&str>)?;
+    let lane_switch = MenuItem::with_id(app, LANE_SWITCH_ID, words.switch, words.on, None::<&str>)?;
     // Disabled until an update is downloaded (updater.rs).
     let update = MenuItem::with_id(
         app,
@@ -194,6 +245,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
             &timed,
             &phones,
             &settings,
+            &lane_state,
+            &lane_switch,
             &update,
             &separator,
             &quit,
@@ -203,6 +256,10 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     crate::smoke::built_menu(&menu)?;
     app.manage(updater::UpdateItem(update));
     app.manage(MissedItem(missed));
+    app.manage(LaneItems {
+        state: lane_state,
+        switch: lane_switch,
+    });
     app.manage(SessionItems {
         view: sessions,
         stop: stop_sessions,
@@ -215,6 +272,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match action_for(event.id.as_ref()) {
             TrayAction::Show(view) => show_view(app, view),
             TrayAction::Update => updater::restart_to_install(app),
+            // A click in the native menu, so a person's.
+            TrayAction::LaneSwitch => crate::wall::press(app, lane::Click::Switch),
             TrayAction::StopSessions => {
                 if let Some(s) = app.try_state::<Arc<crate::sessions::Sessions>>() {
                     s.stop_all();
@@ -264,6 +323,9 @@ mod tests {
         assert_eq!(action_for("stop-sessions"), TrayAction::StopSessions);
         assert_eq!(action_for("quit"), TrayAction::Quit);
         assert_eq!(action_for("update"), TrayAction::Update);
+        assert_eq!(action_for("lane-switch"), TrayAction::LaneSwitch);
+        // The lane line is never an action.
+        assert_eq!(action_for("lane-state"), TrayAction::Ignore);
         assert_eq!(action_for("anything else"), TrayAction::Ignore);
     }
 
@@ -303,11 +365,43 @@ mod tests {
                 "timed",
                 "phones",
                 "settings",
+                "lane_state",
+                "lane_switch",
                 "update",
                 "separator",
                 "quit",
             ]
         );
+    }
+
+    #[test]
+    fn the_lane_items_say_each_of_the_four_states() {
+        let down = "Take the wall down (connect to the Lab)…";
+        for (shown, state, switch, on) in [
+            (
+                Shown::Lab,
+                "Lab connection: on",
+                "Put the wall up (local only)",
+                true,
+            ),
+            (Shown::Local, "Wall up: local only", down, true),
+            (Shown::Ask, "Not connected yet", "Choose in Status…", true),
+            (
+                Shown::Damaged,
+                "Wall up: local only (lane file damaged)",
+                down,
+                false,
+            ),
+        ] {
+            assert_eq!(lane_menu(shown), LaneMenu { state, switch, on });
+        }
+        assert_eq!(
+            (LANE_STATE_ID, LANE_SWITCH_ID),
+            ("lane-state", "lane-switch")
+        );
+        // The line is built disabled.
+        let src = include_str!("tray.rs").replace("\r\n", "\n");
+        assert!(src.contains("MenuItem::with_id(app, LANE_STATE_ID, words.state, false,"));
     }
 
     #[cfg(target_os = "macos")]

@@ -5,6 +5,11 @@
 //! `local`. The lane is read once at start-up and never changes while the
 //! process lives. Only [`Lane::Lab`] may call the Lab.
 //!
+//! The person can switch it ([`Switch`]). A switch writes the file and then
+//! the Agent starts again: nothing is rebuilt in a running process. Putting
+//! the wall up also shuts [`Wall`] as soon as the file is written, so this
+//! process sends nothing more while it ends. The order is [`plan`].
+//!
 //! Two layers hold that. At start-up [`wire`] makes the real key store and
 //! the real Lab transports for the Lab lane only. Every other lane gets
 //! [`LocalOnly`], which has no network code and no Keychain code. And each
@@ -13,13 +18,16 @@
 //!
 //! Every doubt is `local`: a file that is damaged, too long, a link or not
 //! readable is read as `local` and is not rewritten. Nothing that arrives
-//! from outside can write the file. The one writer is [`Chooser`], for the
-//! first-run question of a machine that has no lane yet. There is no way back
-//! from `local` in the app: a person removes the file by hand.
+//! from outside can write the file. One function writes it (`write_lane`),
+//! for two things a person does: the first-run question of a machine that has
+//! no lane yet ([`Chooser`]), and the switch ([`Switch`]), which also replaces
+//! a file that reads as `lab` or `local`. A damaged file is never replaced: a
+//! person repairs or removes it by hand.
 
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -51,6 +59,12 @@ const LOCAL_TEXT: &str = r#"{"version":1,"lane":"local"}"#;
 const ALREADY_SET: &str = "The lane of this machine is already set.";
 const ALREADY_THERE: &str = "The lane file is already there. Quit the Agent and start it again.";
 const NOT_WRITTEN: &str = "The choice could not be saved.";
+/// What the Status view says when a switch could not write the file.
+pub const NOT_UP: &str =
+    "The wall is not up: the lane file could not be written. Nothing was changed.";
+pub const NOT_DOWN: &str = "The lane file could not be written. Nothing was changed.";
+/// What it says when the wall is taken down and the Agent cannot start again.
+pub const START_AGAIN: &str = "Quit the Agent and start it again to connect.";
 
 /// What `lane.json` holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,6 +210,45 @@ impl MachineTransport for LocalOnly {
     }
 }
 
+/// Shut once the person has put the wall up. It never opens again: the process
+/// ends, and the next one is local.
+#[derive(Debug, Clone, Default)]
+pub struct Wall(Arc<AtomicBool>);
+
+impl Wall {
+    pub fn put_up(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    pub fn may_call_lab(&self) -> bool {
+        !self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// A way to the Lab with the wall in front of it.
+struct Behind<T: ?Sized> {
+    wall: Wall,
+    inner: Arc<T>,
+}
+
+impl LabTransport for Behind<dyn LabTransport> {
+    fn post_json(&self, path: &str, body: &Value) -> Result<(u16, Value), String> {
+        if !self.wall.may_call_lab() {
+            return refused();
+        }
+        self.inner.post_json(path, body)
+    }
+}
+
+impl MachineTransport for Behind<dyn MachineTransport> {
+    fn call(&self, tool: &str, body: &Value) -> Result<(u16, Value), String> {
+        if !self.wall.may_call_lab() {
+            return refused();
+        }
+        self.inner.call(tool, body)
+    }
+}
+
 /// Makes the signed transport of an enrolled machine from its id and key.
 pub type Dial = Arc<dyn Fn(String, MachineKey) -> Arc<dyn MachineTransport> + Send + Sync>;
 
@@ -204,6 +257,29 @@ pub struct Parts {
     pub secrets: Arc<dyn SecretStore>,
     pub lab: Arc<dyn LabTransport>,
     pub dial: Dial,
+}
+
+impl Parts {
+    /// The same pieces, with both ways to the Lab behind `wall`. A transport
+    /// that was handed out before the wall went up is shut with it.
+    pub fn behind(self, wall: &Wall) -> Parts {
+        let (dial, at_dial) = (self.dial, wall.clone());
+        let lab: Behind<dyn LabTransport> = Behind {
+            wall: wall.clone(),
+            inner: self.lab,
+        };
+        Parts {
+            secrets: self.secrets,
+            lab: Arc::new(lab),
+            dial: Arc::new(move |id, key| {
+                let line: Behind<dyn MachineTransport> = Behind {
+                    wall: at_dial.clone(),
+                    inner: dial(id, key),
+                };
+                Arc::new(line)
+            }),
+        }
+    }
 }
 
 /// The pieces for a lane. `real` runs for the Lab lane only.
@@ -318,7 +394,25 @@ pub enum LaneView {
     Restart,
 }
 
-/// The first-run question, and the one writer of `lane.json`.
+/// The one function that writes `lane.json`. With no file it makes one. With
+/// `over`, a file that reads as `lab` or `local` is replaced whole. Anything
+/// else stays as it is and is an error: a damaged file, a link, a folder, and
+/// without `over` any file at all.
+fn write_lane(home: &Path, lane: Choice, over: bool) -> io::Result<()> {
+    let text = match lane {
+        Choice::Lab => LAB_TEXT,
+        Choice::Local => LOCAL_TEXT,
+    };
+    crate::files::make_dir(home).map_err(|_| io::Error::from(io::ErrorKind::Other))?;
+    let path = home.join(LANE_FILE);
+    match read(home) {
+        FileState::Lab | FileState::Local if over => crate::files::replace(&path, text),
+        // A new file only: a file or a link of that name is an error.
+        _ => crate::files::write_new(&path, text),
+    }
+}
+
+/// The first-run question.
 pub struct Chooser {
     lane: Lane,
     home: PathBuf,
@@ -352,20 +446,213 @@ impl Chooser {
             if self.lane != Lane::Undecided || chosen.is_some() {
                 return Err(ALREADY_SET);
             }
-            let text = match choice {
-                Choice::Lab => LAB_TEXT,
-                Choice::Local => LOCAL_TEXT,
-            };
-            crate::files::make_dir(&self.home).map_err(|_| NOT_WRITTEN)?;
-            crate::files::write_new(&self.home.join(LANE_FILE), text).map_err(|e| {
-                match e.kind() {
-                    io::ErrorKind::AlreadyExists => ALREADY_THERE,
-                    _ => NOT_WRITTEN,
-                }
+            write_lane(&self.home, choice, false).map_err(|e| match e.kind() {
+                io::ErrorKind::AlreadyExists => ALREADY_THERE,
+                _ => NOT_WRITTEN,
             })?;
             *chosen = Some(choice);
         }
         Ok(self.view())
+    }
+}
+
+// ---- The switch.
+
+/// What the person sees of the lane: in the menu and in the Status view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shown {
+    Lab,
+    Local,
+    /// The first-run question has no answer yet.
+    Ask,
+    /// Local because the file is damaged. There is no switch.
+    Damaged,
+}
+
+/// A person's click: on the switch, or on an answer to its question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Click {
+    Switch,
+    Yes,
+    No,
+}
+
+/// What a click leads to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Next {
+    Nothing,
+    /// Show the Status view: a question waits there.
+    Show,
+    /// Switch to this lane ([`Switch::run`]).
+    Run(Choice),
+}
+
+/// One step of a switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// Write the lane file.
+    Write,
+    /// Shut [`Wall`]: nothing in this process calls the Lab from here.
+    Shut,
+    StopSessions,
+    EndConnection,
+    /// Start the Agent again and end this process.
+    Restart,
+    /// End this process.
+    Quit,
+    SayNotWritten,
+    SayStartAgain,
+}
+
+/// The order of a switch to `to`. `step` does one step and says whether it
+/// worked. A file that is not written changes nothing. Once `local` is
+/// written this process never stays in the Lab lane: the wall shuts first,
+/// and with no restart the Agent quits. A restart that fails on the way down
+/// leaves the process local, which has nothing of the Lab in it.
+pub fn plan(to: Choice, step: &mut dyn FnMut(Step) -> bool) {
+    if !step(Step::Write) {
+        step(Step::SayNotWritten);
+        return;
+    }
+    let up = to == Choice::Local;
+    if up {
+        step(Step::Shut);
+    }
+    step(Step::StopSessions);
+    step(Step::EndConnection);
+    if !step(Step::Restart) {
+        step(if up { Step::Quit } else { Step::SayStartAgain });
+    }
+}
+
+/// What a switch does to the running app (`wall.rs`; tests use a fake).
+pub trait Acts {
+    /// As Quit does.
+    fn stop_sessions(&self);
+    fn end_connection(&self);
+    /// Starts the Agent again and ends this process. An error means that no
+    /// new process was started, and this one goes on.
+    fn restart(&self) -> io::Result<()>;
+    fn quit(&self);
+    /// Shows the Status view, where the words of a failure are.
+    fn tell(&self);
+}
+
+#[derive(Default)]
+struct Asked {
+    /// The question of the switch is up in the Status view.
+    question: bool,
+    /// A switch runs. No click starts another.
+    busy: bool,
+    note: Option<&'static str>,
+}
+
+/// The switch of a running Agent. It takes a person's click and nothing else:
+/// the menu item and the Status view's button (the pins at the end of this
+/// file list every caller).
+pub struct Switch {
+    home: PathBuf,
+    wall: Wall,
+    /// The file was damaged at start. A person repairs it by hand.
+    damaged: bool,
+    asked: Mutex<Asked>,
+}
+
+impl Switch {
+    pub fn new(home: PathBuf, wall: Wall) -> Self {
+        Self {
+            damaged: read(&home) == FileState::Damaged,
+            home,
+            wall,
+            asked: Mutex::new(Asked::default()),
+        }
+    }
+
+    /// A machine that chose the Lab in this process is local until the next
+    /// start, and is shown so.
+    pub fn shown(&self, view: LaneView) -> Shown {
+        match view {
+            _ if self.damaged => Shown::Damaged,
+            LaneView::Lab => Shown::Lab,
+            LaneView::Local | LaneView::Restart => Shown::Local,
+            LaneView::Ask => Shown::Ask,
+        }
+    }
+
+    pub fn asking(&self) -> bool {
+        self.asked.lock().unwrap().question
+    }
+
+    pub fn note(&self) -> Option<&'static str> {
+        self.asked.lock().unwrap().note
+    }
+
+    /// What a click does, with `running` sessions. The wall goes up without a
+    /// question when no session runs. It comes down only after one.
+    pub fn clicked(&self, click: Click, view: LaneView, running: usize) -> Next {
+        let shown = self.shown(view);
+        let mut asked = self.asked.lock().unwrap();
+        if asked.busy {
+            return Next::Nothing;
+        }
+        let to = match shown {
+            Shown::Lab => Choice::Local,
+            Shown::Local => Choice::Lab,
+            // The first-run question is in the Status view. Nothing is written.
+            Shown::Ask if click == Click::Switch => return Next::Show,
+            Shown::Ask | Shown::Damaged => return Next::Nothing,
+        };
+        match click {
+            Click::No => {
+                asked.question = false;
+                return Next::Nothing;
+            }
+            Click::Switch => {
+                asked.note = None;
+                if to == Choice::Lab || running > 0 {
+                    asked.question = true;
+                    return Next::Show;
+                }
+            }
+            Click::Yes if !asked.question => return Next::Nothing,
+            Click::Yes => {}
+        }
+        asked.question = false;
+        asked.busy = true;
+        Next::Run(to)
+    }
+
+    fn say(&self, words: &'static str) {
+        let mut asked = self.asked.lock().unwrap();
+        asked.busy = false;
+        asked.note = Some(words);
+    }
+
+    /// Does the switch that [`Switch::clicked`] answered, in [`plan`]'s order.
+    pub fn run(&self, to: Choice, acts: &dyn Acts) {
+        plan(to, &mut |step| {
+            match step {
+                Step::Write => return write_lane(&self.home, to, true).is_ok(),
+                Step::Shut => self.wall.put_up(),
+                Step::StopSessions => acts.stop_sessions(),
+                Step::EndConnection => acts.end_connection(),
+                Step::Restart => return acts.restart().is_ok(),
+                Step::Quit => acts.quit(),
+                Step::SayNotWritten => {
+                    self.say(match to {
+                        Choice::Local => NOT_UP,
+                        Choice::Lab => NOT_DOWN,
+                    });
+                    acts.tell();
+                }
+                Step::SayStartAgain => {
+                    self.say(START_AGAIN);
+                    acts.tell();
+                }
+            }
+            true
+        });
     }
 }
 
@@ -868,6 +1155,452 @@ mod tests {
         assert_eq!(read(dir.path()), FileState::Missing);
     }
 
+    // ---- The one writer.
+
+    #[test]
+    fn the_writer_replaces_a_valid_file_whole_with_one_of_the_two_texts() {
+        let crlf = "{\r\n  \"lane\": \"lab\",\r\n  \"version\": 1\r\n}\r\n";
+        for old in [LAB_TEXT, LOCAL_TEXT, crlf] {
+            for (to, text) in [(Choice::Lab, LAB_TEXT), (Choice::Local, LOCAL_TEXT)] {
+                let dir = home_with(old.as_bytes());
+                // A second name for the old file: a write in place would show
+                // in it, a rename does not.
+                let kept = dir.path().join("kept");
+                fs::hard_link(dir.path().join(LANE_FILE), &kept).unwrap();
+                // What a stopped Agent may have left.
+                fs::write(dir.path().join("lane.json.new"), "half").unwrap();
+                write_lane(dir.path(), to, true).unwrap();
+                assert_eq!(file_bytes(dir.path()), text.as_bytes());
+                assert_eq!(fs::read(&kept).unwrap(), old.as_bytes());
+                assert!(!dir.path().join("lane.json.new").exists());
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let meta = fs::metadata(dir.path().join(LANE_FILE)).unwrap();
+                    assert_eq!(meta.permissions().mode() & 0o7777, 0o600);
+                }
+                // Without the right to replace, a file that is there stays.
+                let again = write_lane(dir.path(), Choice::Lab, false).unwrap_err();
+                assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
+                assert_eq!(file_bytes(dir.path()), text.as_bytes());
+            }
+        }
+        // With no file it is made, as on a Windows machine that never had one.
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("agent");
+        write_lane(&home, Choice::Local, true).unwrap();
+        assert_eq!(file_bytes(&home), LOCAL_TEXT.as_bytes());
+    }
+
+    #[test]
+    fn the_writer_refuses_a_damaged_file_and_a_folder() {
+        let long = format!("{LAB_TEXT}{}", " ".repeat(5 * 1024));
+        for bytes in [b"lab".as_slice(), b"", long.as_bytes()] {
+            for over in [true, false] {
+                let dir = home_with(bytes);
+                assert!(write_lane(dir.path(), Choice::Lab, over).is_err());
+                assert!(write_lane(dir.path(), Choice::Local, over).is_err());
+                assert_eq!(file_bytes(dir.path()), bytes);
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join(LANE_FILE)).unwrap();
+        assert!(write_lane(dir.path(), Choice::Local, true).is_err());
+        assert!(dir.path().join(LANE_FILE).is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_writer_refuses_a_link_and_leaves_its_target() {
+        let good = home_with(LAB_TEXT.as_bytes());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(LANE_FILE);
+        std::os::unix::fs::symlink(good.path().join(LANE_FILE), &path).unwrap();
+        assert!(write_lane(dir.path(), Choice::Local, true).is_err());
+        assert!(fs::symlink_metadata(&path).unwrap().is_symlink());
+        assert_eq!(file_bytes(good.path()), LAB_TEXT.as_bytes());
+    }
+
+    // ---- The switch.
+
+    /// What [`plan`] does when the steps in `fails` do not work.
+    fn steps(to: Choice, fails: &[Step]) -> Vec<Step> {
+        let mut done = Vec::new();
+        plan(to, &mut |step| {
+            done.push(step);
+            !fails.contains(&step)
+        });
+        done
+    }
+
+    #[test]
+    fn the_wall_goes_up_in_one_order_write_shut_stop_end_restart() {
+        use Step::{EndConnection, Restart, Shut, StopSessions, Write};
+        assert_eq!(
+            steps(Choice::Local, &[]),
+            [Write, Shut, StopSessions, EndConnection, Restart]
+        );
+    }
+
+    #[test]
+    fn the_wall_comes_down_in_the_same_order_with_nothing_to_shut() {
+        use Step::{EndConnection, Restart, StopSessions, Write};
+        assert_eq!(
+            steps(Choice::Lab, &[]),
+            [Write, StopSessions, EndConnection, Restart]
+        );
+    }
+
+    #[test]
+    fn a_file_that_is_not_written_changes_nothing() {
+        for to in [Choice::Local, Choice::Lab] {
+            assert_eq!(
+                steps(to, &[Step::Write]),
+                [Step::Write, Step::SayNotWritten]
+            );
+        }
+    }
+
+    #[test]
+    fn a_wall_that_goes_up_and_cannot_restart_quits() {
+        let done = steps(Choice::Local, &[Step::Restart]);
+        assert_eq!(done[done.len() - 2..], [Step::Restart, Step::Quit]);
+        assert_eq!(done[..2], [Step::Write, Step::Shut]);
+    }
+
+    #[test]
+    fn a_wall_that_comes_down_and_cannot_restart_says_to_start_again() {
+        let done = steps(Choice::Lab, &[Step::Restart]);
+        assert_eq!(done[done.len() - 2..], [Step::Restart, Step::SayStartAgain]);
+        assert!(!done.contains(&Step::Quit));
+        assert_eq!(START_AGAIN, "Quit the Agent and start it again to connect.");
+    }
+
+    /// A switch on a home with this lane file.
+    fn switch_on(text: &str) -> (tempfile::TempDir, Switch) {
+        let dir = home_with(text.as_bytes());
+        let switch = Switch::new(dir.path().to_owned(), Wall::default());
+        (dir, switch)
+    }
+
+    #[test]
+    fn the_wall_goes_up_with_one_click_when_no_session_runs() {
+        let (_dir, switch) = switch_on(LAB_TEXT);
+        assert_eq!(
+            switch.clicked(Click::Switch, LaneView::Lab, 0),
+            Next::Run(Choice::Local)
+        );
+        assert!(!switch.asking());
+    }
+
+    #[test]
+    fn the_wall_goes_up_after_one_question_when_sessions_run() {
+        let (_dir, switch) = switch_on(LAB_TEXT);
+        assert_eq!(switch.clicked(Click::Switch, LaneView::Lab, 2), Next::Show);
+        assert!(switch.asking());
+        assert_eq!(
+            switch.clicked(Click::Yes, LaneView::Lab, 2),
+            Next::Run(Choice::Local)
+        );
+        assert!(!switch.asking());
+    }
+
+    #[test]
+    fn the_wall_comes_down_only_after_a_yes_to_its_question() {
+        for running in [0, 3] {
+            let (_dir, switch) = switch_on(LOCAL_TEXT);
+            // A yes that no question asked for does nothing.
+            assert_eq!(
+                switch.clicked(Click::Yes, LaneView::Local, running),
+                Next::Nothing
+            );
+            assert_eq!(
+                switch.clicked(Click::Switch, LaneView::Local, running),
+                Next::Show
+            );
+            // Asked again, not done.
+            assert_eq!(
+                switch.clicked(Click::Switch, LaneView::Local, running),
+                Next::Show
+            );
+            assert_eq!(
+                switch.clicked(Click::No, LaneView::Local, running),
+                Next::Nothing
+            );
+            assert!(!switch.asking());
+            assert_eq!(
+                switch.clicked(Click::Yes, LaneView::Local, running),
+                Next::Nothing
+            );
+            switch.clicked(Click::Switch, LaneView::Local, running);
+            assert_eq!(
+                switch.clicked(Click::Yes, LaneView::Local, running),
+                Next::Run(Choice::Lab)
+            );
+        }
+    }
+
+    #[test]
+    fn a_second_click_while_a_switch_runs_does_nothing() {
+        let (_dir, switch) = switch_on(LAB_TEXT);
+        switch.clicked(Click::Switch, LaneView::Lab, 0);
+        for click in [Click::Switch, Click::Yes, Click::No] {
+            assert_eq!(switch.clicked(click, LaneView::Lab, 0), Next::Nothing);
+        }
+    }
+
+    #[test]
+    fn an_undecided_machine_is_sent_to_the_first_run_question() {
+        let dir = tempfile::tempdir().unwrap();
+        let switch = Switch::new(dir.path().to_owned(), Wall::default());
+        assert_eq!(switch.shown(LaneView::Ask), Shown::Ask);
+        assert_eq!(switch.clicked(Click::Switch, LaneView::Ask, 0), Next::Show);
+        for click in [Click::Yes, Click::No] {
+            assert_eq!(switch.clicked(click, LaneView::Ask, 0), Next::Nothing);
+        }
+        assert!(!switch.asking());
+        assert_eq!(read(dir.path()), FileState::Missing);
+    }
+
+    #[test]
+    fn a_damaged_file_refuses_the_switch() {
+        let (dir, switch) = switch_on("lab");
+        assert_eq!(switch.shown(LaneView::Local), Shown::Damaged);
+        for click in [Click::Switch, Click::Yes, Click::No] {
+            assert_eq!(switch.clicked(click, LaneView::Local, 0), Next::Nothing);
+        }
+        assert!(!switch.asking());
+        assert_eq!(file_bytes(dir.path()), b"lab");
+    }
+
+    #[test]
+    fn a_choice_made_in_this_process_is_shown_as_the_wall_up() {
+        let (_dir, switch) = switch_on(LOCAL_TEXT);
+        assert_eq!(switch.shown(LaneView::Lab), Shown::Lab);
+        for view in [LaneView::Local, LaneView::Restart] {
+            assert_eq!(switch.shown(view), Shown::Local);
+        }
+    }
+
+    // ---- The switch with everything behind it a fake.
+
+    type Log = Arc<Mutex<Vec<&'static str>>>;
+
+    /// A key store's line and a Lab that only write down that they were
+    /// called.
+    struct Heard(Log);
+
+    impl LabTransport for Heard {
+        fn post_json(&self, _: &str, _: &Value) -> Result<(u16, Value), String> {
+            self.0.lock().unwrap().push("lab");
+            Ok((200, json!({})))
+        }
+    }
+
+    impl MachineTransport for Heard {
+        fn call(&self, _: &str, _: &Value) -> Result<(u16, Value), String> {
+            self.0.lock().unwrap().push("machine");
+            Ok((200, json!({})))
+        }
+    }
+
+    /// The app's side. At each step it tries both ways to the Lab, as a
+    /// thread that is still at work would.
+    struct FakeApp {
+        log: Log,
+        home: PathBuf,
+        can_restart: bool,
+        lab: Arc<dyn LabTransport>,
+        line: Option<Arc<dyn MachineTransport>>,
+        /// What the file held at each step.
+        file: Mutex<Vec<FileState>>,
+    }
+
+    impl FakeApp {
+        fn step(&self, name: &'static str) {
+            self.file.lock().unwrap().push(read(&self.home));
+            self.log.lock().unwrap().push(name);
+            let _ = self.lab.post_json("/x", &json!({}));
+            if let Some(line) = &self.line {
+                let _ = line.call("poll_ide_commands", &json!({}));
+            }
+        }
+    }
+
+    impl Acts for FakeApp {
+        fn stop_sessions(&self) {
+            self.step("stop sessions");
+        }
+        fn end_connection(&self) {
+            self.step("end connection");
+        }
+        fn restart(&self) -> io::Result<()> {
+            self.step("restart");
+            if self.can_restart {
+                Ok(())
+            } else {
+                Err(io::ErrorKind::NotFound.into())
+            }
+        }
+        fn quit(&self) {
+            self.step("quit");
+        }
+        fn tell(&self) {
+            self.step("tell");
+        }
+    }
+
+    /// A Lab machine with a record, a key and a paired phone, wired as
+    /// `lib.rs` wires it, with a line already handed out. Both ways are heard
+    /// once before anything happens.
+    fn lab_machine(can_restart: bool) -> (tempfile::TempDir, Switch, FakeApp, Flows) {
+        let dir = enrolled_home();
+        fs::write(dir.path().join(LANE_FILE), LAB_TEXT).unwrap();
+        let lane = at_start(dir.path());
+        assert_eq!(lane, Lane::Lab);
+        let log = Log::default();
+        let secrets = Arc::new(MemorySecrets::default());
+        MachineStore::new(secrets.clone())
+            .save(&MachineKey::from_seed([9; 32]))
+            .unwrap();
+        let heard = Arc::new(Heard(log.clone()));
+        let wall = Wall::default();
+        let parts = wire(lane, || Parts {
+            secrets,
+            lab: heard.clone(),
+            dial: Arc::new(move |_, _| -> Arc<dyn MachineTransport> { heard.clone() }),
+        })
+        .behind(&wall);
+        let lab = Arc::clone(&parts.lab);
+        let built = flows(lane, dir.path(), parts, None);
+        let line = built.line.open();
+        let app = FakeApp {
+            log: log.clone(),
+            home: dir.path().to_owned(),
+            can_restart,
+            lab,
+            line,
+            file: Mutex::new(Vec::new()),
+        };
+        app.step("running");
+        assert_eq!(*log.lock().unwrap(), ["running", "lab", "machine"]);
+        log.lock().unwrap().clear();
+        app.file.lock().unwrap().clear();
+        let switch = Switch::new(dir.path().to_owned(), wall);
+        (dir, switch, app, built)
+    }
+
+    #[test]
+    fn nothing_calls_the_lab_once_the_wall_up_file_is_written() {
+        for (can_restart, want) in [
+            (true, vec!["stop sessions", "end connection", "restart"]),
+            (
+                false,
+                vec!["stop sessions", "end connection", "restart", "quit"],
+            ),
+        ] {
+            let (dir, switch, app, built) = lab_machine(can_restart);
+            assert_eq!(switch.clicked(Click::Switch, LaneView::Lab, 1), Next::Show);
+            let Next::Run(to) = switch.clicked(Click::Yes, LaneView::Lab, 1) else {
+                panic!("no switch");
+            };
+            switch.run(to, &app);
+            // The steps and no call between or after them.
+            assert_eq!(*app.log.lock().unwrap(), want);
+            assert!(app
+                .file
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|f| *f == FileState::Local));
+            assert_eq!(file_bytes(dir.path()), LOCAL_TEXT.as_bytes());
+            // A line that is asked for now is shut too.
+            let late = built.line.open().expect("the record and key stay");
+            assert_eq!(late.call("x", &json!({})), refused());
+            assert_eq!(*app.log.lock().unwrap(), want);
+            // The record stays.
+            assert!(enrollment::load_machine(dir.path()).is_some());
+        }
+    }
+
+    #[test]
+    fn a_wall_that_cannot_be_written_stays_down_and_says_so() {
+        let (dir, switch, app, _built) = lab_machine(true);
+        // Damaged by hand after the start.
+        fs::write(dir.path().join(LANE_FILE), "nope").unwrap();
+        let Next::Run(to) = switch.clicked(Click::Switch, LaneView::Lab, 0) else {
+            panic!("no switch");
+        };
+        switch.run(to, &app);
+        // Nothing stopped, and the connection goes on as it was.
+        assert_eq!(*app.log.lock().unwrap(), ["tell", "lab", "machine"]);
+        assert_eq!(switch.note(), Some(NOT_UP));
+        assert_eq!(file_bytes(dir.path()), b"nope");
+        // The person can click again.
+        assert_eq!(
+            switch.clicked(Click::Switch, LaneView::Lab, 0),
+            Next::Run(Choice::Local)
+        );
+        assert_eq!(switch.note(), None);
+    }
+
+    /// A local process has nothing of the Lab in it, on the way down too.
+    #[test]
+    fn a_wall_that_comes_down_builds_nothing_lab_side_before_the_restart() {
+        let dir = enrolled_home();
+        fs::write(dir.path().join(LANE_FILE), LOCAL_TEXT).unwrap();
+        let lane = at_start(dir.path());
+        let wall = Wall::default();
+        let spy = Arc::new(Forbidden::default());
+        let parts = wire(lane, || spy.parts()).behind(&wall);
+        let lab = Arc::clone(&parts.lab);
+        let built = flows(lane, dir.path(), parts, None);
+        let switch = Switch::new(dir.path().to_owned(), wall);
+        switch.clicked(Click::Switch, LaneView::Local, 0);
+        let Next::Run(to) = switch.clicked(Click::Yes, LaneView::Local, 0) else {
+            panic!("no switch");
+        };
+        let app = FakeApp {
+            log: Log::default(),
+            home: dir.path().to_owned(),
+            can_restart: false,
+            lab,
+            line: built.line.open(),
+            file: Mutex::new(Vec::new()),
+        };
+        switch.run(to, &app);
+        assert_eq!(
+            *app.log.lock().unwrap(),
+            ["stop sessions", "end connection", "restart", "tell"]
+        );
+        assert_eq!(switch.note(), Some(START_AGAIN));
+        // This process stays local. The next one is a Lab machine.
+        run_every_flow(lane, dir.path(), &built);
+        assert_eq!(spy.hits(), 0);
+        assert_eq!(at_start(dir.path()), Lane::Lab);
+    }
+
+    /// The start after the wall went up, on an enrolled machine.
+    #[test]
+    fn a_start_behind_the_wall_reads_no_key() {
+        let dir = enrolled_home();
+        fs::write(dir.path().join(LANE_FILE), LAB_TEXT).unwrap();
+        write_lane(dir.path(), Choice::Local, true).unwrap();
+        let lane = at_start(dir.path());
+        assert_eq!(lane, Lane::Local);
+        let spy = Arc::new(Forbidden::default());
+        let parts = wire(lane, || panic!("the real pieces were built")).behind(&Wall::default());
+        run_every_flow(lane, dir.path(), &flows(lane, dir.path(), parts, None));
+        // And with the panicking store handed over all the same.
+        run_every_flow(
+            lane,
+            dir.path(),
+            &flows(lane, dir.path(), spy.parts(), None),
+        );
+        assert_eq!(spy.hits(), 0);
+        assert!(enrollment::load_machine(dir.path()).is_some());
+    }
+
     #[test]
     fn a_record_that_does_not_load_is_no_record() {
         let dir = tempfile::tempdir().unwrap();
@@ -885,7 +1618,7 @@ mod pin_tests {
 
     /// Every function that sends to the Lab, or starts what does, and asks
     /// the gate itself.
-    const GATED: [(&str, &str); 17] = [
+    const GATED: [(&str, &str); 19] = [
         ("connection.rs", "call"),
         ("connection.rs", "complete"),
         ("connection.rs", "run"),
@@ -893,7 +1626,10 @@ mod pin_tests {
         ("enroll_flow.rs", "run"),
         ("enroll_flow.rs", "start"),
         ("enrollment.rs", "post_json"),
+        // The wall in front of both transports (`Behind`).
+        ("lane.rs", "call"),
         ("lane.rs", "open"),
+        ("lane.rs", "post_json"),
         ("lane.rs", "wire"),
         ("lib.rs", "connect"),
         ("lib.rs", "send_late_answer"),
@@ -1135,6 +1871,12 @@ mod pin_tests {
             assert!(body.find(needle).expect(needle) > gate, "{needle}");
         }
         assert_eq!(lib.matches("start_parts(").count(), 2);
+        // And what it makes goes behind the wall before anything holds it.
+        assert_eq!(
+            lib.matches("let parts = start_parts(lane).behind(&shut);")
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -1168,8 +1910,25 @@ mod pin_tests {
         assert!(conf.contains("\"csp\": \"default-src 'self'; style-src 'self' 'unsafe-inline'\""));
     }
 
+    fn places(all: &[(String, String)], needle: &str) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = uses(all, needle)
+            .into_iter()
+            .map(|(file, name, _)| (file, name))
+            .collect();
+        out.sort();
+        out
+    }
+
+    fn at(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter()
+            .map(|(f, n)| ((*f).to_owned(), (*n).to_owned()))
+            .collect()
+    }
+
+    /// The lane file has one writer, and two ways to it: the first-run
+    /// question and the switch.
     #[test]
-    fn one_command_writes_the_lane() {
+    fn one_function_writes_the_lane() {
         let all = sources();
         for (file, text) in &all {
             if file != "lane.rs" {
@@ -1183,7 +1942,21 @@ mod pin_tests {
                 _ => 0,
             };
             assert_eq!(text.matches("record_choice(").count(), callers, "{file}");
+            // The writer: its definition and its two callers.
+            let writes = if file == "lane.rs" { 3 } else { 0 };
+            assert_eq!(text.matches("write_lane(").count(), writes, "{file}");
+            // The one call that replaces a file.
+            let replaces = usize::from(file == "lane.rs");
+            assert_eq!(text.matches("files::replace(").count(), replaces, "{file}");
         }
+        assert_eq!(
+            places(&all, "write_lane("),
+            at(&[("lane.rs", "record_choice"), ("lane.rs", "run")])
+        );
+        let lane = &all.iter().find(|(n, _)| n == "lane.rs").unwrap().1;
+        assert!(lane.contains("\nfn write_lane(home: &Path, lane: Choice, over: bool)"));
+        // The first run never replaces a file.
+        assert!(lane.contains("write_lane(&self.home, choice, false)"));
         let calls = uses(&all, ".record_choice(");
         assert_eq!(calls.len(), 1);
         assert_eq!(
@@ -1199,6 +1972,156 @@ mod pin_tests {
         for (file, text) in folder("../../crates/pipe/src") {
             assert!(!text.contains("lane.json"), "{file}");
             assert!(!text.contains("choose_lane"), "{file}");
+        }
+    }
+
+    /// Only a person switches: the menu item, a native event, and the Status
+    /// view's button in the main window. A new caller fails here.
+    #[test]
+    fn a_persons_click_is_the_only_way_to_the_switch() {
+        let all = sources();
+        for (needle, list) in [
+            (
+                "press(",
+                [("lib.rs", "switch_lane"), ("tray.rs", "build")].as_slice(),
+            ),
+            (".clicked(", &[("wall.rs", "press")]),
+            ("switch.run(", &[("wall.rs", "press")]),
+            ("plan(", &[("lane.rs", "run")]),
+            // The restart: the switch's step, the app's side of it, and a
+            // debug build's smoke run, which keeps the lane as it is.
+            ("acts.restart(", &[("lane.rs", "run")]),
+            ("wall::restart(", &[("smoke.rs", "watch")]),
+            (
+                "restart(&",
+                &[("smoke.rs", "watch"), ("wall.rs", "restart")],
+            ),
+            ("spawn_again(", &[("wall.rs", "restart")]),
+            (".put_up(", &[("lane.rs", "run")]),
+        ] {
+            assert_eq!(places(&all, needle), at(list), "{needle}");
+        }
+        let command = &uses(&all, "press(")
+            .into_iter()
+            .find(|u| u.0 == "lib.rs")
+            .unwrap()
+            .2;
+        assert!(command.contains("window.label() != \"main\""));
+        let tray = &all.iter().find(|(n, _)| n == "tray.rs").unwrap().1;
+        assert!(tray.contains(".on_menu_event(|app, event| match action_for(event.id.as_ref())"));
+        assert!(tray
+            .contains("TrayAction::LaneSwitch => crate::wall::press(app, lane::Click::Switch),"));
+        assert_eq!(places(&all, "action_for("), at(&[("tray.rs", "build")]));
+        // In `wall.rs` the restart is called in one place, `Acts::restart`.
+        let inside = places(&all, "restart(")
+            .into_iter()
+            .filter(|(file, _)| file == "wall.rs")
+            .collect::<Vec<_>>();
+        assert_eq!(inside, at(&[("wall.rs", "restart")]));
+        for (file, text) in &all {
+            // Tauri's own restart exits even when nothing started, so a wall
+            // that goes up could not say so. It is not used.
+            assert!(
+                !text.contains("process::restart") && !text.contains("app.restart("),
+                "{file}"
+            );
+            // No other name for it, and no other menu event makes it.
+            assert!(!text.contains("use crate::wall::"), "{file}");
+            assert!(!text.contains("wall::*"), "{file}");
+            if file != "tray.rs" {
+                assert!(!text.contains("TrayAction::LaneSwitch"), "{file}");
+            }
+        }
+        // What takes words from outside names no part of the switch: the
+        // Lab's actions, the pipe, a session's report, a notification's click
+        // and a phone's answer.
+        for name in [
+            "actions.rs",
+            "connection.rs",
+            "desktop.rs",
+            "mac_desktop.rs",
+            "mac_notify.rs",
+            "phone_answer.rs",
+            "pipe_hub.rs",
+            "propose.rs",
+            "question.rs",
+            "run_result.rs",
+            "session_inbox.rs",
+        ] {
+            let text = &all.iter().find(|(n, _)| n == name).expect(name).1;
+            // (`Choice` alone is the approval question's own type.)
+            for never in [
+                "wall::",
+                "Switch",
+                "Click::",
+                "switch_lane",
+                "lane::Choice",
+                "Chooser",
+                "record_choice",
+            ] {
+                assert!(!text.contains(never), "{name}: {never}");
+            }
+        }
+        // The pipe's protocol has no word for it.
+        for (file, text) in folder("../../crates/pipe/src") {
+            for never in ["switch_lane", "lane-switch", "SwitchLane", "switchLane"] {
+                assert!(!text.contains(never), "{file}: {never}");
+            }
+        }
+        // No start argument switches: a restart only waits and shows.
+        let main = &all.iter().find(|(n, _)| n == "main.rs").unwrap().1;
+        assert!(!main.contains("switch") && !main.contains("wall::"));
+        // In the pages, only the Status view's script asks for it.
+        for (file, text) in folder("ui") {
+            assert_eq!(text.contains("switch_lane"), file == "lane.js", "{file}");
+        }
+    }
+
+    /// The page asks only for a person's click, gives no button the focus and
+    /// writes every word as text.
+    #[test]
+    fn the_wall_page_takes_a_persons_click_and_focuses_nothing() {
+        let page = include_str!("../ui/index.html").replace("\r\n", "\n");
+        let script = include_str!("../ui/lane.js").replace("\r\n", "\n");
+        for part in [
+            "<div id=\"wall\" class=\"card\" hidden>",
+            "<div id=\"wall-ask\" hidden>",
+            "<button id=\"wall-switch\" type=\"button\" class=\"quiet\" hidden></button>",
+            "<button id=\"wall-no\" type=\"button\" class=\"quiet\">Cancel</button>",
+            "<button id=\"wall-yes\" type=\"button\" class=\"quiet\"></button>",
+            "<p>While you work for an employer on this machine, keep the wall up.</p>",
+        ] {
+            assert!(page.contains(part), "{part}");
+        }
+        assert!(!page.contains("autofocus") && !page.contains("<form"));
+        for never in ["focus(", ".click(", "keydown", "keyup", "innerHTML"] {
+            assert!(!script.contains(never), "{never}");
+        }
+        // Five listeners, each made by one of the two guarded helpers.
+        assert_eq!(script.matches("addEventListener(").count(), 5);
+        for listener in [
+            "'click', choose('local')",
+            "'click', choose('lab')",
+            "'click', turn('switch')",
+            "'click', turn('yes')",
+            "'click', turn('no')",
+        ] {
+            assert!(script.contains(listener), "{listener}");
+        }
+        assert_eq!(script.matches("if (!event.isTrusted) return;").count(), 2);
+        assert_eq!(script.matches("invoke('switch_lane'").count(), 1);
+        assert!(script.contains(
+            "  function turn(click) {\n    return function (event) {\n      if (!event.isTrusted) return;\n      invoke('switch_lane', { click: click })"
+        ));
+        // Every word from the Agent is written as text.
+        for line in [
+            "el('wall-state').textContent = w.state;",
+            "button.textContent = w.button || '';",
+            "el('wall-question').textContent = ask ? ask.text : '';",
+            "el('wall-yes').textContent = ask ? ask.yes : '';",
+            "note.textContent = w.note || '';",
+        ] {
+            assert!(script.contains(line), "{line}");
         }
     }
 
@@ -1227,6 +2150,9 @@ mod pin_tests {
         assert!(script.contains(
             "'This machine is local only. To connect it to the Lab, quit the Agent, remove lane.json from the Agent home and start it again.'"
         ));
-        assert!(script.contains("line.textContent = v.state === 'local' ? LOCAL"));
+        // A damaged file says how to repair it by hand, and nothing else does.
+        assert!(script.contains(
+            "line.textContent = damaged ? LOCAL : v.state === 'restart' ? RESTART : '';"
+        ));
     }
 }

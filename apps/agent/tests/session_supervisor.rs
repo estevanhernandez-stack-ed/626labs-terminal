@@ -1,8 +1,9 @@
 //! Real processes through the Unix session launcher (`sessions_unix.rs`).
 //!
-//! This has a `main` of its own, so one program is three things: the tests,
-//! the watcher (`--session-supervisor`, as the Agent's `main` answers it) and
-//! a stand-in Agent that a test can end with `SIGKILL`. The Agent is never
+//! This has a `main` of its own, so one program is several things: the tests,
+//! the watcher (`--session-supervisor`, as the Agent's `main` answers it), a
+//! stand-in Agent that a test can end with `SIGKILL`, and the two ends of a
+//! restart (`wall.rs`). The Agent is never
 //! started, and no `claude` is: a shell script made here stands in, always by
 //! its full path in a temp folder. The only processes signalled are ones this
 //! started, through the launcher's one guarded function.
@@ -34,10 +35,14 @@ mod unix {
     use agent_lib::sessions_unix::{
         signal, supervisor_main, take_reports, Target, UnixLauncher, GRACE,
     };
-    use agent_lib::{report, session_inbox};
+    use agent_lib::{report, session_inbox, wall};
     use serde_json::Value;
 
     const STAND_IN: &str = "--stand-in";
+    /// A stand-in Agent that restarts itself and ends.
+    const RESTARTING: &str = "--stand-in-restart";
+    /// The folder of the restart test, for both of its processes.
+    const RESTART_DIR: &str = "LABS_RESTART_TEST_DIR";
 
     /// The stand-in for `claude`. The file `how` in the repo says what it does.
     const FAKE: &str = r#"#!/bin/sh
@@ -93,6 +98,16 @@ wait
             let code = session_inbox::hook_main(std::env::args());
             std::process::exit(code.unwrap_or(2));
         }
+        if args.get(1).is_some_and(|a| a == wall::AFTER_RESTART_ARG) {
+            restarted(&args);
+        }
+        if args.get(1).is_some_and(|a| a == RESTARTING) {
+            restarting(
+                Path::new(&args[2]),
+                Path::new(&args[3]),
+                Path::new(&args[4]),
+            );
+        }
         if args.get(1).is_some_and(|a| a == STAND_IN) {
             stand_in(
                 Path::new(&args[2]),
@@ -104,7 +119,7 @@ wait
     }
 
     fn run(args: &[OsString]) {
-        let tests: [(&str, fn()); 11] = [
+        let tests: [(&str, fn()); 12] = [
             (
                 "sessions::the_child_gets_three_descriptors_a_group_of_its_own_and_the_token_only_in_its_environment",
                 the_child,
@@ -136,6 +151,10 @@ wait
             (
                 "sessions::an_agent_killed_with_sigkill_leaves_no_session",
                 dead_agent,
+            ),
+            (
+                "wall::a_restarted_agent_builds_on_free_locks_and_its_old_sessions_end",
+                restart_hands_over,
             ),
             (
                 "sessions::a_watcher_asked_to_end_takes_its_group_with_it",
@@ -604,6 +623,107 @@ wait
             );
             assert!(took < GRACE * 3, "{took:?}");
         }
+    }
+
+    // ---- A restart.
+
+    fn pipe_folder(dir: &Path) -> String {
+        dir.join("pipe-home").to_str().unwrap().to_owned()
+    }
+
+    /// The old process: it holds the pipe's lock and a session, restarts
+    /// itself and ends a while later, stopping nothing.
+    fn restarting(repo: &Path, claude: &Path, home: &Path) -> ! {
+        let dir = PathBuf::from(std::env::var_os(RESTART_DIR).unwrap());
+        let me = std::env::current_exe().unwrap();
+        let _server = pipe::transport::Server::bind(&pipe_folder(&dir), &me).unwrap();
+        let sessions = Sessions::new(home.to_owned(), Box::new(UnixLauncher::new(me.clone())));
+        let policy = Policy {
+            allowed_folders: vec![repo.parent().unwrap().to_owned()],
+            ..Policy::deny_all()
+        };
+        sessions
+            .start(
+                &policy,
+                repo.to_str().unwrap(),
+                "default",
+                Some(claude),
+                "0942",
+            )
+            .unwrap();
+        three(repo);
+        wall::spawn_again(&me).unwrap();
+        // Long enough that a new process which did not wait would be seen.
+        std::thread::sleep(Duration::from_millis(700));
+        fs::write(dir.join("old-ending"), "").unwrap();
+        std::process::exit(0);
+    }
+
+    /// The new process, started with the arguments of a restart. It writes
+    /// down what it found, then stays until the test says go.
+    fn restarted(args: &[OsString]) -> ! {
+        let dir = PathBuf::from(std::env::var_os(RESTART_DIR).unwrap());
+        let args: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        // SAFETY: these only read ids.
+        let old = unsafe { libc::getppid() };
+        wall::wait_for_old(&args);
+        let old_ending = dir.join("old-ending").exists();
+        // Once, with no second try: the lock is free or it is not.
+        let me = std::env::current_exe().unwrap();
+        let bound = pipe::transport::Server::bind(&pipe_folder(&dir), &me);
+        // SAFETY: these only read ids.
+        let (parent, group, pid) = unsafe { (libc::getppid(), libc::getpgrp(), libc::getpid()) };
+        let found = format!(
+            "args {}\nold_ending {old_ending}\nbound {}\nold_gone {}\nown_group {}\npid {pid}\n",
+            args[1..].join(" "),
+            bound.is_ok(),
+            parent != old,
+            group == pid,
+        );
+        fs::write(dir.join("new.part"), found).unwrap();
+        fs::rename(dir.join("new.part"), dir.join("new")).unwrap();
+        let end = Instant::now() + Duration::from_secs(40);
+        while !dir.join("go").exists() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::process::exit(0);
+    }
+
+    fn restart_hands_over() {
+        let s = setup();
+        let repo = s.repo("repo-a", "");
+        let dir = s._dir.path();
+        let mut old = Command::new(std::env::current_exe().unwrap())
+            .arg(RESTARTING)
+            .args([&repo, &s.claude, &s.home])
+            .env(RESTART_DIR, dir)
+            .spawn()
+            .unwrap();
+        let pids = three(&repo);
+        until("the new process has looked", || dir.join("new").exists());
+        let found = fs::read_to_string(dir.join("new")).unwrap();
+        let (found, new) = found.trim_end().rsplit_once("\npid ").unwrap();
+        assert_eq!(
+            found.lines().collect::<Vec<_>>(),
+            [
+                "args --after-restart --autostart --show-status",
+                "old_ending true",
+                "bound true",
+                "old_gone true",
+                "own_group true",
+            ]
+        );
+        assert!(old.wait().unwrap().success());
+        // While the new process still runs: it holds nothing of the old
+        // session's pipe.
+        let new: libc::pid_t = new.parse().unwrap();
+        assert!(!gone(new));
+        all_gone(&pids);
+        fs::write(dir.join("go"), "").unwrap();
+        until("the new process ends", || gone(new));
     }
 
     fn watcher_asked() {

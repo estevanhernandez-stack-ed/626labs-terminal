@@ -102,7 +102,8 @@ pub fn state_here() -> State {
 
 /// Whether a start with these arguments may install a waiting update. A
 /// session's watcher, its Stop hook and the uninstall step must not: an
-/// update stops every program of the bundle.
+/// update stops every program of the bundle. Nor does the restart of a lane
+/// switch (`wall.rs`): the person asked for a lane, not for an update.
 #[cfg(target_os = "macos")]
 pub fn may_apply_at_start(args: &[String]) -> bool {
     !args.first().is_some_and(|first| {
@@ -110,6 +111,7 @@ pub fn may_apply_at_start(args: &[String]) -> bool {
             crate::sessions_unix::SUPERVISE_FLAG,
             crate::session_inbox::FLAG,
             crate::startup::CLEANUP_ARG,
+            crate::wall::AFTER_RESTART_ARG,
         ]
         .contains(&first.as_str())
     })
@@ -422,6 +424,12 @@ mod tests {
         }
         assert!(may_apply_at_start(&args(&[])));
         assert!(may_apply_at_start(&args(&["--autostart"])));
+        // The restart of a lane switch installs nothing.
+        assert!(!may_apply_at_start(&args(&[
+            "--after-restart",
+            "--autostart",
+            "--show-status"
+        ])));
         assert_eq!(restart_args(args(&[])), args(&["--autostart"]));
         let same = args(&["--autostart"]);
         assert_eq!(restart_args(same.clone()), same);

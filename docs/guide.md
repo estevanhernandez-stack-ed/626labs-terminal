@@ -246,6 +246,27 @@ A work machine is local only. The Agent on it never enrolls and never calls the 
 
 **What is off:** enrollment, the connection to the Lab, commands from the Lab, phone pairing and phone approval, and late answers. **Status** reads "Local only", and so does the tray or menu bar tooltip.
 
+### The wall
+
+The wall is the switch between the two lanes. The tray or menu bar menu shows where you are, and **Status** shows the same:
+
+| The menu says | The action under it |
+|---|---|
+| Lab connection: on | Put the wall up (local only) |
+| Wall up: local only | Take the wall down (connect to the Lab)… |
+| Not connected yet | Choose in Status… |
+| Wall up: local only (lane file damaged) | The action is off |
+
+**While you work for an employer on this machine, keep the wall up.**
+
+**Put the wall up.** Click the action. With no session running, the Agent restarts at once. With sessions running, **Status** asks first, because they stop. After the click that writes the file, the Agent sends nothing more to the Lab. If it cannot start again, it quits, and the next start is local.
+
+**Take the wall down.** Click the action, then answer the question in **Status**. Do not connect a machine that belongs to an employer. The Agent restarts in the Lab lane. An enrolled machine connects as before, and another one shows **Enroll**. If the Agent cannot start again, it stays local: quit it and start it again.
+
+**What stops:** running sessions, and the connection. **What stays:** the machine record and its key. The switch does not remove, read or change them.
+
+Only a click by a person moves the wall. The Lab, the Terminal, a notification and a session report cannot.
+
 **Set it before the first start.** Make the file by hand, before you run the installer on Windows (Setup starts the Agent). On macOS:
 
 ```sh
@@ -276,4 +297,4 @@ The Agent looks for `claude` in `~/.local/bin`, `~/.claude/local`, `/opt/homebre
 
 **Stop** and **Quit** ask a session to end, and force it after 5 seconds. A session also ends when the Agent crashes. A program that a session starts in a process group of its own session stays.
 
-**To leave the lane**, quit the Agent, remove `lane.json` from the Agent home and start the Agent again. The app has no switch for this. A file that the Agent cannot read as one of the two forms also means local.
+**A damaged lane file.** A file that the Agent cannot read as one of the two forms also means local, and the Agent does not rewrite it. To repair it, quit the Agent, remove `lane.json` from the Agent home and start the Agent again.

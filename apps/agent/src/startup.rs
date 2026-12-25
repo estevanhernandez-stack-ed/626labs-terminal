@@ -15,6 +15,9 @@ pub const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 pub const RUN_VALUE_NAME: &str = "626 Labs Agent";
 /// The argument a login launch carries.
 pub const AUTOSTART_ARG: &str = "--autostart";
+/// The argument of a restart from the lane switch (`wall.rs`): the Status view
+/// shows, so the person sees the new state.
+pub const SHOW_STATUS_ARG: &str = "--show-status";
 /// The argument of the uninstall step on macOS (main.rs).
 #[cfg(target_os = "macos")]
 pub const CLEANUP_ARG: &str = "--uninstall-cleanup";
@@ -42,6 +45,13 @@ pub fn run_command(exe: &Path) -> String {
 /// True when the Agent was started by the Run key at login.
 pub fn launched_at_login<I: IntoIterator<Item = S>, S: AsRef<str>>(args: I) -> bool {
     args.into_iter().any(|a| a.as_ref() == AUTOSTART_ARG)
+}
+
+/// True when this start opens the Status view: every start but a login start,
+/// and one that asks for it.
+pub fn shows_window<S: AsRef<str>>(args: &[S]) -> bool {
+    !launched_at_login(args.iter().map(AsRef::as_ref))
+        || args.iter().any(|a| a.as_ref() == SHOW_STATUS_ARG)
 }
 
 /// Writes the Run key value for the current executable. Idempotent: it
@@ -306,6 +316,20 @@ mod tests {
             run_command(exe),
             r#""C:\Users\some one\AppData\Local\626labs-agent\agent.exe" --autostart"#
         );
+    }
+
+    #[test]
+    fn a_login_start_shows_no_window_unless_a_restart_asks() {
+        assert!(shows_window(&["agent"]));
+        assert!(!shows_window(&["agent", "--autostart"]));
+        assert!(shows_window(&["agent", "--autostart", "--show-status"]));
+        assert!(shows_window(&[
+            "agent",
+            "--after-restart",
+            "--autostart",
+            "--show-status"
+        ]));
+        assert_eq!(SHOW_STATUS_ARG, "--show-status");
     }
 
     #[test]

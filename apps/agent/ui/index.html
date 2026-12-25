@@ -28,6 +28,24 @@
           </div>
           <p id="lane-msg" class="help" role="status" hidden></p>
         </div>
+        <div id="wall" class="card" hidden>
+          <p id="wall-state" role="status"></p>
+          <div class="actions">
+            <button id="wall-switch" type="button" class="quiet" hidden></button>
+          </div>
+          <div id="wall-ask" hidden>
+            <div id="wall-caution" hidden>
+              <p>Do not connect a machine that belongs to an employer.</p>
+              <p>While you work for an employer on this machine, keep the wall up.</p>
+            </div>
+            <p id="wall-question"></p>
+            <div class="actions">
+              <button id="wall-no" type="button" class="quiet">Cancel</button>
+              <button id="wall-yes" type="button" class="quiet"></button>
+            </div>
+          </div>
+          <p id="wall-note" class="help" role="alert" hidden></p>
+        </div>
         <p id="enroll-text">Checking enrollment.</p>
         <p id="lane-text" role="status" hidden></p>
         <p id="conn-text" hidden></p>

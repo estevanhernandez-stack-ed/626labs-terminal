@@ -12,6 +12,12 @@
 # what kind of app the Agent is: a menu bar app with no Dock icon is a
 # "UIElement".
 #
+# --restart is a run of its own: the Agent calls the real restart of the lane
+# switch once, with the lane unchanged, and the new process writes the result
+# (with "restarted": true). No second start by hand. The lane file must be the
+# same file with the same bytes afterwards, and both processes gone. The menu
+# bar item shows twice.
+#
 # --bundle <path to .app> makes no build: it starts the program of the helper
 # app inside that bundle (scripts/build-mac.sh --debug makes one), and the
 # result must name the bundle and its Terminal.
@@ -20,14 +26,16 @@
 set -euo pipefail
 
 app=""
+restart=""
 case "$#:${1-}" in
   0:) ;;
+  1:--restart) restart=1 ;;
   2:--bundle)
     # Before the cd below, so a relative path is read from here.
     app="$(cd "$2" && pwd -P)" || exit 2
     ;;
   *)
-    echo "smoke: the only argument is --bundle <path to .app>." >&2
+    echo "smoke: the only arguments are --restart, or --bundle <path to .app>." >&2
     exit 2
     ;;
 esac
@@ -66,6 +74,12 @@ finish() {
   if [ -n "$second" ]; then
     kill -9 "$second" 2>/dev/null || true
   fi
+  # The process that a restart started, if it is still there and is the Agent.
+  local new
+  new="$(cat "$work/out/smoke.json.second" 2>/dev/null || true)"
+  if [[ "$new" =~ ^[0-9]+$ ]] && [ "$(ps -o comm= -p "$new" 2>/dev/null || true)" = "$bin" ]; then
+    kill -9 "$new" 2>/dev/null || true
+  fi
   rm -rf "/tmp/626-agent-smoke.${tag:?}"
 }
 trap finish EXIT
@@ -84,10 +98,19 @@ if [ "$(cat "$home/.626labs/agent/lane.json")" != "$lane_text" ]; then
   echo "smoke: the lane file was not written. Nothing was started." >&2
   exit 1
 fi
+# Its file number and time of change: a rewrite would change them.
+lane_file="$home/.626labs/agent/lane.json"
+lane_stat="$(stat -f '%i %Fm %z' "$lane_file")"
 
+if [ -n "$restart" ]; then
+  mode=(LABS_AGENT_SMOKE_RESTART=1)
+else
+  mode=(LABS_AGENT_SMOKE_SECOND=1)
+fi
 launch=(env -u ZDOTDIR -u BASH_ENV -u ENV -u XDG_CONFIG_HOME -u XDG_DATA_HOME
+  -u LABS_AGENT_SMOKE_RESTART -u LABS_AGENT_SMOKE_SECOND
   HOME="$home" CFFIXED_USER_HOME="$home"
-  LABS_AGENT_SMOKE_OUT="$out" LABS_AGENT_SMOKE_SECOND=1
+  LABS_AGENT_SMOKE_OUT="$out" "${mode[@]}"
   "$bin")
 "${launch[@]}" &
 pid=$!
@@ -96,8 +119,23 @@ first="$pid"
 front=0
 samples=0
 kind=""
+new=""
+new_front=""
 end=$((SECONDS + 30))
-while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$end" ]; do
+[ -z "$restart" ] || end=$((SECONDS + 45))
+# The Agent that was started, and after a restart the process it started.
+running() {
+  kill -0 "$pid" 2>/dev/null && return 0
+  [ -n "$restart" ] || return 1
+  # The old one ends a moment before the new one says its id.
+  new="$(cat "$out.second" 2>/dev/null || true)"
+  if [[ "$new" =~ ^[0-9]+$ ]]; then
+    kill -0 "$new" 2>/dev/null
+  else
+    [ ! -f "$out" ] && [ -f "$out.restarted" ]
+  fi
+}
+while running && [ "$SECONDS" -lt "$end" ]; do
   # The process of the app in front. Older systems answer "pid"=123; macOS 27
   # answers with several lines, one of them `pid = 123`. No answer is no
   # sample, and a run with no sample fails below.
@@ -109,6 +147,21 @@ while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$end" ]; do
       [ "$(ps -o comm= -p "$now" 2>/dev/null || true)" = "$bin" ]; then
       front=$((front + 1))
     fi
+  fi
+  if [ -n "$restart" ]; then
+    # Ask what each process is, while it is there.
+    for p in "$first" "$new"; do
+      [[ "$p" =~ ^[0-9]+$ ]] || continue
+      asn="$(lsappinfo find "pid=$p" 2>/dev/null || true)"
+      [ -n "$asn" ] || continue
+      said="$(lsappinfo info -only ApplicationType "$asn" 2>/dev/null |
+        sed -nE 's/.*(ApplicationType"|type) *= *"([A-Za-z]+)".*/\2/p' | head -1 || true)"
+      if [ "$p" = "$first" ]; then
+        kind="${said:-$kind}"
+      else
+        new_front="${said:-$new_front}"
+      fi
+    done
   fi
   # The Agent says that its set-up is done: ask what it is, then start it again.
   if [ -z "$second" ] && [ -f "$out.waiting" ]; then
@@ -149,6 +202,14 @@ fi
 status=0
 wait "$pid" || status=$?
 pid=""
+if [ -n "$restart" ]; then
+  new="$(cat "$out.second" 2>/dev/null || true)"
+  # The new process ends itself once its result is written.
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    [[ "$new" =~ ^[0-9]+$ ]] && kill -0 "$new" 2>/dev/null || break
+    sleep 0.25
+  done
+fi
 
 if [ ! -f "$out" ]; then
   echo "smoke: no result (exit $status). An Agent that is already running takes the launch over: quit it and run this again." >&2
@@ -175,10 +236,29 @@ check "the result says ok (exit $status)" \
   test "$status" -eq 0 -a "$(grep -c '^  "ok": true,$' "$out" || true)" = 1
 check "the front app was read ($samples samples)" test "$samples" -gt 0
 check "the system calls it a menu bar app (${kind:-no answer})" test "$kind" = UIElement
-check "the second launch handed over and exited ($second_status)" test "$second_status" = 0
+has() { grep -qF -- "  $1" "$out"; }
+if [ -n "$restart" ]; then
+  check "the new process wrote the result: restarted" has '"restarted": true,'
+  check "its lane is local" has '"lane": "local",'
+  ids="$(sed -n '/^  "menu": \[$/,/^  \],$/p' "$out" | grep -c '^    "' || true)"
+  check "the menu has 14 entries ($ids)" test "$ids" = 14
+  check "it has the lane line" has '"laneState": "Wall up: local only",'
+  check "it has the switch" has '"laneSwitch": "Take the wall down (connect to the Lab)…",'
+  check "the old process was gone before the new one built" has '"oldGone": true,'
+  check "the pipe socket is bound again" has '"socketNew": true,'
+  check "the Status view was asked for" has '"showStatusAsked": true'
+  check "no host can be contacted" has '"hosts": [],'
+  check "the new process is a menu bar app (${new_front:-no answer})" test "$new_front" = UIElement
+  check "the lane file has the same bytes" test "$(cat "$lane_file")" = "$lane_text"
+  check "and was not written ($lane_stat)" test "$(stat -f '%i %Fm %z' "$lane_file")" = "$lane_stat"
+  new_is_other() { [[ "$new" =~ ^[0-9]+$ ]] && [ "$new" != "$first" ] && has "\"pid\": $new,"; }
+  check "it is another process ($first then $new)" new_is_other
+  check "the new process is gone" gone "${new:-0}"
+else
+  check "the second launch handed over and exited ($second_status)" test "$second_status" = 0
+fi
 check "the idle time is a number, 0 or more" \
   test "$(grep -cE '^  "idleSeconds": [0-9]+,$' "$out" || true)" = 1
-has() { grep -qF -- "  $1" "$out"; }
 check "a debug build does not update" has '"updater": "off: dev build",'
 check "the person was not asked about notifications" has '  "asked": false,'
 check "no notification was posted" has '  "posted": 0'

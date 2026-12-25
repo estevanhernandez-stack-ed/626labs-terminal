@@ -59,6 +59,7 @@ pub mod startup;
 pub mod timed;
 pub mod tray;
 pub mod updater;
+pub mod wall;
 
 use activity_log::{ActivityLog, Event, DEFAULT_KEEP, DEFAULT_MAX_BYTES};
 use std::path::{Path, PathBuf};
@@ -821,11 +822,38 @@ fn choose_lane(
     choice: lane::Choice,
     window: tauri::WebviewWindow,
     chooser: State<'_, lane::Chooser>,
+    app: AppHandle,
 ) -> Result<lane::LaneView, String> {
     if window.label() != "main" {
         return Err("Only the Status view can choose the lane.".into());
     }
-    chooser.record_choice(choice).map_err(str::to_owned)
+    let view = chooser.record_choice(choice).map_err(str::to_owned)?;
+    if let Some(switch) = app.try_state::<Arc<lane::Switch>>() {
+        tray::set_lane(&app, switch.shown(view));
+    }
+    Ok(view)
+}
+
+/// What the Status view shows of the wall, and its question.
+#[tauri::command]
+fn wall_status(app: AppHandle) -> Option<wall::WallView> {
+    wall::status(&app)
+}
+
+/// A click on the lane switch or on its question in the Status view. Only the
+/// main window may ask, and the page asks only for a person's click
+/// (`ui/lane.js`).
+#[tauri::command]
+fn switch_lane(
+    click: lane::Click,
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Only the Status view can switch the lane.".into());
+    }
+    wall::press(&app, click);
+    Ok(())
 }
 
 /// The real key store and the real Lab transports, made for the Lab lane
@@ -939,10 +967,20 @@ fn start_pipe(app: &tauri::App) {
 }
 
 pub fn run() {
-    let at_login = startup::launched_at_login(std::env::args());
-    // Before anything is built: a smoke run stops here unless the lane is local.
+    let args: Vec<String> = std::env::args().collect();
+    let show = startup::shows_window(&args);
     #[cfg(target_os = "macos")]
-    let at_login = smoke_start() || at_login;
+    let at_login = startup::launched_at_login(&args);
+    // Before anything is built: a smoke run stops here unless the lane is local.
+    // It starts as a login start does and shows no window.
+    #[cfg(target_os = "macos")]
+    let (at_login, show) = if smoke_start() {
+        (true, false)
+    } else {
+        (at_login, show)
+    };
+    // A restart of the Agent: the old process is gone before anything is built.
+    wall::wait_for_old(&args);
 
     let builder = tauri::Builder::default()
         // A second launch exits and brings the first instance forward.
@@ -996,7 +1034,12 @@ pub fn run() {
                 let lane = lane::at_start(&home);
                 app.manage(lane);
                 app.manage(lane::Chooser::new(lane, home.clone()));
-                let flows = lane::flows(lane, &home, start_parts(lane), Some(Arc::clone(&log)));
+                // Shut when the person puts the wall up: from then on nothing
+                // in this process reaches the Lab.
+                let shut = lane::Wall::default();
+                app.manage(Arc::new(lane::Switch::new(home.clone(), shut.clone())));
+                let parts = start_parts(lane).behind(&shut);
+                let flows = lane::flows(lane, &home, parts, Some(Arc::clone(&log)));
                 app.manage(flows.line);
                 app.manage(flows.pair);
                 app.manage(flows.answers);
@@ -1047,7 +1090,7 @@ pub fn run() {
                 Some(home) => connect(app.handle(), &home),
                 None => tray::set_status(app.handle(), "Not enrolled"),
             }
-            if !at_login {
+            if show {
                 tray::show_view(app.handle(), tray::View::Status);
             }
             #[cfg(all(debug_assertions, target_os = "macos"))]
@@ -1095,7 +1138,9 @@ pub fn run() {
             pair_cancel,
             pair_confirm,
             lane_status,
-            choose_lane
+            choose_lane,
+            wall_status,
+            switch_lane
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
