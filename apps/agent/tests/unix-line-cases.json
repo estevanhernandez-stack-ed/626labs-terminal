@@ -22,7 +22,13 @@
   {"unit": "ls !(a)", "times": 1, "refused": null},
   {"unit": "grep '^ab' file", "times": 1, "refused": null},
   {"unit": "printf 'approve-%s\\n' 626", "times": 1, "refused": null},
-  {"unit": "echo '\u65e5 \u2014'", "times": 1, "refused": null},
+  {"unit": "echo '\u65e5 \u2014'", "times": 1, "refused": "NotAscii"},
   {"unit": "echo 'wow! x'", "times": 1, "refused": null},
-  {"unit": "a", "times": 1023, "refused": null}
+  {"unit": "a", "times": 1023, "refused": null},
+  {"unit": "echo a\u00a0b", "times": 1, "refused": "NotAscii"},
+  {"unit": "echo 'caf\u00e9'", "times": 1, "refused": "NotAscii"},
+  {"unit": "echo \ud83d\ude00", "times": 1, "refused": "NotAscii"},
+  {"unit": "echo '\u2019'", "times": 1, "refused": "NotAscii"},
+  {"unit": "./dump 'x\u00a0\u00a0\u00a0touch CANARY #'", "times": 1, "refused": "NotAscii"},
+  {"unit": "echo 'a~b' \\{ \\} `true`", "times": 1, "refused": null}
 ]

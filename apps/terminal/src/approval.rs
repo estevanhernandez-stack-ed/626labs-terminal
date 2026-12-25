@@ -1112,6 +1112,8 @@ mod tests {
             "echo !?abc",
             "echo !-1",
             "^ls^rm",
+            "echo '\u{65e5} \u{2014}'",
+            "echo a\u{a0}b",
             "  ^ls^rm",
             &format!("{long}a"),
             &wide,
@@ -1132,7 +1134,6 @@ mod tests {
             "ls !(a)",
             "grep '^ab' file",
             "printf 'approve-%s\\n' 626",
-            "echo '\u{65e5} \u{2014}'",
             &long,
         ] {
             assert_eq!(check_command(good), Ok(()), "{good:?}");
@@ -1164,9 +1165,14 @@ mod tests {
 
     #[test]
     fn the_bar_shows_the_very_text_that_is_handed_out() {
+        #[cfg(windows)]
+        let odd = "echo \u{e9}\u{a0}\u{430} \u{1F600}";
+        // A Unix build types ASCII only.
+        #[cfg(unix)]
+        let odd = "echo '~^{}' \\ `x` $y";
         for text in [
             "  git   status  ",
-            "echo \u{e9}\u{a0}\u{430} \u{1F600}",
+            odd,
             &format!("echo {}", "x".repeat(900)),
         ] {
             let mut m = Machine::default();

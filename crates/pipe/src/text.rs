@@ -41,6 +41,7 @@ pub const MAX_UNIX_LINE_BYTES: usize = 1023;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellChange {
     TooLong,
+    NotAscii,
     Tab,
     Caret,
     History,
@@ -52,6 +53,9 @@ impl ShellChange {
     pub fn words(self) -> &'static str {
         match self {
             Self::TooLong => "the command is over 1023 bytes and the terminal would cut it",
+            Self::NotAscii => {
+                "the command has a character outside ASCII, which a key binding of the shell could change"
+            }
             Self::Tab => "the command has a tab that the shell would use to complete a name",
             Self::Caret => {
                 "the command starts with a `^` that zsh and bash read as a change to the last command"
@@ -68,10 +72,18 @@ impl ShellChange {
 /// no quoting), and a long line is cut. PowerShell has none of these but the
 /// tab, which the Agent refuses for both. The Agent asks before it proposes
 /// and the Terminal asks before it shows the bar.
+///
+/// Only ASCII is typed. A byte above 127 can be a key of the person's (zsh
+/// with `bindkey -m`, bash with `convert-meta` or in a `C` locale): it moves
+/// the cursor, so that the rest of a quoted value lands outside its quotes
+/// and runs.
 #[cfg(unix)]
 pub fn runs_as_shown(command: &str) -> Result<(), ShellChange> {
     if command.len() > MAX_UNIX_LINE_BYTES {
         return Err(ShellChange::TooLong);
+    }
+    if !command.is_ascii() {
+        return Err(ShellChange::NotAscii);
     }
     if command.contains('\t') {
         return Err(ShellChange::Tab);

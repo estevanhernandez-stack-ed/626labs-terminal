@@ -40,10 +40,8 @@
 //! read, as on Windows.
 //!
 //! The line is typed, so the key bindings of the person's shell act on it
-//! before the shell reads a quote. With `bindkey -m` in zsh, or `convert-meta`
-//! on or the `C` locale in bash, a byte above 127 edits the line, and no
-//! quoting stops that (`apps/terminal/src/pty/unix_tests.rs` pins it, the
-//! guide warns of it).
+//! before the shell reads a quote. A byte above 127 can be such a key and no
+//! quoting stops it, so a line with one is refused (`pipe::text`).
 //!
 //! A program that runs its arguments as code is beyond these rules (`sh -c`,
 //! `ssh`, `osascript -e`, `python -c`, `eval` inside a script of the owner):
@@ -768,6 +766,22 @@ mod tests {
             ("!x", RenderRefusal::Shell(ShellChange::History)),
             ("!!", RenderRefusal::Shell(ShellChange::History)),
             ("wow!x", RenderRefusal::Shell(ShellChange::History)),
+            // Only ASCII is typed: see `pipe::text::runs_as_shown`.
+            ("a\u{a0}b", RenderRefusal::Shell(ShellChange::NotAscii)),
+            ("caf\u{e9}", RenderRefusal::Shell(ShellChange::NotAscii)),
+            ("\u{1F600}", RenderRefusal::Shell(ShellChange::NotAscii)),
+            (
+                "\u{2019}; touch CANARY \u{2019}",
+                RenderRefusal::Shell(ShellChange::NotAscii),
+            ),
+            (
+                "\u{201C}quoted\u{201D}",
+                RenderRefusal::Shell(ShellChange::NotAscii),
+            ),
+            (
+                "x\u{a0}\u{a0}\u{a0}touch CANARY #",
+                RenderRefusal::Shell(ShellChange::NotAscii),
+            ),
         ] {
             assert_eq!(two(value, "b"), Err(why), "{value:?}");
         }
@@ -775,7 +789,7 @@ mod tests {
             .words()
             .contains('!'));
         // A line over 1023 bytes, from values that are each allowed.
-        let wide = "\u{1F600}".repeat(200);
+        let wide = "'".repeat(200);
         assert_eq!(
             two(&wide, &wide),
             Err(RenderRefusal::Shell(ShellChange::TooLong))
@@ -804,7 +818,7 @@ mod tests {
     fn random_values_reach_the_program_unchanged() {
         const ALPHABET: [char; 26] = [
             '\'', '"', '\\', '$', '`', ';', '|', '&', ' ', '*', '#', '~', '=', '{', '}', '(', ')',
-            '<', '>', '?', '[', 'a', 'b', 'x', '\u{e9}', '\u{2019}',
+            '<', '>', '?', '[', 'a', 'b', 'x', '%', '^',
         ];
         const LINES: usize = 400;
         // A fixed seed: a failure comes back.
@@ -1207,6 +1221,7 @@ mod tests {
     fn the_new_refusal_words_are_fixed() {
         for why in [
             ShellChange::TooLong,
+            ShellChange::NotAscii,
             ShellChange::Tab,
             ShellChange::Caret,
             ShellChange::History,

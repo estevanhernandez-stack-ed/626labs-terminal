@@ -344,7 +344,7 @@ fn closing_every_tab_ends_each_group_even_when_it_ignores_the_hangup() {
 // agent_link.rs).
 
 use crate::agent_link::send_line;
-use crate::approval::{Machine, ProposeIn, ProposeOutcome};
+use crate::approval::{check_command, Machine, ProposeIn, ProposeOutcome, Reason};
 use std::sync::Arc;
 
 const NOW: u64 = 1_000;
@@ -450,7 +450,7 @@ fn run_approved(m: &mut Machine, id: &str, command: &str) -> Option<(u32, String
 #[test]
 fn nothing_reaches_the_pty_before_the_approval() {
     let rec = Recorder::new("approve");
-    let command = "  npm   test  --grep \"\u{e9} ! x\"  ";
+    let command = "  npm   test  --grep \"~ ! x\"  ";
     let mut m = Machine::default();
     assert!(matches!(
         propose(&mut m, "a", command),
@@ -885,22 +885,149 @@ fn a_global_alias_changes_an_unquoted_word_and_not_a_quoted_one() {
     assert_eq!(dumped(&real, line), [&b"changed"[..], b"Q"]);
 }
 
-/// What no quoting covers, pinned so that it is seen: a line that is typed
-/// into a shell goes through its key bindings. With `bindkey -m` in the
-/// person's zsh, a byte above 127 is a Meta key. U+00A0 then moves the cursor,
-/// the rest of the value lands before the opening quote, and it runs. The same
-/// holds for a proposed command. A change that closes this turns the assert
-/// around.
+/// The value that moves the cursor where a byte above 127 is a key: U+00A0 is
+/// the bytes C2 A0, and C2 is then Meta-B.
+const META_PAYLOAD: &str = "./dump 'x\u{a0}\u{a0}\u{a0}touch CANARY #'";
+
 #[test]
-fn a_meta_key_binding_of_the_person_lets_a_value_move_the_cursor() {
-    let real = quoting_tab("meta-zsh", "/bin/zsh", "zsh");
-    send_line(&real.sessions, TAB, "bindkey -m 2> /dev/null").unwrap();
-    let line = "./dump 'x\u{a0}\u{a0}\u{a0}touch CANARY #'";
-    send_line(&real.sessions, TAB, line).unwrap();
-    let canary = real.home.join("CANARY");
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !canary.exists() {
-        assert!(Instant::now() < deadline, "the value did not run");
-        let _ = real.output.recv_timeout(Duration::from_millis(5));
+fn a_line_that_a_meta_key_binding_would_change_is_refused_before_a_shell() {
+    assert_eq!(check_command(META_PAYLOAD), Err(Reason::BadCommand));
+}
+
+/// Why only ASCII is typed. This writes past the gate on purpose: with
+/// `bindkey -m` in zsh, or `convert-meta` in bash, the payload moves the
+/// cursor, the rest of the value lands before the opening quote, and it runs.
+/// The canary is a file in the test's own temp home.
+#[test]
+fn why_only_ascii_is_typed_a_meta_key_runs_part_of_a_quoted_value() {
+    for (tag, shell, id, setup) in [
+        ("meta-zsh", "/bin/zsh", "zsh", "bindkey -m 2> /dev/null"),
+        (
+            "meta-bash",
+            "/bin/bash",
+            "bash",
+            "bind 'set convert-meta on'",
+        ),
+    ] {
+        let real = quoting_tab(tag, shell, id);
+        send_line(&real.sessions, TAB, setup).unwrap();
+        send_line(&real.sessions, TAB, META_PAYLOAD).unwrap();
+        let canary = real.home.join("CANARY");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !canary.exists() {
+            assert!(Instant::now() < deadline, "{shell}: the value did not run");
+            let _ = real.output.recv_timeout(Duration::from_millis(5));
+        }
     }
+}
+
+fn single_quoted(value: &str) -> String {
+    format!("'{}'", value.replace('\'', r"'\''"))
+}
+
+/// Lines that type every printable ASCII character, and every pair of them,
+/// inside a quoted value and outside quotes, each with the arguments that
+/// the program must get.
+fn every_printable_line() -> Vec<(String, Vec<String>)> {
+    let printable: Vec<char> = (' '..='~').collect();
+    assert_eq!(printable.len(), 95);
+    let mut lines = Vec::new();
+    for &c in &printable {
+        let (twice, once) = (format!("a{c}{c}b"), c.to_string());
+        let line = format!("./dump {} {}", single_quoted(&twice), single_quoted(&once));
+        lines.push((line, vec![twice, once]));
+        // Outside quotes a character that the shell reads as syntax has a
+        // backslash before it.
+        let typed = if c.is_ascii_alphanumeric() || "%+,-./:@_]".contains(c) {
+            c.to_string()
+        } else {
+            format!("\\{c}")
+        };
+        let line = format!("./dump x{typed}{typed}y {typed}");
+        lines.push((line, vec![format!("x{c}{c}y"), c.to_string()]));
+    }
+    // What the gate allows of `!`, and the characters that need no backslash
+    // inside a word.
+    for (line, args) in [
+        ("./dump ! x!", ["!", "x!"]),
+        ("./dump 'a! b' '!='", ["a! b", "!="]),
+        ("./dump x^~#={}y a=~b", ["x^~#={}y", "a=~b"]),
+    ] {
+        lines.push((line.to_owned(), args.map(str::to_owned).to_vec()));
+    }
+    // Every pair, so that no sequence of two keys is left out. A `!` stands
+    // only before what the gate allows after it.
+    let mut pairs = String::new();
+    for &a in &printable {
+        for &b in &printable {
+            if a == '!' && !" =(".contains(b) {
+                continue;
+            }
+            pairs.extend([a, b, ' ']);
+            if pairs.len() >= 600 {
+                let value = std::mem::take(&mut pairs);
+                let line = format!("./dump {} z", single_quoted(&value));
+                lines.push((line, vec![value, "z".to_owned()]));
+            }
+        }
+    }
+    let line = format!("./dump {} z", single_quoted(&pairs));
+    lines.push((line, vec![pairs, "z".to_owned()]));
+    lines
+}
+
+#[test]
+fn every_printable_ascii_character_arrives_unchanged_under_each_key_map() {
+    // The gate takes every line but those that pair a `!` with a character
+    // that history reads.
+    let (lines, refused): (Vec<_>, Vec<_>) = every_printable_line()
+        .into_iter()
+        .partition(|(line, _)| check_command(line).is_ok());
+    let refused: Vec<&str> = refused.iter().map(|(line, _)| line.as_str()).collect();
+    assert_eq!(refused, [r"./dump 'a!!b' '!'", r"./dump x\!\!y \!"]);
+    assert!(lines.len() > 200, "{}", lines.len());
+    std::thread::scope(|scope| {
+        for (tag, shell, id, setup) in [
+            ("ascii-zsh", "/bin/zsh", "zsh", "bindkey -e"),
+            ("ascii-zsh-vi", "/bin/zsh", "zsh", "bindkey -v"),
+            (
+                "ascii-zsh-meta",
+                "/bin/zsh",
+                "zsh",
+                "bindkey -m 2> /dev/null",
+            ),
+            (
+                "ascii-zsh-magic",
+                "/bin/zsh",
+                "zsh",
+                "bindkey ' ' magic-space",
+            ),
+            ("ascii-bash", "/bin/bash", "bash", "set -o emacs"),
+            ("ascii-bash-vi", "/bin/bash", "bash", "set -o vi"),
+            (
+                "ascii-bash-meta",
+                "/bin/bash",
+                "bash",
+                "bind 'set convert-meta on'",
+            ),
+            (
+                "ascii-bash-magic",
+                "/bin/bash",
+                "bash",
+                "bind 'Space: magic-space'",
+            ),
+        ] {
+            let lines = &lines;
+            scope.spawn(move || {
+                let real = quoting_tab(tag, shell, id);
+                send_line(&real.sessions, TAB, setup).unwrap();
+                for (line, args) in lines {
+                    send_line(&real.sessions, TAB, line).unwrap();
+                    let wanted: Vec<Vec<u8>> =
+                        args.iter().map(|a| a.clone().into_bytes()).collect();
+                    assert_eq!(dumped(&real, line), wanted, "{tag}: {line:?}");
+                }
+            });
+        }
+    });
 }

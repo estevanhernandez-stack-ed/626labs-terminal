@@ -1340,6 +1340,11 @@ mod tests {
             ("echo !!", "from history"),
             ("echo 'wow!x'", "from history"),
             ("^ls^rm", "starts with a `^`"),
+            ("echo 'caf\u{e9}'", "outside ASCII"),
+            (
+                "./dump 'x\u{a0}\u{a0}\u{a0}touch CANARY #'",
+                "outside ASCII",
+            ),
         ] {
             let reply = run_cmd(&r, "c1", bad);
             assert_eq!(reply.outcome, Outcome::Refused, "{bad:?}");
@@ -1528,19 +1533,26 @@ mod tests {
     fn a_recipe_value_that_a_mac_shell_would_change_is_refused_with_the_cause() {
         let r = rig();
         save_recipe(&r, recipe(&r, "echo {msg}", vec![text_param("msg")]));
-        let reply = run_recipe_cmd(
-            &r,
-            "c1",
-            json!({ "name": "build", "params": { "msg": "wow!x" } }),
-        );
-        assert_eq!(reply.outcome, Outcome::Refused);
-        assert!(
-            reply
-                .response
-                .contains("`!` that zsh or bash would replace from history"),
-            "{}",
-            reply.response
-        );
+        for (id, value, why) in [
+            (
+                "c1",
+                "wow!x",
+                "`!` that zsh or bash would replace from history",
+            ),
+            (
+                "c2",
+                "it\u{2019}s",
+                "a character outside ASCII, which a key binding of the shell could change",
+            ),
+        ] {
+            let reply = run_recipe_cmd(
+                &r,
+                id,
+                json!({ "name": "build", "params": { "msg": value } }),
+            );
+            assert_eq!(reply.outcome, Outcome::Refused);
+            assert!(reply.response.contains(why), "{}", reply.response);
+        }
         assert!(r.terminal.sent().is_empty());
         assert_eq!(*r.terminal.ensures.lock().unwrap(), 0);
     }

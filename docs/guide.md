@@ -101,12 +101,15 @@ On macOS, the Agent refuses a text value when it:
 
 - holds a line end, a tab, a zero byte or another control character;
 - holds an invisible or text-direction character;
+- holds a character outside plain ASCII, such as an accented letter, a curly quote or an emoji;
 - starts with a hyphen or a long dash;
 - holds more than 200 characters;
 - has a `!` before anything but a space, `=`, `(` or the end, because zsh and bash read it as history;
 - makes the command longer than 1023 bytes, because the terminal would cut it.
 
-The `!`, tab and 1023-byte rules also apply to a command that an AI agent proposes.
+On macOS, a proposed command and a recipe's command line are plain ASCII only. The command is typed into your shell, and a key binding can act on any other character and run part of the text.
+
+The ASCII, `!`, tab and 1023-byte rules also apply to a command that an AI agent proposes.
 
 On macOS, a command with a text parameter must be plain. The form refuses it and shows the reason when:
 
@@ -115,8 +118,6 @@ On macOS, a command with a text parameter must be plain. The form refuses it and
 - a text parameter goes to a shell command that can run its argument, such as `printf`, `test`, `[`, `eval`, `read`, `export` or `exit`. Call a program by its path instead, such as `/usr/bin/printf`;
 - the command uses a form that the Agent does not read: `<<`, `$'`, `((`, `[[`, a `#` comment, or a `{` or `}` that touches a word;
 - a text parameter follows `sudo`, `env`, `nice`, `exec` or `doas` with an option. Write the command without the option.
-
-**Warning:** on macOS, do not take text from a sender if your zsh start files run `bindkey -m`. The command is typed into your shell, so your key bindings act on it. With `bindkey -m`, a letter outside plain ASCII can move the cursor, and part of the text can then run as a command. This holds for a recipe value and for a proposed command. The bar does not show the change. The same is true of bash with `convert-meta` on or with the `C` locale.
 
 **Warning:** give no text parameter to a program that runs its argument as code, such as `sh -c`, `zsh -c`, `ssh`, `osascript -e` or `python3 -c`. The sender's text becomes code there, and quoting cannot stop it. The same is true of such programs on Windows.
 
@@ -196,6 +197,7 @@ The magenta and teal marks need one Claude Code setting, which you set once. In 
 | Limit | What to do |
 |---|---|
 | The task text holds 200 characters. | Write a short, complete task. |
+| On macOS the task text is plain ASCII only. | Ask the AI agent for straight quotes and hyphens. |
 | Each tab needs its own approval. | 5 tasks are 5 approvals. The bar offers no timed approval for this recipe. |
 | One request waits at a time, and 3 a minute at most. | The AI agent sends a task, waits for your answer, then sends the next. 5 tasks take 1 minute or more. |
 | One recipe opens one folder. | Make a recipe for each repo. |
