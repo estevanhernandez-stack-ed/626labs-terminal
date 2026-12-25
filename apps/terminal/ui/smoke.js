@@ -739,6 +739,50 @@
     });
   }
 
+  // ---- A closed Claude tab (resume.rs). Rust puts one in the list in
+  // memory. No step resumes it: that takes a person's click.
+
+  function resumeListStep() {
+    if (!window.Keys.isMac()) return skipped("for macOS");
+    return invoke("smoke_closed_session").then(function (folder) {
+      var button = document.getElementById("closed-tabs");
+      var list = document.getElementById("closed-list");
+      function row() {
+        return list.querySelector(".closed-row");
+      }
+      page.refreshClosed();
+      return until(row, 5000).then(function (came) {
+        if (!came) return failed("no entry in the list");
+        button.click();
+        var name = row().querySelector(".closed-name").textContent;
+        var meta = row().querySelector(".closed-meta").textContent;
+        var resume = row().querySelector("button");
+        var said = row().textContent + button.textContent;
+        var folderName = lastPart(folder);
+        if (name !== "Smoke session" || meta.indexOf(folderName + " ") !== 0) {
+          return failed("the entry shows " + JSON.stringify(name) + ", " + JSON.stringify(meta));
+        }
+        if (said.indexOf("/") !== -1) return failed("the entry shows a path: " + said);
+        if (resume.textContent !== "Resume") return failed("the button says " + resume.textContent);
+        var tabs = page.tabs().length;
+        resume.click();
+        resume.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+        return pause(1500).then(function () {
+          var after = page.tabs().length;
+          var kept = !!row() && row().contains(resume) && !resume.disabled;
+          button.click();
+          // Takes the entry out again, for the steps that follow.
+          row().querySelector(".closed-forget").click();
+          if (after !== tabs) return failed("a scripted click opened a tab");
+          if (!kept) return failed("the entry went, or its button is off");
+          return passed(
+            "Smoke session in " + folderName + ", no path; a scripted click opened no tab and kept the entry"
+          );
+        });
+      });
+    });
+  }
+
   // ---- The window's keys (keys.js).
 
   // One row: the event's type, its modifiers (c Ctrl, s Shift, a Alt,
@@ -1192,6 +1236,9 @@
       })
       .then(function () {
         return step("result-marks", onFirst(resultStep));
+      })
+      .then(function () {
+        return step("resume-list", onFirst(resumeListStep));
       })
       .then(function () {
         return step("tab-count", onFirst(countStep));

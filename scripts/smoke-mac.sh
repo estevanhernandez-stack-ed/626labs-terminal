@@ -255,6 +255,11 @@ if ! grep -qF -- '"detail": "exit 0, output result-626; the forged marks did not
   echo "smoke: failed: the result marks step did not report." >&2
   exit 1
 fi
+# A closed Claude tab is in the list, and a script cannot resume it.
+if ! grep -qF -- '"detail": "Smoke session in proj-626, no path; a scripted click opened no tab' "$out"; then
+  echo "smoke: failed: the resume-list step did not report." >&2
+  exit 1
+fi
 # No Agent runs here: the link is down, and the Terminal made no Agent folder.
 if ! grep -qF -- '"detail": "link down; no Agent folder"' "$out"; then
   echo "smoke: failed: the agent-link step did not report." >&2

@@ -327,6 +327,34 @@ pub fn smoke_result_tab(
     Ok(ResultTab { spawned, nonce })
 }
 
+/// The id of the run's one closed session.
+const CLOSED_ID: &str = "00000000-0000-4000-8000-000000000626";
+
+/// Puts one closed Claude session in the list, in memory, for the first
+/// tab's folder, and answers with that folder. It goes in as an approved
+/// line does, under a tab number that no tab has. Nothing is written to a
+/// file or to a shell.
+#[tauri::command]
+pub fn smoke_closed_session(
+    startup: tauri::State<'_, crate::Startup>,
+    resumes: tauri::State<'_, crate::resume::Resumes>,
+) -> Result<String, String> {
+    let folder = smoke::first_folder(&startup)?
+        .to_string_lossy()
+        .into_owned();
+    let line =
+        format!("claude --session-id {CLOSED_ID} --permission-mode plan 'it'\\''s the smoke task'");
+    let kept = resumes.with(|s| {
+        let kept = s.on_started(u32::MAX, &folder, &line, approval::now_ms());
+        s.on_named(u32::MAX, "Smoke session");
+        (kept, false)
+    });
+    match kept {
+        Some(true) => Ok(folder),
+        _ => Err("The session was not kept.".to_owned()),
+    }
+}
+
 /// Reads the request. It changes nothing.
 #[tauri::command]
 pub fn smoke_request(app: tauri::AppHandle) -> Result<Request, String> {

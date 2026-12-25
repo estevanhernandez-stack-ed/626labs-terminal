@@ -278,7 +278,8 @@ fn open_tab(app: &AppHandle, id: &str, folder: &std::path::Path) -> Result<u32, 
 /// Where an approved command is written to a shell: the command and a
 /// carriage return, in one write. Callers pass only what `on_run_approved`
 /// or `on_timed_run` produced. The one other writer of a command is
-/// `tab_resume` in main.rs, which writes fixed text and a checked id.
+/// `tab_resume` in main.rs, which writes fixed text and a checked id with
+/// `send_line`.
 fn run_in_tab(app: &AppHandle, tab: u32, command: &str) {
     if send_line(&app.state::<Sessions>(), tab, command).is_err() {
         notice(app, "An approved command could not be sent to its tab.");
@@ -504,15 +505,16 @@ mod tests {
         assert!(open.contains(".unwrap_or_else(||crate::pty::approval_args(shell));"));
 
         let main = code(include_str!("main.rs"));
-        assert_eq!(main.matches(".write(").count(), 3);
+        assert_eq!(main.matches(".write(").count(), 2);
         for write in [
-            "sessions.write(spawned.id,line.as_bytes())",
             "sessions.write(id,data.as_bytes())",
             ".write(id,made.text.as_bytes())",
         ] {
             assert!(main.contains(write), "{write}");
         }
-        assert!(!main.contains("send_line"));
+        // Resume's line, which is fixed text.
+        assert_eq!(main.matches("send_line(").count(), 1);
+        assert!(main.contains("agent_link::send_line(&sessions,spawned.id,&command)"));
     }
 
     #[test]

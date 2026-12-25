@@ -44,7 +44,7 @@ const SCENARIO: &str = "v1";
 const WAIT: Duration = Duration::from_secs(60);
 
 const MAX_PATH_CHARS: usize = 1024;
-const MAX_STEPS: usize = 32;
+const MAX_STEPS: usize = 40;
 const MAX_ERRORS: usize = 20;
 const MAX_NAME_CHARS: usize = 40;
 const MAX_DETAIL_CHARS: usize = 1000;
@@ -620,7 +620,7 @@ mod tests {
             (0..50).map(|i| i.to_string()).collect(),
             false,
         );
-        assert_eq!((long.steps.len(), long.errors.len()), (32, 20));
+        assert_eq!((long.steps.len(), long.errors.len()), (40, 20));
         assert_eq!(long.steps[0].name.len(), 40);
         let _ = std::fs::remove_dir_all(&dir);
     }

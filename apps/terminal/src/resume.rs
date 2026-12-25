@@ -18,12 +18,21 @@
 //!
 //! The id is in the approved command because the Agent put it there (the
 //! `{session-id}` recipe placeholder). The tab's output never shows it.
+//!
+//! The command is read by the quoting of the shell it was typed into:
+//! PowerShell here on Windows, zsh and bash in `resume/unix.rs`, which also
+//! holds the Unix care for the file.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+#[cfg(unix)]
+mod unix;
+
+/// What the window is told when a record cannot be taken or written.
+pub const GONE: &str = "That session cannot be resumed.";
 /// The most records kept. The oldest goes first.
 pub const MAX_RECORDS: usize = 20;
 /// The longest name kept, in characters. The same as a tab's title.
@@ -78,10 +87,12 @@ fn mode_ok(m: &str) -> bool {
     MODES.contains(&m)
 }
 
+#[cfg(windows)]
 fn is_single_quote(c: char) -> bool {
     matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}')
 }
 
+#[cfg(windows)]
 fn is_double_quote(c: char) -> bool {
     matches!(c, '"' | '\u{201C}' | '\u{201D}' | '\u{201E}')
 }
@@ -98,6 +109,7 @@ enum Word {
 /// arguments. `None` when the line is more than that (a second command, a
 /// pipe, a variable, an escape) or a quote does not end. PowerShell reads
 /// the typographic quotes as quotes too, so they count.
+#[cfg(windows)]
 fn words(command: &str) -> Option<Vec<Word>> {
     let mut out = Vec::new();
     let mut text = String::new();
@@ -191,6 +203,8 @@ pub struct Started {
 /// that has `--session-id <id>` once, outside every quote, and a permission
 /// mode that Resume may write again (or none).
 pub fn started(command: &str) -> Option<Started> {
+    #[cfg(unix)]
+    use unix::words;
     let words = words(command)?;
     match words.first()? {
         Word::Plain(w) if w == "claude" || w == "claude.exe" => {}
@@ -248,6 +262,14 @@ pub fn resume_command(id: &str, mode: Option<&str>) -> Option<String> {
         Some(m) if mode_ok(m) => Some(format!("claude --resume {id} --permission-mode {m}")),
         Some(_) => None,
     }
+}
+
+/// What a Resume needs before a tab opens: the fixed command, and the
+/// record's folder, which gets the checks of `--dir` again.
+pub fn prepare(record: &Record) -> Result<(String, PathBuf), String> {
+    let command = resume_command(&record.id, record.mode.as_deref()).ok_or(GONE.to_owned())?;
+    let folder = crate::folder::check_folder(&record.folder).map_err(|r| r.message().to_owned())?;
+    Ok((command, folder))
 }
 
 fn record_ok(r: &Record) -> bool {
@@ -451,6 +473,7 @@ pub fn file_path() -> Option<PathBuf> {
 
 /// Reads the records. A missing or damaged file gives none: a record is
 /// a convenience, never needed to run.
+#[cfg(windows)]
 pub fn load(path: &Path) -> Vec<Record> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();
@@ -461,7 +484,20 @@ pub fn load(path: &Path) -> Vec<Record> {
     }
 }
 
+/// [`load`] with the Unix care for the file (`resume/unix.rs`).
+#[cfg(unix)]
+pub fn load(path: &Path) -> Vec<Record> {
+    unix::load(path)
+}
+
+/// [`save`] with the Unix care for the file. It makes no folder.
+#[cfg(unix)]
+pub fn save(path: &Path, records: &[Record]) -> std::io::Result<()> {
+    unix::save(path, records)
+}
+
 /// Writes the records: a new file beside the old one, then a rename.
+#[cfg(windows)]
 pub fn save(path: &Path, records: &[Record]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -500,6 +536,7 @@ mod tests {
 
     // Reading an approved command.
 
+    #[cfg(windows)]
     #[test]
     fn a_task_command_gives_its_id_and_mode() {
         assert_eq!(
@@ -562,6 +599,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_character_that_powershell_acts_on_keeps_nothing() {
         // Each one alone, in a word of its own and inside a word.
@@ -579,6 +617,7 @@ mod tests {
         assert_eq!(started(&text).unwrap().id, ID);
     }
 
+    #[cfg(windows)]
     #[test]
     fn an_id_inside_a_task_text_is_not_an_id() {
         // The sender writes the task text. It is quoted, so it is a value.
@@ -785,6 +824,16 @@ mod tests {
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
+        // On Unix a save makes no folder, and takes only a private one.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir.join("agent"))
+                .unwrap();
+        }
         dir.join("agent").join("terminal-tabs.json")
     }
 
@@ -864,6 +913,30 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_that_is_gone_is_refused_before_a_tab_opens() {
+        let dir = std::env::temp_dir().join(format!(
+            "626labs-terminal-resume-gone-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut record = Record {
+            id: ID.to_owned(),
+            folder: dir.to_string_lossy().into_owned(),
+            mode: Some("plan".to_owned()),
+            name: String::new(),
+            started_at_ms: 1,
+        };
+        let (command, folder) = prepare(&record).unwrap();
+        assert_eq!(command, resume_command(ID, Some("plan")).unwrap());
+        assert_eq!(folder, dir);
+        std::fs::remove_dir(&dir).unwrap();
+        let gone = crate::folder::Refusal::NotFound.message().to_owned();
+        assert_eq!(prepare(&record), Err(gone));
+        record.mode = Some("bypassPermissions".to_owned());
+        assert_eq!(prepare(&record), Err(GONE.to_owned()));
+    }
+
+    #[test]
     fn the_file_is_in_the_agent_home() {
         // Not AppData: see the ground rules.
         if let Some(p) = file_path() {
@@ -873,5 +946,44 @@ mod tests {
                 "{text}"
             );
         }
+    }
+}
+
+/// Source pins. They run on every platform.
+#[cfg(test)]
+mod pin_tests {
+    fn code(source: &str) -> String {
+        source.split_whitespace().collect()
+    }
+
+    /// Resume writes a command with no approval bar, so only a person's
+    /// click may ask for it, and no step of the smoke run does.
+    #[test]
+    fn only_a_persons_click_resumes() {
+        let page = code(include_str!("../ui/main.js"));
+        assert!(page.contains(
+            "resume.addEventListener(\"click\",function(e){if(!e.isTrusted)return;\
+             resume.disabled=true;forget.disabled=true;invoke(\"tab_resume\",{id:v.id})"
+        ));
+        assert_eq!(page.matches("tab_resume").count(), 1);
+        assert!(!include_str!("../ui/smoke.js").contains("tab_resume"));
+        assert!(!include_str!("smoke_mac.rs").contains("tab_resume"));
+    }
+
+    /// The folder is checked before a tab opens, the tab's shell is the
+    /// approval shell with its arguments, and the line is written once.
+    #[test]
+    fn a_resume_checks_the_record_before_it_opens_a_tab() {
+        let main = code(include_str!("main.rs"));
+        let body = &main[main.find("fntab_resume(").unwrap()..main.find("fntab_forget(").unwrap()];
+        let at = |text: &str| body.find(text).unwrap_or_else(|| panic!("{text}"));
+        assert!(
+            at("let(command,folder)=resume::prepare(&record)?;")
+                < at("letshell=pty::approval_shell_here().ok_or(NO_SHELL.to_owned())?;")
+        );
+        assert!(at("letshell=") < at("sessions.spawn("));
+        assert!(body.contains("Some(shell.to_owned()),&pty::approval_args(shell),80,24,)?;"));
+        assert_eq!(body.matches("send_line(").count(), 1);
+        assert!(body.contains("agent_link::send_line(&sessions,spawned.id,&command).is_err()"));
     }
 }

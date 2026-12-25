@@ -1472,3 +1472,73 @@ fn check_zsh_files_saw(tab: &ResultShell, dot: &Path) {
         assert_eq!(log.matches(&line).count(), 1, "{line} in {log}");
     }
 }
+
+// ---- The line that Resume writes (resume.rs, `tab_resume` in main.rs).
+
+/// The shell of a resume tab, with no start file, and a `claude` of the
+/// test's own as the only one on PATH. No real `claude` can start.
+fn resume_tab(tag: &str, shell: &str, id: &str) -> Real {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile_dir(tag);
+    let bin = home.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let fake = bin.join("claude");
+    fs::write(&fake, DUMPER.replace("out\n", "\"$HOME/out\"\n")).unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let flags = if id == "zsh" {
+        "-f -i"
+    } else {
+        "--noprofile --norc -i"
+    };
+    let extra: Vec<String> = approval_args(id)
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let script = format!(
+        "unset INPUTRC; export HISTFILE=/dev/null PATH='{}:/usr/bin:/bin'; exec {shell} {flags} {}",
+        bin.display(),
+        extra.join(" ")
+    );
+    let mut cmd = CommandBuilder::new("/bin/sh");
+    cmd.args(["-c", &script]);
+    unix_environment(&mut cmd);
+    Real::new(tag, cmd, home)
+}
+
+#[test]
+fn the_resume_line_reaches_claude_as_its_own_arguments_in_one_write() {
+    const ID: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    for (tag, shell, id) in [
+        ("resume-zsh", "/bin/zsh", "zsh"),
+        ("resume-bash", "/bin/bash", "bash"),
+    ] {
+        let real = resume_tab(tag, shell, id);
+        // Before the line is sent: the `claude` this shell finds is the fake.
+        real.write("command -v claude > which");
+        let fake = real.home.join("bin").join("claude");
+        assert_eq!(real.file("which"), format!("{}\n", fake.display()));
+
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        {
+            let mut tabs = real.sessions.tabs.lock().unwrap();
+            let tab = tabs.get_mut(&TAB).unwrap();
+            let inner = std::mem::replace(&mut tab.writer, Box::new(std::io::sink()));
+            tab.writer = Box::new(Counted {
+                writes: Arc::clone(&writes),
+                inner,
+            });
+        }
+        let line = crate::resume::resume_command(ID, Some("plan")).unwrap();
+        send_line(&real.sessions, TAB, &line).unwrap();
+        let want: Vec<Vec<u8>> = ["--resume", ID, "--permission-mode", "plan"]
+            .iter()
+            .map(|a| a.as_bytes().to_vec())
+            .collect();
+        assert_eq!(dumped(&real, &line), want, "{shell}");
+        assert_eq!(
+            *writes.lock().unwrap(),
+            [format!("{line}\r").into_bytes()],
+            "{shell}"
+        );
+    }
+}

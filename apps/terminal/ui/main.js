@@ -1041,7 +1041,9 @@
     forget.className = "closed-forget";
     forget.textContent = "Forget";
     forget.setAttribute("aria-label", "Forget " + name.textContent);
-    resume.addEventListener("click", function () {
+    // It writes a command with no approval bar: a person's click only.
+    resume.addEventListener("click", function (e) {
+      if (!e.isTrusted) return;
       resume.disabled = true;
       forget.disabled = true;
       invoke("tab_resume", { id: v.id }).then(
@@ -1271,6 +1273,7 @@
       return newTab(folder || null, opts);
     },
     closeTab: closeTab,
+    refreshClosed: refreshClosed,
     faces: faces,
   });
 

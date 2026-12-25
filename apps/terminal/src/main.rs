@@ -434,6 +434,11 @@ fn resumable(
         .unwrap_or_default()
 }
 
+#[cfg(windows)]
+const NO_SHELL: &str = "PowerShell was not found.";
+#[cfg(unix)]
+const NO_SHELL: &str = "No shell was found.";
+
 /// Resume: a new tab in the record's folder, and `claude --resume <id>`
 /// written into it. The window sends only the id; every other part comes
 /// from the record and is checked again here. See `resume.rs`.
@@ -444,28 +449,23 @@ fn tab_resume(
     resumes: State<'_, resume::Resumes>,
     id: String,
 ) -> Result<pty::Spawned, String> {
-    const GONE: &str = "That session cannot be resumed.";
     let record = resumes
         .with(|s| (s.claim(&id, &|t| sessions.is_open(t)), false))
         .flatten()
-        .ok_or(GONE)?;
+        .ok_or(resume::GONE)?;
     let started = (|| {
-        let command =
-            resume::resume_command(&record.id, record.mode.as_deref()).ok_or(GONE.to_owned())?;
-        let folder = folder::check_folder(&record.folder).map_err(|r| r.message().to_owned())?;
-        // PowerShell, as for an approved command.
-        let shell = pty::approval_shell_here().ok_or("PowerShell was not found.")?;
+        let (command, folder) = resume::prepare(&record)?;
+        // PowerShell, as for an approved command; zsh, else bash, on Unix.
+        let shell = pty::approval_shell_here().ok_or(NO_SHELL.to_owned())?;
         let spawned = sessions.spawn(
             app.clone(),
             Some(folder.to_string_lossy().into_owned()),
             Some(shell.to_owned()),
-            &[],
+            &pty::approval_args(shell),
             80,
             24,
         )?;
-        let mut line = command;
-        line.push('\r');
-        if sessions.write(spawned.id, line.as_bytes()).is_err() {
+        if agent_link::send_line(&sessions, spawned.id, &command).is_err() {
             sessions.kill(spawned.id);
             return Err("The resume command could not be sent to its tab.".to_owned());
         }
@@ -835,6 +835,8 @@ fn main() {
             smoke_mac::smoke_withdraw,
             #[cfg(all(debug_assertions, target_os = "macos"))]
             smoke_mac::smoke_request,
+            #[cfg(all(debug_assertions, target_os = "macos"))]
+            smoke_mac::smoke_closed_session,
             pty_kill,
             pty_shells,
             startup_info,
