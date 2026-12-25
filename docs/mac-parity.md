@@ -197,7 +197,7 @@ Do these on a personal Mac. Do not use a machine that belongs to an employer. Ea
 2. Run `bash scripts/smoke-mac.sh --full` and leave the Mac alone. It should exit 0, with no step skipped that needs keys or the clipboard. It takes the keyboard and the clipboard for a few seconds.
 3. Run `bash scripts/build-mac.sh`. It should end with the path of the app.
 4. Copy the app to `/Applications` and open it. A window with a zsh prompt should show. This is the first start of a release bundle. Note any Gatekeeper message.
-5. Try `--dir` and a second start: run `open -n -a "626 Labs Terminal" --args --dir <folder>` while it runs. A new tab should open in the same window.
+5. Try `--dir` and a second start: run `open -n -a "Terminal 626" --args --dir <folder>` while it runs. A new tab should open in the same window.
 6. Press Cmd+T, Cmd+W, Ctrl+Tab, Cmd+C, Cmd+V, Cmd+Shift+M, and Cmd+click a path to a `.md` file. Each should act as the guide says. Paste an image into Claude Code.
 7. Open a Markdown file with the MD button. The open panel should show only `.md`, `.markdown` and `.mmd`. Edit, save, and close with unsaved text: it should ask.
 8. Draw a picture and a progress bar. Ring the bell in a tab that is not in front: the tab gets a mark and the Dock icon bounces once.
@@ -281,7 +281,7 @@ Not known: whether macOS shows the buttons for a category that was registered ju
 
 ## Open questions for the owner
 
-1. **Name and identifier of the Terminal alone.** It now has the same name and identifier (`com.626labs.terminal`) as the full package. What is the public name, and how does it update?
+1. **Name and identifier of the Terminal alone.** Answered on 2026-12-25: the name is Terminal 626, for the Terminal alone and for the full package. The identifier stays `com.626labs.terminal`, and the Agent keeps its name. Open: how the Terminal alone updates. Open on Windows: the menu package's display name and the menu text "Open in 626 Terminal" keep the old words until a Windows machine checks a change.
 2. **Licence** of the Terminal alone.
 3. **Wording of ground rule 1.** Answered on 2026-12-25: the owner approved the new wording, and `CLAUDE.md` has it. The Status view and the guide still tell a person not to connect a machine that belongs to an employer. Keep that caution for other people, or change it?
 4. **The pipe's peer check gap.** Answered on 2026-12-25: the real fix comes before the first Mac build. Two designs fit: an XPC service with a code-signing requirement, or an inherited socket pair from the Agent to the Terminal. The run recommends the XPC service, because a person starts the Terminal and the Agent does not. The choice of design is open.

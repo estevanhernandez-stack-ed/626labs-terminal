@@ -28,8 +28,8 @@ fn the_template_names_the_app_and_its_oldest_system() {
     let plist = squeezed(PLIST);
     for (key, value) in [
         ("CFBundleIdentifier", identifier),
-        ("CFBundleName", "626 Labs Terminal"),
-        ("CFBundleDisplayName", "626 Labs Terminal"),
+        ("CFBundleName", "Terminal 626"),
+        ("CFBundleDisplayName", "Terminal 626"),
         ("CFBundleExecutable", "terminal"),
         ("CFBundleIconFile", "terminal.icns"),
         ("CFBundlePackageType", "APPL"),

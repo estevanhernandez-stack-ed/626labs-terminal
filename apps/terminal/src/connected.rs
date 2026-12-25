@@ -87,7 +87,7 @@ mod tests {
     #[test]
     fn the_answer_for_each_layout() {
         use pipe::unix::{expected_program, Role};
-        let app = "/Applications/626 Labs Terminal.app";
+        let app = "/Applications/Terminal 626.app";
         let helper = format!("{app}/Contents/Helpers/626 Labs Agent.app/Contents/MacOS/agent");
         let bundled = format!("{app}/Contents/MacOS/terminal");
         let beside = "/Users/someone/target/debug/agent".to_owned();

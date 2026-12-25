@@ -44,9 +44,9 @@ pub const FILE: &str = "mdv";
 /// words and with the exit code of the Windows command.
 #[cfg(unix)]
 pub const TEXT: &str = r#"#!/bin/sh
-# 626 Labs Terminal: opens a Markdown file in the panel of this tab.
+# Terminal 626: opens a Markdown file in the panel of this tab.
 # The Terminal writes this file again when it differs. Do not edit it.
-[ -n "$LABS_TERMINAL_EXE" ] && [ -n "$LABS_TERMINAL_TAB" ] || { echo 'mdv works in a tab of the 626 Labs Terminal.' >&2; exit 1; }
+[ -n "$LABS_TERMINAL_EXE" ] && [ -n "$LABS_TERMINAL_TAB" ] || { echo 'mdv works in a tab of Terminal 626.' >&2; exit 1; }
 [ -n "$1" ] || { echo 'Usage: mdv file.md' >&2; exit 1; }
 exec "$LABS_TERMINAL_EXE" --md "$1" --tab "$LABS_TERMINAL_TAB"
 "#;
@@ -56,7 +56,7 @@ exec "$LABS_TERMINAL_EXE" --md "$1" --tab "$LABS_TERMINAL_TAB"
 /// argument. A refusal of the file shows in the panel, not here.
 #[cfg(windows)]
 pub const TEXT: &str = "@echo off\r\n\
-rem 626 Labs Terminal: opens a Markdown file in the panel of this tab.\r\n\
+rem Terminal 626: opens a Markdown file in the panel of this tab.\r\n\
 rem The Terminal writes this file again when it differs. Do not edit it.\r\n\
 if not defined LABS_TERMINAL_EXE goto :outside\r\n\
 if not defined LABS_TERMINAL_TAB goto :outside\r\n\
@@ -67,7 +67,7 @@ exit /b 0\r\n\
 echo Usage: mdv file.md\r\n\
 exit /b 1\r\n\
 :outside\r\n\
-echo mdv works in a tab of the 626 Labs Terminal.\r\n\
+echo mdv works in a tab of Terminal 626.\r\n\
 exit /b 1\r\n";
 
 #[cfg(any(windows, test))]
@@ -432,7 +432,7 @@ mod tests {
             for without in [&[EXE_VAR][..], &[TAB_VAR][..], &[EXE_VAR, TAB_VAR][..]] {
                 let (text, code) = run_in(shell, "mdv plan.md", without);
                 assert!(
-                    text.contains("mdv works in a tab of the 626 Labs Terminal."),
+                    text.contains("mdv works in a tab of Terminal 626."),
                     "{} {without:?}: {text}",
                     shell.id
                 );

@@ -1,4 +1,4 @@
-# Tells the 626 Labs Terminal when a command starts and how it ended, in a
+# Tells Terminal 626 when a command starts and how it ended, in a
 # bash tab opened for a recipe whose result goes back. It is the --init-file
 # of that shell; shell_report/unix.rs fills in the nonce. The approved command
 # is still typed into the shell exactly as approved. It must run in the bash

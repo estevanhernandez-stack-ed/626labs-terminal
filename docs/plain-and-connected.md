@@ -1,5 +1,7 @@
 # The Terminal: plain features and connected features
 
+The Terminal's public name is **Terminal 626**, with the Agent or without it.
+
 A feature is **plain** when the Terminal does it alone, with no Agent and no Lab account. It is **connected** when it needs the Agent. The Terminal is connected when the Agent's program is where its layout puts it (`apps/terminal/src/connected.rs`). `bash scripts/build-mac.sh --terminal-only` makes the macOS app with no Agent in it.
 
 How to read the table:

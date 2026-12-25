@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds "626 Labs Terminal.app" for this Mac's architecture and checks it.
+# Builds "Terminal 626.app" for this Mac's architecture and checks it.
 # The Agent is a helper app inside it:
 # Contents/Helpers/626 Labs Agent.app. The pipe's layout rule
 # (crates/pipe/src/unix.rs) looks for it there.
@@ -77,10 +77,10 @@ esac
 
 # Only this script's own bundle and iconset are removed. Each removal spells
 # out a fixed end of the path, and an empty part stops the script.
-app="${target:?}/${kind:?}/626 Labs Terminal.app"
+app="${target:?}/${kind:?}/Terminal 626.app"
 helper="$app/Contents/Helpers/626 Labs Agent.app"
 iconset="${target:?}/${kind:?}/bundle.iconset"
-rm -rf "${target:?}/${kind:?}/626 Labs Terminal.app" "${target:?}/${kind:?}/bundle.iconset"
+rm -rf "${target:?}/${kind:?}/Terminal 626.app" "${target:?}/${kind:?}/bundle.iconset"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
 bin="$app/Contents/MacOS/terminal"

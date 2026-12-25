@@ -191,7 +191,7 @@ pub struct Actions {
     terminal_route: Option<TerminalRoute>,
 }
 
-/// How openTerminal reaches the 626 Labs Terminal: the pipe link, and a check
+/// How openTerminal reaches Terminal 626: the pipe link, and a check
 /// for `terminal.exe` beside this exe (a closure so tests can set it).
 pub struct TerminalRoute {
     terminal: Arc<dyn Terminal>,
@@ -242,7 +242,7 @@ impl Actions {
         }
     }
 
-    /// Lets openTerminal open a tab in the 626 Labs Terminal when it sits
+    /// Lets openTerminal open a tab in Terminal 626 when it sits
     /// beside this exe. Without it, openTerminal always uses Windows Terminal.
     pub fn with_terminal_route(mut self, route: TerminalRoute) -> Self {
         self.terminal_route = Some(route);
@@ -588,18 +588,18 @@ impl Actions {
                     folder: folder.to_string_lossy().into_owned(),
                 });
             if sent {
-                return answered(&format!("Opened a tab in the 626 Labs Terminal.{note}"));
+                return answered(&format!("Opened a tab in Terminal 626.{note}"));
             }
             fell_back = true;
         }
         match self.desktop.open_terminal(folder) {
             #[cfg(not(target_os = "macos"))]
             Ok(()) if fell_back => answered(&format!(
-                "Opened in Windows Terminal; the 626 Labs Terminal did not start.{note}"
+                "Opened in Windows Terminal; Terminal 626 did not start.{note}"
             )),
             #[cfg(target_os = "macos")]
             Ok(()) if fell_back => answered(&format!(
-                "Opened in Terminal; the 626 Labs Terminal did not start.{note}"
+                "Opened in Terminal; Terminal 626 did not start.{note}"
             )),
             Ok(()) => answered(&format!("Terminal opened.{note}")),
             Err(_) => failed("Opening the terminal"),
@@ -776,9 +776,9 @@ mod tests {
 
     /// The reply when the Mac or PC terminal stood in.
     #[cfg(not(target_os = "macos"))]
-    const FELL_BACK: &str = "Opened in Windows Terminal; the 626 Labs Terminal did not start.";
+    const FELL_BACK: &str = "Opened in Windows Terminal; Terminal 626 did not start.";
     #[cfg(target_os = "macos")]
-    const FELL_BACK: &str = "Opened in Terminal; the 626 Labs Terminal did not start.";
+    const FELL_BACK: &str = "Opened in Terminal; Terminal 626 did not start.";
 
     /// Makes `link` lead to the folder `target`.
     #[cfg(unix)]
@@ -1809,7 +1809,7 @@ mod tests {
         let raw = path(&b.root.join("app")).replace('\\', "/");
         let r = b.actions.run(&open_terminal_cmd(&raw));
         assert_eq!(r.outcome, Outcome::Answered);
-        assert_eq!(r.response, "Opened a tab in the 626 Labs Terminal.");
+        assert_eq!(r.response, "Opened a tab in Terminal 626.");
         let want = plain_path(&fs::canonicalize(b.root.join("app")).unwrap());
         assert_eq!(
             term.sent(),

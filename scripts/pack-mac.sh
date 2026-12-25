@@ -38,7 +38,7 @@ case "$target" in
   /*) ;;
   *) target="$root/$target" ;;
 esac
-app="${target:?}/package-mac/626 Labs Terminal.app"
+app="${target:?}/package-mac/Terminal 626.app"
 # Only this script's own output folder: an earlier release of the same version
 # makes vpk refuse.
 out="${target:?}/package-mac/releases"
@@ -52,7 +52,7 @@ DOTNET_CLI_TELEMETRY_OPTOUT=1 "$vpk" --skip-updates pack \
   --packDir "$app" \
   --mainExe terminal \
   --channel osx \
-  --packTitle '626 Labs Terminal' \
+  --packTitle 'Terminal 626' \
   --packAuthors '626Labs LLC' \
   --outputDir "$out"
 

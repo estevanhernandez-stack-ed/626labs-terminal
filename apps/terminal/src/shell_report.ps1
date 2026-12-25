@@ -1,4 +1,4 @@
-# Tells the 626 Labs Terminal when a command starts and how it ended, in a
+# Tells Terminal 626 when a command starts and how it ended, in a
 # tab opened for a recipe whose result goes back. Runs once, after the
 # profile, as -NoExit -Command. It only wraps two functions; the approved
 # command is still typed into the shell exactly as approved.

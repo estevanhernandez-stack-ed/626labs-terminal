@@ -37,7 +37,7 @@ The Agent looks for an update 2 minutes after it starts, then every 6 hours. An 
 
 ### On macOS
 
-No download is published yet: build the app from the source and install it by hand. The Agent is a helper app inside **626 Labs Terminal**.
+No download is published yet: build the app from the source and install it by hand. The Agent is a helper app inside **Terminal 626**.
 
 The macOS build was made on one Mac and is not complete as a product. No release build of it was run and nothing was installed from it. [mac-parity.md](mac-parity.md) says what is proven, what was not checked and how to check it.
 
@@ -51,8 +51,8 @@ The macOS build was made on one Mac and is not complete as a product. No release
 
 1. On a work machine, set the work lane first (section 9).
 2. Run `bash scripts/build-mac.sh`. The app is in `target/package-mac/`, for this Mac's processor only.
-3. Copy **626 Labs Terminal.app** to `/Applications` or to `~/Applications`.
-4. Start the Agent once: `open "/Applications/626 Labs Terminal.app/Contents/Helpers/626 Labs Agent.app"`. It shows in the menu bar.
+3. Copy **Terminal 626.app** to `/Applications` or to `~/Applications`.
+4. Start the Agent once: `open "/Applications/Terminal 626.app/Contents/Helpers/626 Labs Agent.app"`. It shows in the menu bar.
 
 The Agent then starts at each login. It writes its login item only when it runs from one of those two folders. A copy built this way does not update itself.
 
@@ -98,7 +98,7 @@ macOS has no **Open in 626 Terminal** right-click entry. Use one of these:
 
 - Drop a folder or a Markdown file on the Terminal's Dock icon.
 - Choose **Open With** on the folder or the file.
-- Run `open -a "626 Labs Terminal" <folder or file>`.
+- Run `open -a "Terminal 626" <folder or file>`.
 
 A folder opens a tab there. A Markdown file opens a tab at its folder with the file in the panel. One action opens 8 items at most. A network folder is refused. The Terminal is never the default app for these.
 
@@ -132,7 +132,7 @@ No notification was posted while this was built. Check them by hand (the steps a
 **Remove it.** Do this before you move the app to the Trash.
 
 1. Choose **Quit** in the Agent's menu bar item.
-2. Run `"/Applications/626 Labs Terminal.app/Contents/Helpers/626 Labs Agent.app/Contents/MacOS/agent" --uninstall-cleanup`. It removes the login item.
+2. Run `"/Applications/Terminal 626.app/Contents/Helpers/626 Labs Agent.app/Contents/MacOS/agent" --uninstall-cleanup`. It removes the login item.
 3. Move the app to the Trash.
 
 `~/.626labs` and the machine key in the Keychain stay, so a new install resumes. If you skip step 2, the login item points at a program that is gone: macOS cannot start it, and nothing else happens. Delete `~/Library/LaunchAgents/dev.626labs.agent.plist` to remove it.

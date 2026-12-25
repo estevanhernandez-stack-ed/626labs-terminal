@@ -215,7 +215,7 @@ wait "$pid" || status=$?
 pid=""
 
 if [ ! -f "$out" ]; then
-  echo "smoke: no result (exit $status). A 626 Labs Terminal that is already open takes the launch over: close it and run this again." >&2
+  echo "smoke: no result (exit $status). A copy of Terminal 626 that is already open takes the launch over: close it and run this again." >&2
   exit 1
 fi
 cat "$out"

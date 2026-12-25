@@ -1,4 +1,4 @@
-# Tells the 626 Labs Terminal when a command starts and how it ended, in a
+# Tells Terminal 626 when a command starts and how it ended, in a
 # zsh tab opened for a recipe whose result goes back. It is the .zshenv of a
 # private ZDOTDIR; shell_report/unix.rs fills in the nonce and writes it with
 # the other three start files. The approved command is still typed into the

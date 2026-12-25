@@ -551,9 +551,9 @@ mod tests {
             let home = Some(Path::new("/Users/someone"));
             let helper = "Contents/Helpers/626 Labs Agent.app/Contents/MacOS/agent";
             for app in [
-                "/Users/someone/repo/target/package-mac/626 Labs Terminal.app",
-                "/private/var/folders/ab/T/AppTranslocation/1/d/626 Labs Terminal.app",
-                "/Users/someone/Downloads/626 Labs Terminal.app",
+                "/Users/someone/repo/target/package-mac/Terminal 626.app",
+                "/private/var/folders/ab/T/AppTranslocation/1/d/Terminal 626.app",
+                "/Users/someone/Downloads/Terminal 626.app",
             ] {
                 let exe = format!("{app}/{helper}");
                 enable_in(&folder, Path::new(&exe), home, true).unwrap();
@@ -562,7 +562,7 @@ mod tests {
             let build = Path::new("/Users/someone/repo/target/release/agent");
             enable_in(&folder, build, home, true).unwrap();
             assert!(!folder.exists());
-            let installed = format!("/Applications/626 Labs Terminal.app/{helper}");
+            let installed = format!("/Applications/Terminal 626.app/{helper}");
             enable_in(&folder, Path::new(&installed), home, true).unwrap();
             let text = fs::read_to_string(folder.join(FILE_NAME)).unwrap();
             assert!(text.contains(&installed), "{text}");
