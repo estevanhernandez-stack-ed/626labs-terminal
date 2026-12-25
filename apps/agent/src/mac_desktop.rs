@@ -236,6 +236,11 @@ impl Notices {
         }
     }
 
+    /// The system's center, behind the same two guards.
+    pub fn system() -> Self {
+        Self::new(running_bundled(), Box::new(SystemCenter))
+    }
+
     /// Shows a notification. The first one asks the person to allow them.
     pub fn post(&self, note: &Note) -> Result<(), String> {
         if !self.bundled {
@@ -398,7 +403,7 @@ impl MacDesktop {
             questions,
             show_question,
             Box::new(Spawn),
-            Notices::new(running_bundled(), Box::new(SystemCenter)),
+            Notices::system(),
             Box::new(move || vscode_installed(home.as_deref(), |p| p.is_dir())),
         )
     }

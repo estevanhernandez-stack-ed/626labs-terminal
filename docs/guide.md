@@ -223,7 +223,7 @@ If the Lab is down, nothing arrives and nothing runs.
 
 A work machine is local only. The Agent on it never enrolls and never calls the Lab. This is for any machine that belongs to an employer: do not connect one.
 
-**What works:** Sessions, Reports, Recipes, Settings, Missed, the link to the Terminal, start at login and the update check. The update check asks GitHub for a new release, not the Lab. On macOS the Agent does not yet start sessions or check for updates, and start at login begins with the next login.
+**What works:** Sessions, Reports, Recipes, Settings, Missed, the link to the Terminal, start at login and the update check. The update check asks GitHub for a new release, not the Lab. On macOS the Agent does not yet check for updates, and start at login begins with the next login.
 
 **What is off:** enrollment, the connection to the Lab, commands from the Lab, phone pairing and phone approval, and late answers. **Status** reads "Local only", and so does the tray or menu bar tooltip.
 
@@ -243,6 +243,18 @@ Set-Content -NoNewline -Encoding ascii "$env:USERPROFILE\.626labs\agent\lane.jso
 
 A Mac with no file asks on its first start: **Keep this Mac local** or **Connect this Mac to the Lab**. Until you answer, it is local. A choice of the Lab starts with the next start of the Agent. Windows does not ask.
 
-**Remote reach** in this lane is Claude Code Remote Control: start a session and follow it in the Claude app. On Windows, start it from **Sessions**. On macOS, run `claude remote-control` in a Terminal tab. The lane covers the Agent only: Claude Code and its connectors make their own connections.
+**Remote reach** in this lane is Claude Code Remote Control: start a session from **Sessions** and follow it in the Claude app. The lane covers the Agent only: Claude Code and its connectors make their own connections.
+
+**Sessions on macOS.** A session that the Agent starts has no console, so `claude` cannot ask you a question there.
+
+1. Add the folder that holds your repos in **Settings**. A new Mac allows no folder.
+2. Once in each repo, run `claude remote-control` by hand in a Terminal tab. Answer its two questions: whether you trust the folder, and whether to turn Remote Control on. Then stop it with Ctrl+C.
+3. After that, start sessions for the repo from **Sessions**.
+
+A session that ends at once shows **ended** with its exit code, as on Windows. Run the command by hand in the repo to see why.
+
+The Agent looks for `claude` in `~/.local/bin`, `~/.claude/local`, `/opt/homebrew/bin`, `/usr/local/bin` and then the folders of its own PATH. It does not take a file or a folder that another user or a group can change. The log in the Agent home names the kind of place that it skipped. A `claude` from npm also needs `node` in one of these folders, so one from a version manager does not start.
+
+**Stop** and **Quit** ask a session to end, and force it after 5 seconds. A session also ends when the Agent crashes. A program that a session starts in a process group of its own session stays.
 
 **To leave the lane**, quit the Agent, remove `lane.json` from the Agent home and start the Agent again. The app has no switch for this. A file that the Agent cannot read as one of the two forms also means local.

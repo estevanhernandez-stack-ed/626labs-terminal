@@ -21,10 +21,11 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItemKind};
-use tauri::{AppHandle, Wry};
+use tauri::{AppHandle, Manager, Wry};
 
 use crate::lane::{self, Lane};
-use crate::{enrollment, files, mac_desktop, paths, startup};
+use crate::sessions::Sessions;
+use crate::{enrollment, files, mac_desktop, paths, sessions_unix, startup};
 
 const OUT_VAR: &str = "LABS_AGENT_SMOKE_OUT";
 const SECOND_VAR: &str = "LABS_AGENT_SMOKE_SECOND";
@@ -79,6 +80,10 @@ struct Report {
     second_launch: bool,
     /// Seconds since the last input, as the approval wait reads it.
     idle_seconds: Option<u64>,
+    /// Whether the search for `claude` found one. No path, and nothing runs.
+    claude_found: bool,
+    /// Sessions running.
+    sessions: Option<usize>,
     errors: Vec<&'static str>,
 }
 
@@ -265,6 +270,15 @@ fn report(app: &AppHandle, run: &Run) -> Report {
     if idle_seconds.is_none() {
         errors.push("the idle time is not a number");
     }
+    let sessions = app
+        .try_state::<std::sync::Arc<Sessions>>()
+        .map(|s| s.running());
+    if sessions != Some(0) {
+        errors.push("there is no session manager with no session");
+    }
+    let claude_found =
+        sessions_unix::find_claude_on_disk(profile, std::env::var_os("PATH").as_deref(), None)
+            .is_some();
     Report {
         version: 1,
         ok: errors.is_empty(),
@@ -280,6 +294,8 @@ fn report(app: &AppHandle, run: &Run) -> Report {
         hosts,
         second_launch,
         idle_seconds,
+        claude_found,
+        sessions,
         errors,
     }
 }

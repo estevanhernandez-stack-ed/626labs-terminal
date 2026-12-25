@@ -117,6 +117,10 @@ pub enum Event {
     SessionStarted(String),
     /// It ended, with its exit code when Windows gave one.
     SessionEnded(String, Option<i64>),
+    /// A `claude` that was found and not used: where it was and why, in
+    /// fixed words, never its path.
+    #[cfg(unix)]
+    SessionClaudeSkipped(&'static str, &'static str),
     /// A session's reply was shown as its report. Name only, never text.
     SessionReport(String),
     /// An inbox file was refused, with a fixed reason word.
@@ -177,6 +181,10 @@ impl Event {
             Self::PhoneAnswerRefused(id) => format!("phone answer refused {}", id.0),
             Self::LateAnswer(id, how) => format!("late answer {} {how}", id.0),
             Self::RunResult(id, how) => format!("run result {} {how}", id.0),
+            #[cfg(unix)]
+            Self::SessionClaudeSkipped(place, why) => {
+                format!("session claude skipped {place} {why}")
+            }
             Self::SessionReport(name) => format!("session report {}", log_name(name)),
             Self::SessionReportRefused(why) => format!("session report refused {why}"),
             Self::SessionEnded(name, code) => match code {

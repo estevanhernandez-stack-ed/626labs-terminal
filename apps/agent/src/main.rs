@@ -8,6 +8,12 @@ fn main() {
     velopack::VelopackApp::build()
         .on_before_uninstall_fast_callback(|_version| agent_lib::startup::remove_all())
         .run();
+    // The Agent starts itself once for each session, as its watcher: it runs
+    // `claude`, ends it when the Agent is gone, and does nothing else.
+    #[cfg(unix)]
+    if let Some(code) = agent_lib::sessions_unix::supervisor_main(std::env::args_os()) {
+        std::process::exit(code);
+    }
     // A session's Stop hook starts agent.exe with --session-report: drop the
     // reply in the inbox and exit, with no window and no tray icon.
     if let Some(code) = agent_lib::session_inbox::hook_main(std::env::args()) {

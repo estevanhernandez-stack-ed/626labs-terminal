@@ -47,6 +47,8 @@ pub mod report_toast;
 pub mod run_result;
 pub mod session_inbox;
 pub mod sessions;
+#[cfg(unix)]
+pub mod sessions_unix;
 pub mod settings;
 pub mod shell_menu;
 #[cfg(all(debug_assertions, target_os = "macos"))]
@@ -588,7 +590,16 @@ fn start_session(
         .ok_or("sessions are not available on this machine")?;
     let profile = std::env::var_os(paths::PROFILE_VAR)
         .ok_or_else(|| format!("{} is not set", paths::PROFILE_VAR))?;
+    #[cfg(windows)]
     let claude = sessions::find_claude(Path::new(&profile), std::env::var_os("PATH"));
+    #[cfg(unix)]
+    let log = app.try_state::<Arc<ActivityLog>>();
+    #[cfg(unix)]
+    let claude = sessions_unix::find_claude_on_disk(
+        Some(Path::new(&profile)),
+        std::env::var_os("PATH").as_deref(),
+        log.as_ref().map(|l| l.inner().as_ref()),
+    );
     // The Stop hook runs this same exe in hook mode.
     let hook = if reports {
         Some(std::env::current_exe().map_err(|_| "this Agent's path is not known")?)
@@ -690,6 +701,41 @@ fn watch_inbox(app: AppHandle) {
                         Some(&format!("s{}", d.id)),
                         move || open_report_window(&handle, &id),
                     );
+                }
+            }
+        }
+    });
+}
+
+/// The macOS form of the pass above (`sessions_unix::take_reports`), with a
+/// plain notification. A click on it does not open the report yet: Reports
+/// lists it.
+#[cfg(target_os = "macos")]
+fn watch_inbox(app: AppHandle) {
+    let Some(home) = app.try_state::<AgentHome>().map(|h| h.0.clone()) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let notices = mac_desktop::Notices::system();
+        let gate = session_inbox::ToastGate::default();
+        // Replies left from the last run have no session to check against.
+        let _ = std::fs::remove_dir_all(home.join(session_inbox::INBOX_DIR));
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let Some(sessions) = app.try_state::<Arc<sessions::Sessions>>() else {
+                continue;
+            };
+            let log = app.try_state::<Arc<ActivityLog>>();
+            let log = log.as_ref().map(|l| l.inner().as_ref());
+            let now = approval_history::now_ms();
+            for reply in sessions_unix::take_reports(&sessions, &home, log, now) {
+                if gate.allow(reply.session, u128::from(now)) {
+                    let _ = notices.post(&mac_desktop::Note {
+                        id: reply.report,
+                        title: format!("New reply: {}", reply.name),
+                        body: "From a session on this machine. It is in Reports.".to_owned(),
+                        sound: true,
+                    });
                 }
             }
         }
@@ -898,6 +944,15 @@ pub fn run() {
                         .with_log(Arc::clone(&log));
                     app.manage(Arc::new(s));
                 }
+                // On macOS there is no job: each session has a watcher, this
+                // same program, that ends it when the Agent is gone.
+                #[cfg(unix)]
+                if let Ok(me) = std::env::current_exe() {
+                    let launcher = sessions_unix::UnixLauncher::new(me);
+                    let s = sessions::Sessions::new(home.clone(), Box::new(launcher))
+                        .with_log(Arc::clone(&log));
+                    app.manage(Arc::new(s));
+                }
                 // Read once. Nothing changes it while the Agent runs.
                 let lane = lane::at_start(&home);
                 app.manage(lane);
@@ -944,7 +999,7 @@ pub fn run() {
                 .set_activation_policy(tauri::ActivationPolicy::Accessory)?;
             tray::build(app.handle())?;
             watch_sessions(app.handle().clone());
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             watch_inbox(app.handle().clone());
             updater::spawn(app.handle());
             match connect_home {

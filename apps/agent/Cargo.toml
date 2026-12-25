@@ -35,6 +35,12 @@ pipe = { path = "../../crates/pipe" }
 [dev-dependencies]
 tempfile = "3"
 
+# Real processes through the Unix session launcher. It has its own `main`,
+# because the test program is also the watcher. Empty on Windows.
+[[test]]
+name = "session_supervisor"
+harness = false
+
 [target.'cfg(unix)'.dependencies]
 # statfs for the local disk rule (policy.rs) and the open flag of files.rs.
 # The version the Terminal and the pipe already take.

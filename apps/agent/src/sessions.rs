@@ -1,6 +1,7 @@
 //! Remote Control sessions (Remote Control spec, PR 1): the Agent starts
 //! `claude remote-control --spawn session` in a repo, in a console window of
-//! its own, inside a Job Object that ends it when the Agent quits.
+//! its own, inside a Job Object that ends it when the Agent quits. On macOS
+//! there is no console and no job: `sessions_unix.rs` has that launcher.
 //!
 //! Only a click in the Agent window starts a session. No Lab command reaches
 //! this module. Every argument is fixed or picked from a list; no shell runs.
@@ -214,6 +215,10 @@ pub trait Running: Send {
     /// The exit code once the process has ended.
     fn exit_code(&mut self) -> Option<i64>;
     fn kill(&mut self);
+    /// Asks it to end and does not wait, so that stopping all of them takes
+    /// one grace time and not one each. [`Self::kill`] still follows.
+    #[cfg(unix)]
+    fn end_soon(&mut self) {}
 }
 
 /// Starts a process in its own console. The real one is [`job::JobLauncher`].
@@ -505,6 +510,8 @@ impl Sessions {
 
     pub fn stop_all(&self) {
         let mut st = self.state.lock().unwrap();
+        #[cfg(unix)]
+        st.live.iter_mut().for_each(|l| l.process.end_soon());
         for l in st.live.iter_mut() {
             l.process.kill();
         }
@@ -557,9 +564,16 @@ fn save(home: &Path, records: &[Record]) -> io::Result<()> {
 }
 
 /// Local time as `HHMM`, for session names.
-#[cfg(not(windows))]
+#[cfg(unix)]
 pub fn local_hhmm() -> String {
-    "0000".to_owned()
+    // SAFETY: `localtime_r` fills the struct it is given.
+    let t = unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut t: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut t);
+        t
+    };
+    format!("{:02}{:02}", t.tm_hour, t.tm_min)
 }
 
 /// Local time as `HHMM`, for session names.
@@ -773,9 +787,6 @@ pub mod job {
 }
 
 #[cfg(test)]
-// Off Windows the helpers of the Windows-only tests are unused until item 20
-// of the macOS port list.
-#[cfg_attr(not(windows), allow(dead_code, unused_imports))]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -874,7 +885,6 @@ mod tests {
         )
     }
 
-    #[cfg(windows)] // mac-port item 20: Windows path form
     #[test]
     fn a_session_starts_in_the_repo_with_fixed_arguments() {
         let s = setup();
@@ -942,7 +952,6 @@ mod tests {
         assert!(!repos_in(&s.policy).contains(&link));
     }
 
-    #[cfg(windows)] // mac-port item 20: Windows path form
     #[test]
     fn only_offered_modes_and_clean_names_pass() {
         let s = setup();
@@ -1010,7 +1019,6 @@ mod tests {
             .unwrap()
     }
 
-    #[cfg(windows)] // mac-port item 20: Windows path form
     #[test]
     fn replies_as_reports_add_a_hook_file_and_a_token_in_the_environment() {
         let s = setup();
@@ -1054,7 +1062,6 @@ mod tests {
         );
     }
 
-    #[cfg(windows)] // mac-port item 20: Windows path form
     #[test]
     fn a_drop_passes_only_with_the_running_sessions_own_token() {
         let s = setup();
@@ -1100,7 +1107,6 @@ mod tests {
             .exists());
     }
 
-    #[cfg(windows)] // mac-port item 20: Windows path form
     #[test]
     fn settings_files_from_the_last_run_are_removed_at_start() {
         let s = setup();
@@ -1108,6 +1114,67 @@ mod tests {
         assert!(s.home.join("sessions").exists());
         let _again = Sessions::new(s.home.clone(), Box::new(Fake::default()));
         assert!(!s.home.join("sessions").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_leads_outside_is_refused() {
+        let s = setup();
+        let outside = s.root.parent().unwrap().join("elsewhere");
+        fs::create_dir_all(outside.join(".git")).unwrap();
+        let link = s.root.join("sneaky");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let r = start(&s, &link, "default");
+        assert_eq!(r, Err(StartError::Folder(Refusal::ResolvesOutside)));
+        assert!(s.fake.0.lock().unwrap().launched.is_empty());
+        // The picker skips the link too.
+        assert!(!repos_in(&s.policy).contains(&link));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_git_worktree_counts_and_a_mac_path_is_checked_on_its_text() {
+        let s = setup();
+        let tree = s.root.join("tree");
+        fs::create_dir_all(&tree).unwrap();
+        fs::write(tree.join(".git"), "gitdir: ../repo-a/.git/worktrees/tree\n").unwrap();
+        assert!(start(&s, &tree, "default").is_ok());
+        let root = s.root.display().to_string();
+        for (raw, why) in [
+            (format!("{root}/repo-a/../repo-a"), Refusal::ParentReference),
+            ("repo-a".to_owned(), Refusal::NotAbsolute),
+            (format!("/{root}/repo-a"), Refusal::NetworkPath),
+            ("/dev".to_owned(), Refusal::DevicePath),
+        ] {
+            let r = s
+                .sessions
+                .start(&s.policy, &raw, "default", Some(&s.claude), "0942");
+            assert_eq!(r, Err(StartError::Folder(why)), "{raw}");
+        }
+        assert_eq!(s.fake.0.lock().unwrap().launched.len(), 1);
+    }
+
+    /// The hook is in exec form, so the bundle's path with its spaces is one
+    /// value, with no quote and no shell.
+    #[cfg(unix)]
+    #[test]
+    fn the_hook_names_the_bundled_agent_by_its_whole_path() {
+        let agent = "/Applications/626 Labs Terminal.app/Contents/Helpers/\
+                     626 Labs Agent.app/Contents/MacOS/agent";
+        let json = hook_settings(Path::new(agent), 7);
+        let hook = &json["hooks"]["Stop"][0]["hooks"][0];
+        assert_eq!(hook["command"], agent);
+        assert_eq!(hook["args"], serde_json::json!(["--session-report", "7"]));
+        assert_eq!(hook["type"], "command");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_name_takes_the_local_time() {
+        let t = local_hhmm();
+        assert_eq!(t.len(), 4, "{t}");
+        let n: u32 = t.parse().unwrap();
+        assert!(n / 100 < 24 && n % 100 < 60, "{t}");
     }
 
     #[test]
@@ -1132,7 +1199,6 @@ mod tests {
             .any(|v| v.to_ascii_uppercase().starts_with("PATH=")));
     }
 
-    #[cfg(windows)] // mac-port item 20: Windows path form
     #[test]
     fn a_fifth_running_session_is_refused() {
         let s = setup();
@@ -1148,7 +1214,6 @@ mod tests {
         assert!(start(&s, &s.root.join("repo-a"), "default").is_ok());
     }
 
-    #[cfg(windows)] // mac-port item 20: Windows path form
     #[test]
     fn stop_and_stop_all_end_sessions_and_record_it() {
         let s = setup();
@@ -1165,7 +1230,6 @@ mod tests {
             .all(|v| !v.running && v.record.ended_at_ms.is_some()));
     }
 
-    #[cfg(windows)] // mac-port item 20: Windows path form
     #[test]
     fn sessions_json_keeps_names_and_never_a_path() {
         let s = setup();
@@ -1183,7 +1247,6 @@ mod tests {
         assert!(list[0].record.ended_at_ms.is_some());
     }
 
-    #[cfg(windows)] // mac-port item 20: Windows path form
     #[test]
     fn starts_and_ends_reach_the_log_by_name_only() {
         let s = setup();
@@ -1210,7 +1273,6 @@ mod tests {
         assert!(!text.contains("Projects"), "{text}");
     }
 
-    #[cfg(windows)] // mac-port item 20: Windows path form
     #[test]
     fn only_the_last_twenty_starts_are_kept() {
         let s = setup();
@@ -1223,7 +1285,6 @@ mod tests {
         assert_eq!(list[0].record.id, (KEEP + 5) as u64);
     }
 
-    #[cfg(windows)] // mac-port item 20: Windows path form
     #[test]
     fn no_claude_means_no_start() {
         let s = setup();

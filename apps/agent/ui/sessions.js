@@ -6,6 +6,14 @@
   var el = function (id) { return document.getElementById(id); };
   if (!invoke) return;
 
+  // A Mac session has no console of its own: claude cannot ask there.
+  var mac = /^Mac/.test(navigator.platform);
+  if (mac) {
+    var help = document.querySelectorAll('#sessions p.help');
+    help[0].textContent = 'Start a Claude Code Remote Control session in a repo, then follow it in the Claude app. Only this window can start one. No console opens on a Mac. The first time in a repo, run claude remote-control there once in a Terminal tab and answer its questions.';
+    help[1].textContent = 'With this on, each reply the session finishes shows here as its report, with a notification. The Claude app may list the session under an older name for the same repo.';
+  }
+
   var MODES = { default: 'ask for each action', acceptEdits: 'accept file edits', plan: 'plan only', auto: 'auto' };
   var last = '';
   var busy = false;
@@ -85,7 +93,9 @@
     el('ses-start').disabled = true;
     say('Starting.');
     invoke('start_session', { folder: folder, mode: el('ses-mode').value, reports: el('ses-reports').checked }).then(function (s) {
-      say('Started ' + s.name + '. Answer any prompt in its console, then open it in the Claude app.');
+      say('Started ' + s.name + (mac
+        ? '. Open it in the Claude app. If it ends at once, run claude remote-control in a Terminal tab in that repo and answer its questions.'
+        : '. Answer any prompt in its console, then open it in the Claude app.'));
     }, function (e) {
       say('Not started: ' + e + '.');
     }).then(function () {
