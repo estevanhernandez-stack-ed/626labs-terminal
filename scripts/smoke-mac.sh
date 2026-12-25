@@ -139,11 +139,18 @@ pid=$!
 # The Terminal gives up by itself after 60 s. This is for one that hangs.
 front=0
 samples=0
+unread=0
 end=$((SECONDS + 90))
 while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$end" ]; do
   if command -v lsappinfo >/dev/null 2>&1; then
-    # The process of the app in front, as "pid"=123. No answer is no sample.
-    now="$(lsappinfo info -only pid "$(lsappinfo front)" 2>/dev/null | tr -dc '0-9' || true)"
+    # The process of the app in front. Older systems answer "pid"=123; macOS
+    # 27 answers with several lines, one of them `pid = 123`. No answer is no
+    # sample. An answer with no pid in it is counted: see below.
+    answer="$(lsappinfo info -only pid "$(lsappinfo front 2>/dev/null)" 2>/dev/null || true)"
+    now="$(printf '%s\n' "$answer" | sed -nE 's/.*"?pid"? *= *"?([0-9]+)"?.*/\1/p' | head -1 || true)"
+    if [ -z "$now" ] && [ -n "$answer" ]; then
+      unread=$((unread + 1))
+    fi
     if [ -n "$now" ]; then
       samples=$((samples + 1))
       # The last test catches a launch that the shell made (mdv).
@@ -198,6 +205,11 @@ fi
 cat "$out"
 if [ "$samples" -gt 0 ]; then
   echo "smoke: the window was in front in $front of $samples samples."
+elif [ "$unread" -gt 0 ]; then
+  # The tool answered and no answer had a pid: its form changed again. A run
+  # that cannot measure must not pass as "never in front".
+  echo "smoke: failed: lsappinfo answered $unread times and no answer had a pid, so the front app was not measured." >&2
+  exit 1
 else
   echo "smoke: the check of the front app did not run."
 fi

@@ -77,8 +77,11 @@ samples=0
 kind=""
 end=$((SECONDS + 30))
 while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$end" ]; do
-  # The process of the app in front, as "pid"=123. No answer is no sample.
-  now="$(lsappinfo info -only pid "$(lsappinfo front)" 2>/dev/null | tr -dc '0-9' || true)"
+  # The process of the app in front. Older systems answer "pid"=123; macOS 27
+  # answers with several lines, one of them `pid = 123`. No answer is no
+  # sample, and a run with no sample fails below.
+  answer="$(lsappinfo info -only pid "$(lsappinfo front 2>/dev/null)" 2>/dev/null || true)"
+  now="$(printf '%s\n' "$answer" | sed -nE 's/.*"?pid"? *= *"?([0-9]+)"?.*/\1/p' | head -1 || true)"
   if [ -n "$now" ]; then
     samples=$((samples + 1))
     if [ "$now" = "$first" ] || [ "$now" = "$second" ] ||
@@ -90,7 +93,10 @@ while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$end" ]; do
   if [ -z "$second" ] && [ -f "$out.waiting" ]; then
     asn="$(lsappinfo find "pid=$first" 2>/dev/null || true)"
     if [ -n "$asn" ]; then
-      kind="$(lsappinfo info -only ApplicationType "$asn" 2>/dev/null | sed 's/.*=//' | tr -d '"' || true)"
+      # Older systems answer "ApplicationType"="UIElement"; macOS 27 answers
+      # with several lines, one of them holding type="UIElement".
+      kind="$(lsappinfo info -only ApplicationType "$asn" 2>/dev/null |
+        sed -nE 's/.*(ApplicationType"|type) *= *"([A-Za-z]+)".*/\2/p' | head -1 || true)"
     fi
     "${launch[@]}" &
     second=$!
@@ -146,6 +152,7 @@ absent() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
 gone() { ! kill -0 "$1" 2>/dev/null; }
 check "the result says ok (exit $status)" \
   test "$status" -eq 0 -a "$(grep -c '^  "ok": true,$' "$out" || true)" = 1
+check "the front app was read ($samples samples)" test "$samples" -gt 0
 check "the system calls it a menu bar app (${kind:-no answer})" test "$kind" = UIElement
 check "the second launch handed over and exited ($second_status)" test "$second_status" = 0
 check "the idle time is a number, 0 or more" \
