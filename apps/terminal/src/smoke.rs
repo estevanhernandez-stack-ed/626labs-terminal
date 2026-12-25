@@ -496,9 +496,15 @@ mod tests {
         ] {
             assert!(!code.contains(word), "{word}");
         }
-        // The one use of the tabs reads a process number.
-        assert_eq!(code.matches("Sessions>()").count(), 1);
+        // The two uses of the tabs: one reads a process number, one opens a
+        // result tab's shell and writes nothing to it.
+        assert_eq!(code.matches("Sessions>()").count(), 2);
         assert!(code.contains("app.state::<Sessions>().smoke_pid(tab)"));
+        assert!(code.contains(
+            "letspawned=app.state::<Sessions>().spawn_with(app.clone(),\
+             Some(folder.to_string_lossy().into_owned()),Some(shell.to_owned()),&args,\
+             Some(init),80,24,)?;Ok(ResultTab{spawned,nonce})}"
+        ));
         // The two messages it stands in with.
         assert_eq!(code.matches("agent_link::smoke_deliver(").count(), 2);
         assert_eq!(code.matches("pipe::Message::").count(), 2);

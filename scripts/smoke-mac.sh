@@ -250,6 +250,11 @@ for want in "bar shows printf 'approve-%s\\\\n' 626 in the first tab's folder; s
     exit 1
   fi
 done
+# The marks of a result tab, read by the page.
+if ! grep -qF -- '"detail": "exit 0, output result-626; the forged marks did nothing"' "$out"; then
+  echo "smoke: failed: the result marks step did not report." >&2
+  exit 1
+fi
 # No Agent runs here: the link is down, and the Terminal made no Agent folder.
 if ! grep -qF -- '"detail": "link down; no Agent folder"' "$out"; then
   echo "smoke: failed: the agent-link step did not report." >&2

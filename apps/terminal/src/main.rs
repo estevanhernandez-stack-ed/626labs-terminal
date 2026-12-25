@@ -830,6 +830,8 @@ fn main() {
             #[cfg(all(debug_assertions, target_os = "macos"))]
             smoke_mac::smoke_propose,
             #[cfg(all(debug_assertions, target_os = "macos"))]
+            smoke_mac::smoke_result_tab,
+            #[cfg(all(debug_assertions, target_os = "macos"))]
             smoke_mac::smoke_withdraw,
             #[cfg(all(debug_assertions, target_os = "macos"))]
             smoke_mac::smoke_request,

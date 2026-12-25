@@ -702,6 +702,43 @@
     });
   }
 
+  // ---- A result tab (shell_report/unix.rs). No request and no approval:
+  // the window types one harmless line itself and reads what the marks gave.
+  // The line prints a mark with no nonce and one with another nonce first.
+  var FORGED =
+    "printf '\\033]6262;D;;9\\007\\033]6262;D;%032d;9\\007' 0; printf 'result-%s\\n' 626\r";
+
+  function resultStep() {
+    if (!window.Keys.isMac()) return skipped("for macOS");
+    return invoke("smoke_result_tab").then(function (made) {
+      var tab = page.newTab(made.folder, { adopt: made.id, nonce: made.nonce, host: made.host });
+      var term = tab.term;
+      return until(function () {
+        return rows(term).some(function (l) {
+          return l.indexOf("smoke$") === 0;
+        });
+      }, 10000)
+        .then(function (prompt) {
+          if (!prompt) return null;
+          return invoke("pty_write", { id: tab.id, data: FORGED }).then(function () {
+            return until(function () {
+              return tab.result;
+            }, 10000);
+          });
+        })
+        .then(function (result) {
+          var last = tail(term);
+          page.closeTab(tab);
+          if (!result) return failed("no result. Last lines: " + last);
+          var output = result.output.trim();
+          if (result.exitCode !== 0 || output !== "result-626") {
+            return failed("exit " + result.exitCode + ", output " + JSON.stringify(output));
+          }
+          return passed("exit 0, output result-626; the forged marks did nothing");
+        });
+    });
+  }
+
   // ---- The window's keys (keys.js).
 
   // One row: the event's type, its modifiers (c Ctrl, s Shift, a Alt,
@@ -1152,6 +1189,9 @@
       })
       .then(function () {
         return step("approval-withdraw", onFirst(approvalWithdrawStep));
+      })
+      .then(function () {
+        return step("result-marks", onFirst(resultStep));
       })
       .then(function () {
         return step("tab-count", onFirst(countStep));

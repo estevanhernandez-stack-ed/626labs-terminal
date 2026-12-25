@@ -144,6 +144,34 @@ fn each_shell_starts_as_a_login_shell() {
     }
 }
 
+/// Only a tab whose recipe returns its result differs: a plain tab and an
+/// approval tab have the program, arguments and environment they had. A bash
+/// result tab is no login shell; its init file reads the login files.
+#[test]
+fn a_tab_with_no_result_starts_as_before() {
+    let command =
+        |shell: &str, args: &[OsString]| shell_command(Path::new(shell), Path::new("/"), args, &[]);
+    let argv = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
+    let zsh = command("/bin/zsh", &approval_args("zsh"));
+    assert_eq!(
+        zsh.get_argv(),
+        &argv(&["/bin/zsh", "-l", "-o", "INTERACTIVE_COMMENTS"])
+    );
+    let bash = command("/bin/bash", &approval_args("bash"));
+    assert_eq!(bash.get_argv(), &argv(&["/bin/bash", "-l"]));
+    for cmd in [zsh, bash, command("/bin/zsh", &[])] {
+        for name in ["ZDOTDIR", "__LAB626_ZDOTDIR", "PROMPT_COMMAND"] {
+            let same = cmd.get_env(name).map(|v| v.to_owned()) == std::env::var_os(name);
+            assert!(same, "{name}");
+        }
+    }
+    let report = command("/bin/bash", &argv(&["--init-file", "/x/init.bash"]));
+    assert_eq!(
+        report.get_argv(),
+        &argv(&["/bin/bash", "--init-file", "/x/init.bash"])
+    );
+}
+
 #[test]
 fn a_tab_has_the_terminal_names_and_none_of_another_mac_terminal() {
     let mut cmd = CommandBuilder::new("/bin/sh");
@@ -1030,4 +1058,417 @@ fn every_printable_ascii_character_arrives_unchanged_under_each_key_map() {
             });
         }
     });
+}
+
+// ---- The result marks of a zsh or bash tab (shell_report/unix.rs), on the
+// real shells of the Mac. HOME is a temp folder with start files that the
+// test makes, HISTFILE is /dev/null and nothing else of the person's
+// environment reaches the shell.
+
+use crate::shell_report::{self, unix::Init};
+
+const MARK: &str = "\x1b]6262;";
+
+/// One real shell on a real pty, in `Sessions` as a tab of the program is.
+struct ResultShell {
+    sessions: Sessions,
+    rx: Receiver<Vec<u8>>,
+    raw: String,
+    pending: Vec<u8>,
+    home: PathBuf,
+    nonce: String,
+    /// The folder of the start files; none for a plain tab.
+    start_files: Option<PathBuf>,
+}
+
+impl ResultShell {
+    /// `reporting` starts the shell as a result tab does, else as a plain
+    /// approval tab. `theirs` is the Terminal's own `ZDOTDIR`.
+    fn start(shell: &str, home: &Path, reporting: bool, theirs: Option<PathBuf>) -> ResultShell {
+        let nonce = shell_report::new_nonce().unwrap();
+        let init: Option<Init> = reporting.then(|| {
+            let theirs = theirs.map(PathBuf::into_os_string);
+            shell_report::unix::start(shell, &nonce, &std::env::temp_dir(), theirs).unwrap()
+        });
+        let args = init
+            .as_ref()
+            .map(|i| i.args.clone())
+            .unwrap_or_else(|| approval_args(shell));
+        let mut env: Vec<(OsString, OsString)> = vec![
+            ("HOME".into(), home.into()),
+            ("HISTFILE".into(), "/dev/null".into()),
+            ("PATH".into(), "/usr/bin:/bin".into()),
+        ];
+        env.extend(init.iter().flat_map(|i| i.env.clone()));
+        let path = PathBuf::from("/bin").join(shell);
+        let mut cmd = shell_command(&path, home, &args, &env);
+        let keep: Vec<&str> = TERMINAL_NAMES
+            .iter()
+            .map(|(name, _)| *name)
+            .chain(["TERM", "LANG"])
+            .collect();
+        let drop: Vec<OsString> = cmd
+            .iter_full_env_as_str()
+            .map(|(name, _)| OsString::from(name))
+            .filter(|name| !keep.iter().any(|k| name == k))
+            .filter(|name| !env.iter().any(|(k, _)| name == k))
+            .collect();
+        for name in drop {
+            cmd.env_remove(name);
+        }
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("a pty opens");
+        let child = pair.slave.spawn_command(cmd).expect("the shell starts");
+        std::mem::drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let writer = pair.master.take_writer().unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        let sessions = Sessions::default();
+        sessions.tabs.lock().unwrap().insert(
+            TAB,
+            Tab {
+                master: pair.master,
+                writer,
+                child,
+            },
+        );
+        let start_files = init.map(|i| {
+            let path = i.dir.path().to_owned();
+            sessions.inits.lock().unwrap().insert(TAB, i.dir);
+            path
+        });
+        ResultShell {
+            sessions,
+            rx,
+            raw: String::new(),
+            pending: Vec::new(),
+            home: home.to_owned(),
+            nonce,
+            start_files,
+        }
+    }
+
+    fn until(&mut self, what: &str, done: &dyn Fn(&str) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !done(&self.raw) {
+            assert!(Instant::now() < deadline, "no {what} in {:?}", self.raw);
+            if let Ok(chunk) = self.rx.recv_timeout(Duration::from_millis(50)) {
+                self.pending.extend_from_slice(&chunk);
+                let text = decode_chunk(&mut self.pending);
+                self.raw.push_str(&text);
+            }
+        }
+    }
+
+    fn prompt(&mut self) {
+        self.until("prompt", &|raw| {
+            raw.rsplit(MARK).next().unwrap().contains("ready> ")
+        });
+    }
+
+    fn type_line(&self, line: &str) {
+        send_line(&self.sessions, TAB, line).unwrap();
+    }
+
+    /// The marks that the page takes: those with the tab's nonce, without it,
+    /// and what came after each one up to the next.
+    fn marks(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        for (i, part) in self.raw.split(MARK).enumerate().skip(1) {
+            let (body, after) = part
+                .split_once('\x07')
+                .unwrap_or_else(|| panic!("mark {i} has no end"));
+            let ours = body.split(';').nth(1) == Some(self.nonce.as_str());
+            if ours {
+                out.push((
+                    body.replace(&format!(";{}", self.nonce), ""),
+                    after.to_owned(),
+                ));
+            } else if let Some(last) = out.last_mut() {
+                last.1.push_str(after);
+            }
+        }
+        out
+    }
+
+    /// Types one line and waits for its end mark and the next prompt. Answers
+    /// the exit code and the text between the two marks.
+    fn run(&mut self, line: &str, interrupt: bool) -> (i64, String) {
+        let before = self.marks().len();
+        self.type_line(line);
+        if interrupt {
+            let start = format!("{MARK}C;{}", self.nonce);
+            let want = self.raw.matches(&start).count() + 1;
+            self.until("start mark", &|raw| raw.matches(&start).count() >= want);
+            std::thread::sleep(Duration::from_millis(300));
+            self.sessions.write(TAB, b"\x03").unwrap();
+        }
+        let end = format!("{MARK}D;{};", self.nonce);
+        let want = self.raw.matches(&end).count() + 1;
+        self.until("end mark", &|raw| raw.matches(&end).count() >= want);
+        self.prompt();
+        let marks = self.marks();
+        let new = &marks[before..];
+        assert_eq!(new.len(), 2, "{line}: {:?}", self.raw);
+        assert_eq!(new[0].0, "C", "{line}");
+        let code = new[1].0.strip_prefix("D;").expect("an end mark");
+        (code.parse().unwrap(), new[0].1.clone())
+    }
+
+    fn log(&self) -> String {
+        fs::read_to_string(self.home.join("log")).unwrap_or_default()
+    }
+
+    /// Ends the tab; its start files go with it.
+    fn end(self) {
+        self.sessions.kill(TAB);
+        if let Some(dir) = self.start_files {
+            assert!(!dir.exists(), "the start files are still there");
+        }
+    }
+}
+
+/// Start files of a zsh user in `dot`: each says that it ran and what
+/// `ZDOTDIR` it saw, and `.zshrc` adds hooks of its own and strict options.
+fn zsh_files(dot: &Path) {
+    fs::create_dir_all(dot).unwrap();
+    for name in ["zshenv", "zprofile", "zshrc", "zlogin"] {
+        let mut text = format!("print -r -- \"{name} zdotdir=${{ZDOTDIR-unset}}\" >> $HOME/log\n");
+        if name == "zshrc" {
+            text.push_str(
+                "print -r -- \"history=$HISTFILE\" >> $HOME/log\n\
+                 HISTFILE=/dev/null\n\
+                 PS1='ready> '\n\
+                 export MARKER_626=theirs\n\
+                 precmd() { print -r -- \"their precmd $?\" >> $HOME/log; false }\n\
+                 their_preexec() { print -r -- \"their preexec\" >> $HOME/log }\n\
+                 their_hook() { false }\n\
+                 precmd_functions+=(their_hook)\n\
+                 preexec_functions+=(their_preexec)\n\
+                 setopt nounset allexport\n",
+            );
+        }
+        fs::write(dot.join(format!(".{name}")), text).unwrap();
+    }
+}
+
+fn bash_files(home: &Path) {
+    fs::write(
+        home.join(".bash_profile"),
+        "echo bash_profile >> $HOME/log\n\
+         HISTFILE=/dev/null\n\
+         PS1='ready> '\n\
+         export MARKER_626=theirs\n\
+         PROMPT_COMMAND='echo \"their prompt command $?\" >> $HOME/log;'\n\
+         trap 'echo \"their debug\" >> $HOME/log' DEBUG\n\
+         set -u -a\n",
+    )
+    .unwrap();
+}
+
+/// What no result tab may miss: the person's files and hooks ran, a forged
+/// mark is nothing, and no program gets the nonce.
+fn check_a_result_tab(tab: &mut ResultShell) {
+    let (code, output) = tab.run("printf 'fine-%s\\n' $MARKER_626", false);
+    assert_eq!(code, 0);
+    assert!(output.contains("fine-theirs\r\n"), "{output:?}");
+    assert!(!output.contains("ready>"), "{output:?}");
+    assert_eq!(tab.run("false", false).0, 1);
+
+    // A mark with no nonce and one with another nonce do not end the result.
+    let (code, output) = tab.run(
+        "printf '\\033]6262;D;;9\\007\\033]6262;D;%032d;9\\007' 0; printf 'forged-%s\\n' 626",
+        false,
+    );
+    assert_eq!(code, 0);
+    assert!(output.contains("forged-626"), "{output:?}");
+
+    let (code, output) = tab.run(
+        "/usr/bin/env; sh -c 'echo \"[${__lab626_nonce-unset}]\"'; ps -o command= -p $$",
+        false,
+    );
+    assert_eq!(code, 0);
+    assert!(output.contains("[unset]"), "{output:?}");
+    assert!(output.contains("MARKER_626=theirs"), "{output:?}");
+    assert!(!output.contains(&tab.nonce), "a program saw the nonce");
+    assert!(!output.contains("__LAB626"), "{output:?}");
+}
+
+fn check_the_exit_codes(tab: &mut ResultShell) {
+    for (line, code) in [
+        ("no-such-command-626", 127),
+        ("sh -c 'kill -TERM $$'", 143),
+        // The shell's own `$?`: the last command of a pipeline.
+        ("printf 'x\\n' | false", 1),
+        ("false | printf 'x\\n'", 0),
+        ("sh -c 'exit 3'", 3),
+    ] {
+        assert_eq!(tab.run(line, false).0, code, "{line}");
+    }
+    assert_eq!(tab.run("sleep 30", true).0, 130);
+    let (code, output) = tab.run("printf 'no line end'", false);
+    assert_eq!(code, 0);
+    assert!(output.contains("no line end"), "{output:?}");
+    // A blank line leaves no mark.
+    let marks = tab.marks().len();
+    tab.type_line("");
+    assert_eq!(tab.run("true", false).0, 0);
+    assert_eq!(tab.marks().len(), marks + 2);
+}
+
+/// The start files are read once, the first one is gone, and the person's
+/// hooks ran and saw the command's `$?`.
+fn check_zsh(tab: &mut ResultShell, seen: &str, history: &Path) {
+    let start_files = tab.start_files.clone().unwrap();
+    assert!(!start_files.join(".zshenv").exists(), "the nonce's file");
+    let log = tab.log();
+    for name in ["zshenv", "zprofile", "zshrc", "zlogin"] {
+        let line = format!("{name} zdotdir={seen}\n");
+        assert_eq!(log.matches(&line).count(), 1, "{line} in {log}");
+    }
+    let history = format!("history={}\n", history.display());
+    assert!(log.contains(&history), "{history} in {log}");
+    assert!(log.contains("their preexec\n"), "{log}");
+    assert!(log.contains("their precmd 1\n"), "{log}");
+}
+
+fn check_bash(tab: &ResultShell) {
+    let log = tab.log();
+    assert_eq!(log.matches("bash_profile\n").count(), 1, "{log}");
+    assert!(log.contains("their debug\n"), "{log}");
+    assert!(log.contains("their prompt command 1\n"), "{log}");
+}
+
+#[test]
+fn real_shells_zsh_reports_a_result() {
+    let home = tempfile_dir("report-zsh");
+    zsh_files(&home);
+    let mut tab = ResultShell::start("zsh", &home, true, None);
+    // Typed before the first prompt, as an approved line is.
+    assert_eq!(tab.run("false", false).0, 1);
+    check_a_result_tab(&mut tab);
+    check_zsh(&mut tab, "unset", &home.join(".zsh_history"));
+    tab.end();
+    fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
+fn real_shells_bash_reports_a_result() {
+    let home = tempfile_dir("report-bash");
+    bash_files(&home);
+    let mut tab = ResultShell::start("bash", &home, true, None);
+    assert_eq!(tab.run("false", false).0, 1);
+    check_a_result_tab(&mut tab);
+    check_bash(&tab);
+    tab.end();
+    fs::remove_dir_all(&home).unwrap();
+}
+
+/// The whole matrix. Run it with
+/// `cargo test -p terminal real_shells -- --ignored --nocapture`.
+#[test]
+#[ignore = "starts many real shells"]
+fn real_shells_report_the_start_and_the_exit_code() {
+    for shell in ["zsh", "bash"] {
+        let home = tempfile_dir(&format!("report-all-{shell}"));
+        match shell {
+            "zsh" => zsh_files(&home),
+            _ => bash_files(&home),
+        }
+        let mut tab = ResultShell::start(shell, &home, true, None);
+        tab.prompt();
+        assert!(tab.marks().is_empty(), "a mark from a start file");
+        check_a_result_tab(&mut tab);
+        check_the_exit_codes(&mut tab);
+        match shell {
+            "zsh" => check_zsh(&mut tab, "unset", &home.join(".zsh_history")),
+            _ => check_bash(&tab),
+        }
+        println!("== {shell}: files, hooks, forged marks, nonce, exit codes ok");
+        for (mark, _) in tab.marks() {
+            print!(" {mark}");
+        }
+        println!();
+        tab.end();
+
+        // The same files, no init: no hook and no mark.
+        let mut plain = ResultShell::start(shell, &home, false, None);
+        plain.prompt();
+        plain.type_line("type __lab626_hooks __lab626_debug; printf 'plain-%s\\n' $MARKER_626");
+        plain.until("output", &|raw| raw.contains("plain-theirs\r\n"));
+        assert!(plain.raw.contains("not found"), "{:?}", plain.raw);
+        assert!(!plain.raw.contains(MARK), "{:?}", plain.raw);
+        println!("== {shell}: a plain tab has no hooks and no marks");
+        plain.end();
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    // A .zshenv that moves ZDOTDIR: the later files come from there.
+    let home = tempfile_dir("report-moved");
+    let dot = home.join("dot");
+    zsh_files(&dot);
+    fs::write(
+        home.join(".zshenv"),
+        "print -r -- moved >> $HOME/log\nZDOTDIR=$HOME/dot\n",
+    )
+    .unwrap();
+    let mut tab = ResultShell::start("zsh", &home, true, None);
+    tab.prompt();
+    let (code, output) = tab.run(
+        "echo \"[$ZDOTDIR]\"; sh -c 'echo \"<${ZDOTDIR-unset}>\"'",
+        false,
+    );
+    assert_eq!(code, 0);
+    assert!(
+        output.contains(&format!("[{}]", dot.display())),
+        "{output:?}"
+    );
+    assert!(output.contains("<unset>"), "{output:?}");
+    let log = tab.log();
+    for name in ["moved\n", "zprofile ", "zshrc ", "zlogin "] {
+        assert_eq!(log.matches(name).count(), 1, "{name} in {log}");
+    }
+    assert!(!log.contains("zshenv "), "{log}");
+    assert!(log.contains(&format!("history={}", dot.join(".zsh_history").display())));
+    println!("== zsh: ZDOTDIR moved by .zshenv is honoured");
+    tab.end();
+    fs::remove_dir_all(&home).unwrap();
+
+    // The Terminal's own ZDOTDIR reaches the person's files and stays.
+    let home = tempfile_dir("report-outer");
+    let outer = home.join("outer");
+    zsh_files(&outer);
+    let mut tab = ResultShell::start("zsh", &home, true, Some(outer.clone()));
+    tab.prompt();
+    let (_, output) = tab.run("sh -c 'echo \"<$ZDOTDIR>\"'", false);
+    assert!(
+        output.contains(&format!("<{}>", outer.display())),
+        "{output:?}"
+    );
+    check_zsh_files_saw(&tab, &outer);
+    println!("== zsh: the Terminal's ZDOTDIR is honoured");
+    tab.end();
+    fs::remove_dir_all(&home).unwrap();
+}
+
+fn check_zsh_files_saw(tab: &ResultShell, dot: &Path) {
+    let log = tab.log();
+    for name in ["zshenv", "zprofile", "zshrc", "zlogin"] {
+        let line = format!("{name} zdotdir={}\n", dot.display());
+        assert_eq!(log.matches(&line).count(), 1, "{line} in {log}");
+    }
 }

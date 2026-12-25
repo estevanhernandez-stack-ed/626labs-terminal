@@ -291,6 +291,42 @@ fn program_of(pid: u32) -> Option<String> {
         .map(|f| f.to_string_lossy().into_owned())
 }
 
+/// A shell that starts as a result tab's does, with a nonce of its own.
+#[derive(serde::Serialize)]
+pub struct ResultTab {
+    #[serde(flatten)]
+    spawned: crate::pty::Spawned,
+    nonce: String,
+}
+
+/// Opens a result tab's shell in the first tab's folder, for the page to
+/// adopt. No request is behind it, so what the page reports for it goes
+/// nowhere, and nothing is written to it here.
+#[tauri::command(async)]
+pub fn smoke_result_tab(
+    app: tauri::AppHandle,
+    startup: tauri::State<'_, crate::Startup>,
+) -> Result<ResultTab, String> {
+    let folder = smoke::first_folder(&startup)?;
+    let shell = crate::pty::approval_shell_here().ok_or("No shell.")?;
+    let nonce = crate::shell_report::new_nonce().ok_or("No randomness.")?;
+    let zdotdir = std::env::var_os("ZDOTDIR");
+    let init = crate::shell_report::unix::start(shell, &nonce, &std::env::temp_dir(), zdotdir)
+        .map_err(|e| e.kind().to_string())?;
+    let args = init.args.clone();
+    keep_page_running(&app);
+    let spawned = app.state::<Sessions>().spawn_with(
+        app.clone(),
+        Some(folder.to_string_lossy().into_owned()),
+        Some(shell.to_owned()),
+        &args,
+        Some(init),
+        80,
+        24,
+    )?;
+    Ok(ResultTab { spawned, nonce })
+}
+
 /// Reads the request. It changes nothing.
 #[tauri::command]
 pub fn smoke_request(app: tauri::AppHandle) -> Result<Request, String> {
