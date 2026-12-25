@@ -1,13 +1,13 @@
 # Run Report: mac-port
 
-10 merged, 16 held, 4 parked, 1 stopped.
+10 merged, 19 held, 4 parked, 1 stopped.
 
 The macOS port is built to parity on local branches. Nothing was pushed. The 4 parked entries are a renumbering, not failures (see Parked). Read "What the run did on this Mac" before anything else if you only have two minutes.
 
 | State | Items | What it means |
 |---|---|---|
 | Merged | 1 to 9, 25 | The Terminal on macOS, on `cart/mac-port`. Ready to push on your word. |
-| Held | 10 to 21, 28 to 31 | The Agent, the pipe, the lanes, the wall, the package, the docs. One stack of branches. Each needs your review because it gates access or runs programs. |
+| Held | 10 to 21, 28 to 34 | The Agent, the pipe, the lanes, the wall, the package, the docs, and three items after your answers (32 to 34). One stack of branches. Each needs your review because it gates access or runs programs. |
 | Parked | 22, 23, 26, 27 | Bookkeeping only. Filed again as 28, 31, 29, 30 and built there. |
 | Stopped | 24 | Signing, notarization, the release job. Written up below, not built. |
 
@@ -42,7 +42,7 @@ One note for this branch: its `scripts/smoke-mac.sh` has the older way to read t
 
 ## Waiting on you
 
-One stack. Each branch is built on the one above it, so they review and merge in this order. The tip, `cart/mac-port--31-docs-2`, holds all of it.
+One stack. Each branch is built on the one above it, so they review and merge in this order. The tip, `cart/mac-port--34-quiet-open-event`, holds all of it.
 
 - **Item 10: the pipe on a Unix socket** (`cart/mac-port--10-pipe`, `653610e`)
   - Look at: `crates/pipe/src/unix.rs`, the peer check.
@@ -63,6 +63,9 @@ One stack. Each branch is built on the one above it, so they review and merge in
     - **Item 29: the wall switch** (`--29-wall-switch-2`, `47c5d6f`). Look at `wall.rs` and the fail-closed order. Held because it changes whether a machine may reach the Lab.
     - **Item 30: the Terminal alone** (`--30-terminal-alone-2`, `777226c`, `37756f9`). Look at `connected.rs` and `docs/plain-and-connected.md`.
     - **Item 31: guide, repo map, parity table** (`--31-docs-2`, `21b2462`). Look at `docs/mac-parity.md` first: 115 rows, 29 done, 73 done with a difference, 13 not done. Documents only. Ground rules 2 and 7 gained the macOS places; ground rule 1 is untouched.
+    - **Item 32: ground rule 1** (`--32-ground-rule-1`, `74b5a76`). The wording that you approved, in `CLAUDE.md`. The module comment in `lane.rs` and `docs/phone-approvals.md` quote the rule, so they changed with it (D98).
+    - **Item 33: the name Terminal 626** (`--33-terminal-626`, `3aec874`). 30 files. The bundle is `Terminal 626.app`. The window title, the header and the reply texts are shared with Windows, so they change there too. Two Windows-only places keep the old words (D99).
+    - **Item 34: the quiet open event** (`--34-quiet-open-event`, `e98ce39`). Look at `menu.rs`. It fixes a fault from item 30 that a locked screen hid (D100, D101).
 
 ### Your decisions, in order of weight
 
@@ -77,10 +80,18 @@ One stack. Each branch is built on the one above it, so they review and merge in
 ### Your answers (2026-12-25)
 
 - **The pipe gap:** the real fix comes first (D95). The gap is not accepted for a first Mac build. Recommended design: an XPC service with a code-signing requirement. It needs a signed build and a personal Mac.
-- **Ground rule 1:** you asked to see the wording. It is not applied.
-- **The plain Terminal's name:** "Terminal 626" (D96). Not applied to code yet. Open under it: whether the full package takes the name, the identifier, the licence.
+- **Ground rule 1:** you approved the wording on 2026-12-25. Item 32 applies it (D98). The Status view and the guide still tell a person not to connect a machine that belongs to an employer. That caution is stricter than the rule, and I left it.
+- **The name:** "Terminal 626", for the Terminal alone and for the full package (D96, D99). Item 33 applies it. The identifier stays `com.626labs.terminal`, and the Agent keeps its name. Open: the licence, the update path of the Terminal alone, and two Windows-only places (the menu package's display name, and the menu text "Open in 626 Terminal").
 - **The Windows findings:** they stay in the repo (D97). This run folder is committed on `cart/mac-port`.
 - **The hand check:** accepted as the next step on a personal Mac.
+
+### A correction (2026-12-25)
+
+This report said that no bundle smoke run came to the front. For items 30 and 31 that was not a real measure. Their bundle runs happened with the screen locked, and a locked screen keeps every app back.
+
+With the screen unlocked, the bundle from item 31 was in front in 2 of 57 samples, about 0.6 s at the end of the run. A real open event caused it. The bundles from items 21 and 29 pass with 0. The cause was the "Start the Agent" menu item of item 30, which was put into the app menu after the menu was made (D100).
+
+Item 34 fixes it: 0 of 55, 0 of 55 and 0 of 51 samples with the screen unlocked. Both smoke scripts now say when the screen was locked (D101). On 2026-12-25 the failing runs took the keyboard focus on this Mac about 8 times, for about 0.6 s each.
 
 ### Findings on the Windows side
 
@@ -137,7 +148,7 @@ None of these is a failure. I started item 22 before item 21 existed. The run he
 
 ## Decisions to skim
 
-Full ledger: `decisions.md`, D1 to D97. Highest stakes:
+Full ledger: `decisions.md`, D1 to D101. Highest stakes:
 
 - D49: the pipe's peer check on macOS has a known gap for a process of the same user. Held, not fixed.
 - D56, D87: one build, two lanes, fixed for the life of a process. The wall switch writes the lane and restarts, and it fails closed.
@@ -209,7 +220,7 @@ The numbered walkthrough is in `docs/mac-parity.md` on the tip branch, under "No
 To start it on a personal Mac:
 ```bash
 git fetch origin            # after the branches are pushed
-git switch cart/mac-port--31-docs-2
+git switch cart/mac-port--34-quiet-open-event
 bash scripts/build-mac.sh --debug
 ```
 Nothing on this list was seen by a person. The tests and the quiet smoke runs prove the logic. A screen proves the rest.

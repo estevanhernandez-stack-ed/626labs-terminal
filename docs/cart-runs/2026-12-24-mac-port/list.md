@@ -222,3 +222,11 @@ Item 22 was started before item 21, on which it depends. The run helper could no
 | 26 | 29 | The wall switch: change lanes from the menu bar |
 | 27 | 30 | The Terminal alone: a plain terminal with no Agent |
 | 23 | 31 | The guide, the repo map and the parity table |
+
+## Items after the owner's answers (2026-12-25)
+
+| Number | Item | Branch | State |
+|---|---|---|---|
+| 32 | Ground rule 1: the approved wording | `cart/mac-port--32-ground-rule-1` | held |
+| 33 | The name Terminal 626, on the Terminal alone and the full package | `cart/mac-port--33-terminal-626` | held |
+| 34 | A real open event no longer brings a quiet smoke run forward | `cart/mac-port--34-quiet-open-event` | held |

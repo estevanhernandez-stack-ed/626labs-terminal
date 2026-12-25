@@ -680,3 +680,31 @@
 - **Alternative not taken:** Keep the findings on the dashboard only.
 - **Item:** close-out
 - **How to reverse:** Revert the commit on `cart/mac-port` before a push.
+
+## D98
+- **Decision:** Ground rule 1 has the wording that the owner approved (2026-12-25): "The wall stays up during employer work." The caution "Do not connect a machine that belongs to an employer" in the Status view and the guide stays.
+- **Why:** The owner said yes to the wording. Three places quote the rule as a rule (`CLAUDE.md`, the module comment in `lane.rs`, `docs/phone-approvals.md`), so they changed together. The caution is product text for every user, tests pin it, and it is stricter than the rule. The owner approved a change to the rule, not to that text.
+- **Alternative not taken:** Change the caution to match the rule.
+- **Item:** 32
+- **How to reverse:** Revert `74b5a76`.
+
+## D99
+- **Decision:** The name Terminal 626 goes on every surface that macOS shows and on the surfaces that Windows and macOS share (window title, header, reply texts, `mdv` message). The Windows menu package's display name and the menu text "Open in 626 Terminal" keep the old words.
+- **Why:** The owner said "one name for both" (2026-12-25). A shared string cannot have two names. The two Windows-only places need a re-pack and a look at Explorer, and this Mac cannot do either. No program code depends on the bundle's name. Risk: the Lab or the dashboard could match the old reply text "Opened a tab in the 626 Labs Terminal."; that was not checked.
+- **Alternative not taken:** A macOS-only name through `tauri.macos.conf.json` and a branch in the page. It would leave one product with two names.
+- **Item:** 33
+- **How to reverse:** Revert `3aec874`.
+
+## D100
+- **Decision:** "Start the Agent" is in the list that makes the app menu. It is not put in afterwards. A test pins that `menu.rs` has no later insert.
+- **Why:** With the item put in after the submenu was made, a real open event (`open -g` to the debug bundle) brought the window to the front for about 0.6 s at the end of a default smoke run: 2 of 55 to 58 samples in 6 runs. Bundles from items 21 and 29 gave 0, the bundle from item 31 gave 2, a build with the item off gave 0, and the item built with the menu gave 0 in 3 runs. Why the framework's insert has this effect is not known.
+- **Alternative not taken:** Leave the item out of quiet smoke runs. That hides the fault and does not remove it.
+- **Item:** 34
+- **How to reverse:** Revert `e98ce39`.
+
+## D101
+- **Decision:** A smoke run counts its looks with the screen locked and says that such a run does not show that a window stays back. It does not fail.
+- **Why:** A locked screen keeps every app back, so "0 in front" then says nothing. Item 30's bundle runs passed at 21:26 on 2026-12-24 with the display off since 20:59, and the fault of D100 passed with them. The statement "0 in front" for the bundle runs of items 30 and 31 was wrong, and the report now says so. A failure would stop every unattended run, because those happen with the screen locked.
+- **Alternative not taken:** Fail a run made with the screen locked.
+- **Item:** 34
+- **How to reverse:** Revert `e98ce39`.
