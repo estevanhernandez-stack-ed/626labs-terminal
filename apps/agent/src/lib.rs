@@ -39,6 +39,8 @@ pub mod question;
 #[cfg(windows)]
 pub mod question_toast;
 pub mod recipes;
+#[cfg(unix)]
+pub mod recipes_unix;
 pub mod report;
 #[cfg(windows)]
 pub mod report_toast;
@@ -233,9 +235,6 @@ fn executor_for(app: &AppHandle) -> Arc<dyn Executor> {
                     Arc::clone(hub.inner()) as Arc<dyn pipe_hub::Terminal>,
                     pipe_hub::terminal_exe_beside,
                 ));
-                // mac-port item 17: proposeCommand and runRecipe stay
-                // refused on macOS until a recipe is quoted for zsh and bash.
-                #[cfg(windows)]
                 {
                     let mut proposals = propose::Proposals::new(
                         home,
@@ -1154,11 +1153,11 @@ mod tests {
         assert_eq!(code.matches("sync_explorer_menu()").count(), 2);
     }
 
-    /// mac-port item 17 turns `proposeCommand` and `runRecipe` on for macOS,
-    /// with the quoting of a recipe for zsh and bash. Until then only Windows
-    /// gives the executor the route to the approval bar for them.
+    /// `proposeCommand` and `runRecipe` reach the approval bar on Windows and
+    /// on macOS: nothing stands between the terminal route and the proposals,
+    /// so no platform gate can take one of them away.
     #[test]
-    fn a_mac_still_refuses_a_proposed_command_and_a_recipe() {
+    fn both_platforms_give_the_executor_the_route_to_the_approval_bar() {
         let src = include_str!("lib.rs").replace("\r\n", "\n");
         let code: String = src[..src.find("\nmod tests {").unwrap()]
             .lines()
@@ -1167,6 +1166,15 @@ mod tests {
             .collect();
         assert_eq!(code.matches("propose::Proposals::new(").count(), 1);
         assert_eq!(code.matches("with_proposals(").count(), 1);
-        assert!(code.contains("#[cfg(windows)]{letmutproposals=propose::Proposals::new("));
+        assert!(code.contains(r#"#[cfg(any(windows,target_os="macos"))]ifletSome(policy)="#));
+        let route = [
+            "actions=actions.with_terminal_route(actions::TerminalRoute::new(",
+            "Arc::clone(hub.inner())asArc<dynpipe_hub::Terminal>,",
+            "pipe_hub::terminal_exe_beside,",
+            "));",
+            "{letmutproposals=propose::Proposals::new(",
+        ]
+        .concat();
+        assert!(code.contains(&route));
     }
 }

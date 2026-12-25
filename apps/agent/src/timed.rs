@@ -143,9 +143,24 @@ pub fn now_ms() -> u64 {
 
 /// The folder as the key sees it: backslashes only, no trailing backslash
 /// (except a drive root), lowercase. The caller passes the resolved path.
+#[cfg(windows)]
 pub fn canonical_folder(resolved: &str) -> String {
     let mut s = resolved.replace('/', "\\").to_lowercase();
     while s.len() > 3 && s.ends_with('\\') {
+        s.pop();
+    }
+    s
+}
+
+/// On a Mac: the resolved path as the file system gave it, with no trailing
+/// slash (except the root). It is not lowercased and not normalized: a volume
+/// can tell two spellings apart, and a grant for one must never cover the
+/// other. Two spellings of one folder only mean that the person is asked
+/// again.
+#[cfg(unix)]
+pub fn canonical_folder(resolved: &str) -> String {
+    let mut s = resolved.to_owned();
+    while s.len() > 1 && s.ends_with('/') {
         s.pop();
     }
     s
@@ -204,6 +219,7 @@ fn is_hex(s: &str, len: usize) -> bool {
 /// text: `runas` (also in `-Verb RunAs` and `-Verb:RunAs`), `sudo` (also
 /// `gsudo`), and `Start-Process` (or `saps`) with any `-Verb`. A false
 /// match only costs the person a timed choice, so the check errs wide.
+#[cfg(windows)]
 pub fn asks_for_admin(command: &str) -> bool {
     let lower = command.to_lowercase();
     if lower.contains("runas") || lower.contains("sudo") {
@@ -215,6 +231,67 @@ pub fn asks_for_admin(command: &str) -> bool {
         .collect();
     let starts_process = words.iter().any(|w| *w == "start-process" || *w == "saps");
     starts_process && words.iter().any(|w| w.starts_with("-v"))
+}
+
+/// A command that asks for admin rights on a Mac. Case-insensitive, on the
+/// whole text, and again with quotes and backslashes taken out, as the shell
+/// reads `su''do` as `sudo`. A false match only costs the person a timed
+/// choice, so the check errs wide. It cannot see into a script or a variable.
+///
+/// - `sudo` (also `visudo`), `doas` and `pkexec`, anywhere; `su` as a word.
+/// - `osascript` with `administrator`.
+/// - `launchctl` with `bootstrap` and `system`.
+/// - `authorizationdb` and `execute-with-privileges` (both of `security`),
+///   `dscl` and `dsenableroot` (users and groups), `csrutil`.
+/// - `spctl` with `--master-disable` or `--global-disable`.
+/// - `chown` with `root`; `chmod` with a setuid or setgid form.
+#[cfg(unix)]
+pub fn asks_for_admin(command: &str) -> bool {
+    let lower = command.to_lowercase();
+    let bare: String = lower
+        .chars()
+        .filter(|c| !matches!(c, '\'' | '"' | '\\'))
+        .collect();
+    admin_in_text(&lower) || admin_in_text(&bare)
+}
+
+#[cfg(unix)]
+fn admin_in_text(text: &str) -> bool {
+    const ANYWHERE: [&str; 8] = [
+        "sudo",
+        "doas",
+        "pkexec",
+        "authorizationdb",
+        "execute-with-privileges",
+        "dscl",
+        "dsenableroot",
+        "csrutil",
+    ];
+    let has = |w: &str| text.contains(w);
+    let su = text
+        .split(|c: char| c.is_whitespace() || ";&|()<>{}'\"`$=:/\\".contains(c))
+        .any(|w| w == "su");
+    // `4755`, `2755`, `u+s`, `g=rws`.
+    let setuid = |w: &str| {
+        let octal = w.trim_start_matches('0');
+        let octal = octal.len() == 4
+            && octal.bytes().all(|b| (b'0'..=b'7').contains(&b))
+            && !matches!(octal.as_bytes()[0], b'1');
+        let symbolic = w.split(',').any(|part| {
+            part.find(['+', '='])
+                .is_some_and(|at| part[at + 1..].contains('s'))
+        });
+        octal || symbolic
+    };
+    su || ANYWHERE.into_iter().any(has)
+        || (has("osascript") && has("administrator"))
+        || (has("launchctl") && has("bootstrap") && has("system"))
+        || (has("spctl") && (has("--master-disable") || has("--global-disable")))
+        || (has("chown") && has("root"))
+        || (has("chmod")
+            && text
+                .split(|c: char| c.is_whitespace() || ";&|()'\"`".contains(c))
+                .any(setuid))
 }
 
 /// The choices the bar may offer. `command` is the exact text that would
@@ -577,6 +654,7 @@ mod tests {
         (k, e)
     }
 
+    #[cfg(windows)]
     #[test]
     fn the_same_inputs_match_a_live_grant() {
         let dir = tempfile::tempdir().unwrap();
@@ -748,6 +826,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn every_admin_pattern_offers_once_only() {
         let admin = [
@@ -805,6 +884,127 @@ mod tests {
         );
         // A recipe subject with no recipe cannot be judged.
         assert_eq!(offered_choices(Subject::Recipe, None, "build"), ["once"]);
+    }
+
+    /// The same folder text gives the same grant on a Mac: the folder is taken
+    /// as the file system gave it.
+    #[cfg(unix)]
+    #[test]
+    fn the_same_inputs_match_a_live_grant_on_a_mac() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = "/Users/someone/Projects/App";
+        let body = KeyBody::Command("npm test");
+        let k = key_for(&body, folder, "agent", "k1", "m_1");
+        let e = grant(dir.path(), &req(&k, "npm test", "1d"), NOW).unwrap();
+        assert_eq!(e.id.len(), 32);
+        assert_eq!(find(dir.path(), &k, NOW + 1).unwrap(), e);
+        // A slash at the end is no other folder.
+        let slashed = format!("{folder}//");
+        assert_eq!(key_for(&body, &slashed, "agent", "k1", "m_1"), k);
+        // Another spelling is: case, a backslash (a plain letter of a name
+        // here) and another Unicode form.
+        for other in [
+            "/Users/someone/projects/App",
+            "/Users/someone/Projects/app",
+            r"\Users\someone\Projects\App",
+            "/Users/someone/Projects/App ",
+        ] {
+            assert_ne!(key_for(&body, other, "agent", "k1", "m_1"), k, "{other}");
+        }
+        assert_ne!(
+            key_for(&body, "/x/caf\u{e9}", "agent", "k1", "m_1"),
+            key_for(&body, "/x/cafe\u{301}", "agent", "k1", "m_1")
+        );
+        assert_eq!(canonical_folder("/"), "/");
+        assert_eq!(canonical_folder("/Users/Me/A B/"), "/Users/Me/A B");
+    }
+
+    /// Both platforms make one key of the same inputs: only the form of the
+    /// folder differs, and this folder text is the same in both forms.
+    #[test]
+    fn the_key_is_the_same_on_both_platforms() {
+        let folder = r"c:\work\app";
+        assert_eq!(canonical_folder(folder), folder);
+        assert_eq!(
+            key_for(&KeyBody::Command("npm test"), folder, "agent", "k1", "m_1"),
+            "2a36562999bdc70472557b8749b70dae6e8c243d5c9d5153ff09cad44dd19209"
+        );
+        let params = map(&[("mode", "debug")]);
+        let body = KeyBody::Recipe {
+            hash: "h1",
+            params: &params,
+        };
+        assert_eq!(
+            key_for(&body, folder, "oauth", "k2", "m_2"),
+            "5d27062f59cc4830e2a5a5aa1c502374bc6953d1bbe79e45119bb238b5ac2df6"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn every_mac_admin_pattern_offers_once_only() {
+        let admin = [
+            "sudo ls",
+            "SUDO ls",
+            "/usr/bin/sudo -n ls",
+            "visudo",
+            "su''do ls",
+            r"s\udo ls",
+            "doas ls",
+            "pkexec ls",
+            "su",
+            "su - root",
+            "su -c id root",
+            "/usr/bin/su root",
+            "echo x | su",
+            r"\su root",
+            "\"su\" root",
+            "osascript -e 'do shell script \"id\" with administrator privileges'",
+            "osascript -l JavaScript -e 'a.doShellScript(\"id\",{administratorPrivileges:true})'",
+            "launchctl bootstrap system /Library/LaunchDaemons/x.plist",
+            "security authorizationdb write system.preferences allow",
+            "security execute-with-privileges /bin/ls",
+            "dscl . -append /Groups/admin GroupMembership me",
+            "dsenableroot",
+            "csrutil disable",
+            "spctl --master-disable",
+            "spctl --global-disable",
+            "chown root:wheel x",
+            "chown -R root x",
+            "chmod 4755 x",
+            "chmod 2755 x",
+            "chmod 04755 x",
+            "chmod u+s x",
+            "chmod g=rws x",
+            "chmod a+x,u+s x",
+        ];
+        for c in admin {
+            assert_eq!(offered_choices(Subject::Command, None, c), ["once"], "{c}");
+        }
+        for c in [
+            "npm run build",
+            "echo run",
+            "git status",
+            "npm run summary",
+            "git submodule status",
+            "launchctl list",
+            "launchctl bootstrap gui/501 x.plist",
+            "osascript -e 'beep'",
+            "chmod 755 x",
+            "chmod 0644 x",
+            "chmod 1777 x",
+            "chmod +x scripts/test.sh",
+            "chmod u+rwx x",
+            "chown me x",
+            "runas x",
+            "Start-Process notepad -Verb Open",
+        ] {
+            assert_eq!(
+                offered_choices(Subject::Command, None, c),
+                ["once", "1d", "7d", "30d"],
+                "{c}"
+            );
+        }
     }
 
     #[test]

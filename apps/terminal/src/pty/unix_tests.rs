@@ -732,3 +732,175 @@ fn a_unix_shell_changes_the_lines_that_the_gate_refuses() {
         assert_eq!(real.file("ran"), "whole\n", "{shell}");
     }
 }
+
+// ---- A recipe's values, typed into an approval tab ------------------------
+//
+// The Agent renders each line of `tests/unix-quoting-cases.json` (a test
+// there holds the table to `recipes::render`). Here each line is written to a
+// real shell as an approved one is, and the program must get the values byte
+// for byte, as two arguments, with no command of their own run.
+
+#[derive(serde::Deserialize)]
+struct QuotedCase {
+    a: String,
+    b: String,
+    line: String,
+}
+
+/// The count of the arguments, then their bytes in hex, each ended by a zero.
+const DUMPER: &str = "#!/bin/sh\n{ printf '%s\\n' \"$#\"; printf '%s\\0' \"$@\" | /usr/bin/xxd -p | /usr/bin/tr -d '\\n'; echo; } >> out\n";
+
+/// An interactive shell of an approval tab, with no start file and no history.
+fn quoting_tab(tag: &str, shell: &str, id: &str) -> Real {
+    use std::os::unix::fs::PermissionsExt;
+    let flags = if id == "zsh" {
+        "-f -i"
+    } else {
+        "--noprofile --norc -i"
+    };
+    let extra: Vec<String> = approval_args(id)
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let script = format!(
+        "unset INPUTRC; export HISTFILE=/dev/null LC_ALL=en_US.UTF-8; exec {shell} {flags} {}",
+        extra.join(" ")
+    );
+    let mut cmd = CommandBuilder::new("/bin/sh");
+    cmd.args(["-c", &script]);
+    unix_environment(&mut cmd);
+    let home = tempfile_dir(tag);
+    let dump = home.join("dump");
+    fs::write(&dump, DUMPER).unwrap();
+    fs::set_permissions(&dump, fs::Permissions::from_mode(0o755)).unwrap();
+    let real = Real::new(tag, cmd, home);
+    real.prompt();
+    real
+}
+
+/// The arguments that the next run of the dumper got.
+fn dumped(real: &Real, line: &str) -> Vec<Vec<u8>> {
+    let out = real.home.join("out");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let text = loop {
+        let text = fs::read_to_string(&out).unwrap_or_default();
+        if text.matches('\n').count() == 2 {
+            break text;
+        }
+        assert!(Instant::now() < deadline, "nothing ran for {line:?}");
+        let _ = real.output.recv_timeout(Duration::from_millis(5));
+    };
+    fs::remove_file(&out).unwrap();
+    let (count, hex) = text.split_once('\n').unwrap();
+    let bytes: Vec<u8> = (0..hex.trim_end().len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    let mut args: Vec<Vec<u8>> = bytes.split(|b| *b == 0).map(<[u8]>::to_vec).collect();
+    args.pop();
+    assert_eq!(args.len(), count.parse::<usize>().unwrap(), "{line:?}");
+    args
+}
+
+fn every_case_arrives_unchanged(real: &Real, what: &str) {
+    let table: Vec<QuotedCase> =
+        serde_json::from_str(include_str!("../../../agent/tests/unix-quoting-cases.json")).unwrap();
+    assert!(table.len() > 50);
+    for case in table {
+        send_line(&real.sessions, TAB, &case.line).unwrap();
+        let got = dumped(real, &case.line);
+        assert_eq!(
+            got,
+            [case.a.into_bytes(), case.b.into_bytes()],
+            "{what}: {:?}",
+            case.line
+        );
+        assert!(
+            !real.home.join("CANARY").exists(),
+            "{what}: {:?}",
+            case.line
+        );
+    }
+}
+
+#[test]
+fn a_quoted_value_typed_into_an_approval_tab_arrives_unchanged() {
+    for (tag, shell, id) in [
+        ("quote-zsh", "/bin/zsh", "zsh"),
+        ("quote-bash", "/bin/bash", "bash"),
+    ] {
+        every_case_arrives_unchanged(&quoting_tab(tag, shell, id), shell);
+    }
+}
+
+/// What a person's start files may set: options that change how words are
+/// read, global aliases, and widgets that act on typed keys.
+#[test]
+fn a_quoted_value_arrives_unchanged_under_a_person_s_shell_settings() {
+    for (tag, shell, id, setup) in [
+        (
+            "set-zsh",
+            "/bin/zsh",
+            "zsh",
+            &[
+                "setopt rcquotes globsubst shwordsplit ignorebraces extendedglob magicequalsubst",
+                "alias -g G='; touch CANARY' Q=changed",
+                "autoload -Uz url-quote-magic bracketed-paste-magic",
+                "zle -N self-insert url-quote-magic",
+                "zle -N bracketed-paste bracketed-paste-magic",
+                "bindkey ' ' magic-space",
+            ][..],
+        ),
+        (
+            "set-bash",
+            "/bin/bash",
+            "bash",
+            &[
+                "shopt -s expand_aliases extglob nullglob dotglob nocaseglob",
+                "set -H -o braceexpand",
+                "alias G='touch CANARY' Q=changed",
+                "bind 'set show-all-if-ambiguous on'",
+                "bind 'Space: magic-space'",
+            ][..],
+        ),
+    ] {
+        let real = quoting_tab(tag, shell, id);
+        for line in setup {
+            send_line(&real.sessions, TAB, line).unwrap();
+        }
+        every_case_arrives_unchanged(&real, shell);
+    }
+}
+
+/// What the rules do not cover: a global alias of the person changes a word
+/// that stands with no quotes, in a command the sender proposed or in the
+/// words of a recipe. The bar shows the word, not what it stands for. A
+/// quoted value is never such a word.
+#[test]
+fn a_global_alias_changes_an_unquoted_word_and_not_a_quoted_one() {
+    let real = quoting_tab("alias-zsh", "/bin/zsh", "zsh");
+    send_line(&real.sessions, TAB, "alias -g Q=changed").unwrap();
+    let line = "./dump Q 'Q'";
+    send_line(&real.sessions, TAB, line).unwrap();
+    assert_eq!(dumped(&real, line), [&b"changed"[..], b"Q"]);
+}
+
+/// What no quoting covers, pinned so that it is seen: a line that is typed
+/// into a shell goes through its key bindings. With `bindkey -m` in the
+/// person's zsh, a byte above 127 is a Meta key. U+00A0 then moves the cursor,
+/// the rest of the value lands before the opening quote, and it runs. The same
+/// holds for a proposed command. A change that closes this turns the assert
+/// around.
+#[test]
+fn a_meta_key_binding_of_the_person_lets_a_value_move_the_cursor() {
+    let real = quoting_tab("meta-zsh", "/bin/zsh", "zsh");
+    send_line(&real.sessions, TAB, "bindkey -m 2> /dev/null").unwrap();
+    let line = "./dump 'x\u{a0}\u{a0}\u{a0}touch CANARY #'";
+    send_line(&real.sessions, TAB, line).unwrap();
+    let canary = real.home.join("CANARY");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !canary.exists() {
+        assert!(Instant::now() < deadline, "the value did not run");
+        let _ = real.output.recv_timeout(Duration::from_millis(5));
+    }
+}

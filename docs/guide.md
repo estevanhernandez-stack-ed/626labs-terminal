@@ -80,7 +80,7 @@ Press **Save recipe** at the end.
 A parameter is one of two kinds. A new one starts as Choice.
 
 - **Choice:** the sender picks from your list.
-- **Text:** the sender writes up to 200 characters. The Agent quotes the text, so PowerShell cannot read it as a second command. Put a text parameter after a space, with no quotes around it. Right: `claude {task}`. Wrong: `claude "{task}"`.
+- **Text:** the sender writes up to 200 characters. The Agent quotes the text, so the shell cannot read it as a second command. Put a text parameter after a space, with no quotes around it. Right: `claude {task}`. Wrong: `claude "{task}"`.
 
 One name is built in: `{session-id}`. It needs no parameter. The Agent puts a new session id there on each run, and a sender cannot set it. Use it as `--session-id {session-id}` in a Claude Code command.
 
@@ -90,6 +90,35 @@ Two options, both off by default:
 - **Send the result back** sends the exit code and the last 20 lines of output to the Lab. Leave it off for a command that can print a secret.
 
 Try a harmless recipe first, such as `git status` in one repo.
+
+### The shell of the machine
+
+A recipe is written for the shell of its machine: PowerShell on Windows, zsh or bash on macOS. A recipe for one does not always run on the other.
+
+An example for macOS: a recipe with the command `git log --oneline --grep {words}` and one Text parameter `words`. The sender writes `fix the "login" bug`. The tab runs `git log --oneline --grep 'fix the "login" bug'`.
+
+On macOS, the Agent refuses a text value when it:
+
+- holds a line end, a tab, a zero byte or another control character;
+- holds an invisible or text-direction character;
+- starts with a hyphen or a long dash;
+- holds more than 200 characters;
+- has a `!` before anything but a space, `=`, `(` or the end, because zsh and bash read it as history;
+- makes the command longer than 1023 bytes, because the terminal would cut it.
+
+The `!`, tab and 1023-byte rules also apply to a command that an AI agent proposes.
+
+On macOS, a command with a text parameter must be plain. The form refuses it and shows the reason when:
+
+- a text parameter is not a word of its own, or is inside quotes, brackets, `$( )` or backticks;
+- a text parameter is the name of the command, or the file of a redirection such as `>`;
+- a text parameter goes to a shell command that can run its argument, such as `printf`, `test`, `[`, `eval`, `read`, `export` or `exit`. Call a program by its path instead, such as `/usr/bin/printf`;
+- the command uses a form that the Agent does not read: `<<`, `$'`, `((`, `[[`, a `#` comment, or a `{` or `}` that touches a word;
+- a text parameter follows `sudo`, `env`, `nice`, `exec` or `doas` with an option. Write the command without the option.
+
+**Warning:** on macOS, do not take text from a sender if your zsh start files run `bindkey -m`. The command is typed into your shell, so your key bindings act on it. With `bindkey -m`, a letter outside plain ASCII can move the cursor, and part of the text can then run as a command. This holds for a recipe value and for a proposed command. The bar does not show the change. The same is true of bash with `convert-meta` on or with the `C` locale.
+
+**Warning:** give no text parameter to a program that runs its argument as code, such as `sh -c`, `zsh -c`, `ssh`, `osascript -e` or `python3 -c`. The sender's text becomes code there, and quoting cannot stop it. The same is true of such programs on Windows.
 
 ## 6. Pair your phone
 
@@ -159,7 +188,7 @@ The magenta and teal marks need one Claude Code setting, which you set once. In 
 - You approve the text that you see. The session can do everything that your Claude Code settings allow, not only what the text says.
 - **Put the whole task in the text.** If the text points at a task that lives elsewhere, such as "do task 123", you do not see that task. The session does what it says when it reads it, and other people or programs can change it after you approve.
 - Never approve a text that starts with a hyphen. It is an option of the program, not a task.
-- Do not use double quotes in a task text, and do not end it with a backslash. On a machine without PowerShell 7, both can change what the program receives.
+- On Windows, do not use double quotes in a task text, and do not end it with a backslash. On a Windows machine without PowerShell 7, both can change what the program receives. macOS has no such limit.
 - Put no secret in a task text. It passes through the Lab.
 
 **Limits to plan for:**

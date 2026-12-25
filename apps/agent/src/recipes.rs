@@ -17,6 +17,12 @@
 //! start) and outside any quotes. A text placeholder inside `'...'` would
 //! close the quote early, and inside `"..."` PowerShell would expand `$()`.
 //!
+//! On macOS the command is typed into zsh or bash. There a text value is a
+//! POSIX single-quoted literal and the template rules are stricter:
+//! `recipes_unix.rs` has both. The rendered line must also pass
+//! `pipe::text::runs_as_shown`. A recipe is written for the shell of its
+//! machine.
+//!
 //! [`hash`] is the lowercase hex SHA-256 of `serde_json::to_string` of the
 //! recipe. The field order is the declared order and is part of the format:
 //! recipe (name, title, folder, command, params, admin, returnResult;
@@ -36,6 +42,8 @@ use sha2::{Digest, Sha256};
 
 use crate::actions::plain_path;
 use crate::policy::{PathKind, Placed, Policy, Refusal};
+#[cfg(unix)]
+use crate::recipes_unix::{check_template, quote_text};
 
 pub const RECIPES_FILE: &str = "recipes.json";
 pub const RECIPES_VERSION: u32 = 1;
@@ -153,8 +161,9 @@ pub(crate) fn has_bad_char(s: &str) -> bool {
 }
 
 /// A text value that the started program can read as something other than
-/// one plain argument. PowerShell quoting does not cover these, because they
-/// act after PowerShell:
+/// one plain argument. Quoting does not cover these, because they act after
+/// the shell. The first rule holds on every platform, the other two are
+/// PowerShell's:
 ///
 /// - A first character that is a hyphen makes the value an option of the
 ///   program (`claude '--settings=...'`). Leading spaces do not count. The
@@ -164,23 +173,33 @@ pub(crate) fn has_bad_char(s: &str) -> bool {
 ///   value with one arrives as 2 or more arguments.
 /// - Windows PowerShell 5.1 wraps a value with a space in `"`, so a `\` at
 ///   the end escapes the closing quote and takes in the arguments after it.
+///
+/// zsh and bash hand a single-quoted word to a program byte for byte, so a
+/// Mac has no such rule for `"` or `\` (the real-shell tests in
+/// `recipes_unix.rs` prove it).
 pub(crate) fn changes_arguments(v: &str) -> bool {
     let first = v.trim_start().chars().next();
-    matches!(first, Some('-' | '\u{2013}'..='\u{2015}'))
-        || v.contains('"')
-        || v.trim_end().ends_with('\\')
+    let option = matches!(first, Some('-' | '\u{2013}'..='\u{2015}'));
+    #[cfg(windows)]
+    let changed = option || v.contains('"') || v.trim_end().ends_with('\\');
+    #[cfg(unix)]
+    let changed = option;
+    changed
 }
 
+#[cfg(windows)]
 fn is_single_quote(c: char) -> bool {
     matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}')
 }
 
+#[cfg(windows)]
 fn is_double_quote(c: char) -> bool {
     matches!(c, '"' | '\u{201C}' | '\u{201D}' | '\u{201E}')
 }
 
 /// Is the end of `prefix` inside a quoted string? A backtick escapes the
 /// next character outside single quotes. A doubled quote toggles twice.
+#[cfg(windows)]
 fn in_quote(prefix: &str) -> bool {
     let mut state = 0u8; // 0 none, 1 single, 2 double
     let mut it = prefix.chars();
@@ -213,7 +232,7 @@ fn in_quote(prefix: &str) -> bool {
 }
 
 /// One piece of a command template.
-enum Piece<'a> {
+pub(crate) enum Piece<'a> {
     Lit(&'a str),
     /// A `{name}` placeholder, with the template text before it.
     Slot {
@@ -232,7 +251,7 @@ pub const SESSION_ID_SLOT: &str = "session-id";
 
 /// Splits a template at `{name}` placeholders (`name` is 1 to 40 of
 /// `[a-z0-9_]`) and at `{session-id}`. Any other brace is plain text.
-fn pieces(cmd: &str) -> Vec<Piece<'_>> {
+pub(crate) fn pieces(cmd: &str) -> Vec<Piece<'_>> {
     let bytes = cmd.as_bytes();
     let mut out = Vec::new();
     let mut lit_start = 0;
@@ -274,10 +293,12 @@ fn pieces(cmd: &str) -> Vec<Piece<'_>> {
 
 /// A text placeholder must follow a space (or start the command) and sit
 /// outside every quote.
+#[cfg(windows)]
 fn text_slot_position_ok(before: &str) -> bool {
     (before.is_empty() || before.ends_with(' ')) && !in_quote(before)
 }
 
+#[cfg(windows)]
 const TEXT_SLOT_RULE: &str = "a text parameter must stand alone after a space, outside quotes";
 
 /// Every check that needs no policy and no disk. Returns (field, reason).
@@ -332,14 +353,21 @@ fn check_shape(r: &Recipe) -> Result<(), (&'static str, String)> {
             let Some(p) = r.params.iter().find(|p| p.name == name) else {
                 return bad("command", "a placeholder has no parameter");
             };
+            #[cfg(windows)]
             if p.kind == ParamKind::Text && !text_slot_position_ok(before) {
                 return bad("command", TEXT_SLOT_RULE);
             }
+            #[cfg(unix)]
+            let _ = (p, before);
             used.insert(name);
         }
     }
     if r.params.iter().any(|p| !used.contains(p.name.as_str())) {
         return bad("params", "a parameter is not used in the command");
+    }
+    #[cfg(unix)]
+    if let Err(why) = check_template(&r.command, &r.params) {
+        return bad("command", why);
     }
     Ok(())
 }
@@ -457,11 +485,16 @@ pub enum RenderRefusal {
     TextTooLong,
     TextBadCharacter,
     TextArgument,
+    /// On a Mac the template scanner refuses the position, as `BadRecipe`.
+    #[cfg_attr(unix, allow(dead_code))]
     TextPosition,
     BadRecipe,
     HiddenCharacter,
     ResultTooLong,
     NoSessionId,
+    /// zsh or bash would not run the line as the approval bar shows it.
+    #[cfg(unix)]
+    Shell(pipe::text::ShellChange),
 }
 
 impl RenderRefusal {
@@ -474,9 +507,12 @@ impl RenderRefusal {
             Self::TextBadCharacter => {
                 "a text value has a control, invisible or text-direction character"
             }
+            #[cfg(windows)]
             Self::TextArgument => {
                 "a text value starts with a hyphen, has a double quote or ends with a backslash"
             }
+            #[cfg(unix)]
+            Self::TextArgument => "a text value starts with a hyphen",
             Self::TextPosition => "a text parameter is not standing alone outside quotes",
             Self::BadRecipe => "the recipe is not valid",
             Self::HiddenCharacter => {
@@ -484,6 +520,8 @@ impl RenderRefusal {
             }
             Self::ResultTooLong => "the command is over 2000 characters",
             Self::NoSessionId => "this machine could not make a session id",
+            #[cfg(unix)]
+            Self::Shell(why) => why.words(),
         }
     }
 }
@@ -491,6 +529,7 @@ impl RenderRefusal {
 /// A text value as a PowerShell single-quoted literal. Every single-quote
 /// character is doubled, the typographic ones too (U+2018, U+2019, U+201A
 /// and U+201B), because PowerShell reads them all as single quotes.
+#[cfg(windows)]
 fn quote_text(v: &str) -> String {
     let mut out = String::with_capacity(v.len() + 2);
     out.push('\'');
@@ -592,9 +631,12 @@ fn render_with(
                         if changes_arguments(value) {
                             return Err(RenderRefusal::TextArgument);
                         }
+                        #[cfg(windows)]
                         if !text_slot_position_ok(before) {
                             return Err(RenderRefusal::TextPosition);
                         }
+                        #[cfg(unix)]
+                        let _ = before;
                         out.push_str(&quote_text(value));
                     }
                 }
@@ -612,6 +654,8 @@ fn render_with(
     if has_bad_char(&out) {
         return Err(RenderRefusal::BadRecipe);
     }
+    #[cfg(unix)]
+    pipe::text::runs_as_shown(&out).map_err(RenderRefusal::Shell)?;
     Ok(out)
 }
 
@@ -853,6 +897,7 @@ mod tests {
         assert_eq!(shape(&r), Err("params"));
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_text_placeholder_must_stand_alone_outside_quotes() {
         let t = |cmd: &str| shape(&recipe(r"C:\x", cmd, vec![text_param("a")]));
@@ -877,7 +922,7 @@ mod tests {
         assert_eq!(shape(&r), Ok(()));
     }
 
-    #[cfg(windows)] // mac-port item 17: Windows path form
+    #[cfg(windows)]
     #[test]
     fn folder_must_pass_the_policy_checks() {
         let root = temp("folder");
@@ -909,7 +954,6 @@ mod tests {
         assert!(checked(&[r], &Policy::deny_all()).is_err());
     }
 
-    #[cfg(windows)] // mac-port item 17: Windows path form
     #[test]
     fn names_must_be_unique_and_the_list_is_capped() {
         let root = temp("unique");
@@ -966,6 +1010,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn text_values_stay_literal() {
         let cases = [
@@ -1006,6 +1051,7 @@ mod tests {
 
     /// The task recipe of docs/guide.md: options after the text slot stay
     /// options, and the task stays one quoted argument before them.
+    #[cfg(windows)]
     #[test]
     fn a_task_recipe_keeps_its_options_after_the_text() {
         let r = recipe(
@@ -1029,6 +1075,7 @@ mod tests {
 
     /// A value must stay one plain argument of the started program, in
     /// Windows PowerShell 5.1 too.
+    #[cfg(windows)]
     #[test]
     fn a_text_value_cannot_become_an_option_or_split() {
         for bad in [
@@ -1149,6 +1196,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn the_result_stays_within_2000_characters() {
         let filler = "x".repeat(1900);
@@ -1398,7 +1446,6 @@ mod tests {
         assert!(v.recipes[0].admin && !v.recipes[0].return_result);
     }
 
-    #[cfg(windows)] // mac-port item 17: Windows path form
     #[test]
     fn the_hash_is_stable_across_a_round_trip() {
         let root = temp("roundtrip");
@@ -1432,7 +1479,6 @@ mod tests {
         );
     }
 
-    #[cfg(windows)] // mac-port item 17: Windows path form
     #[test]
     fn the_file_is_camel_case_with_a_version() {
         let root = temp("shape");

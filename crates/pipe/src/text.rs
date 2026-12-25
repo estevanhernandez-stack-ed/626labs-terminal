@@ -29,6 +29,71 @@ pub fn has_hidden(s: &str) -> bool {
     s.chars().any(is_hidden)
 }
 
+/// The most bytes of a command on a Unix pty. Until a shell reads key by key
+/// (while its start files run, and for a timed run), the terminal holds one
+/// line of 1024 bytes: of a longer one it drops the end and the carriage
+/// return, and the next Enter would run what is left.
+#[cfg(unix)]
+pub const MAX_UNIX_LINE_BYTES: usize = 1023;
+
+/// Why zsh or bash in a tab would not run a line as a person reads it.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellChange {
+    TooLong,
+    Tab,
+    Caret,
+    History,
+}
+
+#[cfg(unix)]
+impl ShellChange {
+    /// Fixed words. The sender of a refused command reads them.
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::TooLong => "the command is over 1023 bytes and the terminal would cut it",
+            Self::Tab => "the command has a tab that the shell would use to complete a name",
+            Self::Caret => {
+                "the command starts with a `^` that zsh and bash read as a change to the last command"
+            }
+            Self::History => "the command has a `!` that zsh or bash would replace from history",
+        }
+    }
+}
+
+/// Refuses a line that zsh or bash in a tab would not run as it reads. The
+/// line is written as typed text, so the shell acts on it as it does on
+/// typing: a tab completes a name into the line, a `!` or a leading `^` puts
+/// text of the person's history into it (in single quotes too, as this reads
+/// no quoting), and a long line is cut. PowerShell has none of these but the
+/// tab, which the Agent refuses for both. The Agent asks before it proposes
+/// and the Terminal asks before it shows the bar.
+#[cfg(unix)]
+pub fn runs_as_shown(command: &str) -> Result<(), ShellChange> {
+    if command.len() > MAX_UNIX_LINE_BYTES {
+        return Err(ShellChange::TooLong);
+    }
+    if command.contains('\t') {
+        return Err(ShellChange::Tab);
+    }
+    if command.trim_start().starts_with('^') {
+        return Err(ShellChange::Caret);
+    }
+    // A `!` is plain text to both shells before a space, `=`, `(` or the end
+    // of the line.
+    let plain = command.match_indices('!').all(|(at, _)| {
+        matches!(
+            command[at + 1..].chars().next(),
+            None | Some(' ' | '=' | '(')
+        )
+    });
+    if plain {
+        Ok(())
+    } else {
+        Err(ShellChange::History)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

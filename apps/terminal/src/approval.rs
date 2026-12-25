@@ -25,6 +25,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+#[cfg(all(test, unix))]
+use pipe::text::MAX_UNIX_LINE_BYTES;
+
 const MAX_COMMAND_CHARS: usize = 4096;
 const MAX_LABEL_CHARS: usize = 200;
 /// Proposals waiting for an answer at one time. More are denied unseen.
@@ -147,36 +150,12 @@ pub fn check_command(command: &str) -> Result<(), Reason> {
     {
         return Err(Reason::BadCommand);
     }
+    // What zsh or bash would change in a typed line: see the shared rule.
     #[cfg(unix)]
-    if !runs_as_shown(command) {
+    if pipe::text::runs_as_shown(command).is_err() {
         return Err(Reason::BadCommand);
     }
     Ok(())
-}
-
-/// The most bytes of a command on a Unix pty. Until a shell reads key by key
-/// (while its start files run, and for a timed run), the terminal holds one
-/// line of 1024 bytes: of a longer one it drops the end and the carriage
-/// return, and the next Enter would run what is left.
-#[cfg(unix)]
-const MAX_UNIX_LINE_BYTES: usize = 1023;
-
-/// False for a command that zsh or bash in a tab would not run as the bar
-/// shows it. The line is written as typed text, so the shell acts on it as it
-/// does on typing: a tab completes a name into the line, a `!` or a leading
-/// `^` puts text of the person's history into it (in single quotes too, as
-/// this reads no quoting), and a long line is cut. PowerShell has none of
-/// these but the tab, which the Agent refuses for both.
-#[cfg(unix)]
-fn runs_as_shown(command: &str) -> bool {
-    command.len() <= MAX_UNIX_LINE_BYTES
-        && !command.contains('\t')
-        && !command.trim_start().starts_with('^')
-        // A `!` is plain text to both shells before a space, `=`, `(` or
-        // the end of the line.
-        && command.match_indices('!').all(|(at, _)| {
-            matches!(command[at + 1..].chars().next(), None | Some(' ' | '=' | '('))
-        })
 }
 
 pub struct ProposeIn {
@@ -1157,6 +1136,29 @@ mod tests {
             &long,
         ] {
             assert_eq!(check_command(good), Ok(()), "{good:?}");
+        }
+    }
+
+    /// One table with the Agent, which asks the same rule before it proposes.
+    #[cfg(unix)]
+    #[test]
+    fn the_shared_table_of_lines_that_a_shell_would_change() {
+        #[derive(serde::Deserialize)]
+        struct Line {
+            unit: String,
+            times: usize,
+            refused: Option<String>,
+        }
+        let table: Vec<Line> =
+            serde_json::from_str(include_str!("../../agent/tests/unix-line-cases.json")).unwrap();
+        assert!(table.len() > 20);
+        for case in table {
+            let line = case.unit.repeat(case.times);
+            let want = match case.refused {
+                Some(_) => Err(Reason::BadCommand),
+                None => Ok(()),
+            };
+            assert_eq!(check_command(&line), want, "{line:?}");
         }
     }
 
