@@ -135,7 +135,13 @@ running() {
     [ ! -f "$out" ] && [ -f "$out.restarted" ]
   fi
 }
+locked=0
 while running && [ "$SECONDS" -lt "$end" ]; do
+  # A locked screen: no app can come to the front, so the samples below say
+  # nothing about this run. It is counted and said at the end.
+  if ioreg -n Root -d1 2>/dev/null | grep -qF '"IOConsoleLocked" = Yes'; then
+    locked=$((locked + 1))
+  fi
   # The process of the app in front. Older systems answer "pid"=123; macOS 27
   # answers with several lines, one of them `pid = 123`. No answer is no
   # sample, and a run with no sample fails below.
@@ -217,6 +223,9 @@ if [ ! -f "$out" ]; then
 fi
 cat "$out"
 echo "smoke: the Agent was in front in $front of $samples samples."
+if [ "$locked" -gt 0 ]; then
+  echo "smoke: the screen was locked in $locked looks of this run. A locked screen keeps every app back, so this run does not show that the Agent stays back. Run it again with the screen unlocked."
+fi
 
 failed=0
 check() {

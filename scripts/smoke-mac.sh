@@ -34,7 +34,8 @@
 # one, is a quiet smoke run too and hands over to the first.
 #
 # While the Terminal runs, this asks macOS about 4 times a second which app is
-# in front (lsappinfo). A default run that was in front fails.
+# in front (lsappinfo). A default run that was in front fails. A run with the
+# screen locked cannot show that, and says so.
 set -euo pipefail
 
 full=()
@@ -156,8 +157,14 @@ pid=$!
 front=0
 samples=0
 unread=0
+locked=0
 end=$((SECONDS + 90))
 while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$end" ]; do
+  # A locked screen: no app can come to the front, so the samples below say
+  # nothing about this run. It is counted and said at the end.
+  if ioreg -n Root -d1 2>/dev/null | grep -qF '"IOConsoleLocked" = Yes'; then
+    locked=$((locked + 1))
+  fi
   if command -v lsappinfo >/dev/null 2>&1; then
     # The process of the app in front. Older systems answer "pid"=123; macOS
     # 27 answers with several lines, one of them `pid = 123`. No answer is no
@@ -228,6 +235,9 @@ elif [ "$unread" -gt 0 ]; then
   exit 1
 else
   echo "smoke: the check of the front app did not run."
+fi
+if [ "$locked" -gt 0 ]; then
+  echo "smoke: the screen was locked in $locked looks of this run. A locked screen keeps every app back, so this run does not show that the window stays back. Run it again with the screen unlocked."
 fi
 if [ "$status" -ne 0 ] || ! grep -q '^  "ok": true,$' "$out"; then
   echo "smoke: failed (exit $status)." >&2

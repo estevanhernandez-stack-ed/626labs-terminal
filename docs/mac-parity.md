@@ -172,6 +172,7 @@ None of these was built or run on Windows.
 - The Resume button now ignores a click that is not a person's, and `tab_resume` writes its line through `send_line` (the same bytes).
 - The window keys moved into one table, `ui/keys.js`. The Windows table is the old code moved.
 - The lane is read at start. A machine with no `lane.json` takes the Lab path as before.
+- The name Terminal 626 is in the window title, the header, the replies of `openTerminal` and `proposeCommand`, and the `mdv` message. The menu package's display name and "Open in 626 Terminal" keep the old words.
 
 ## Known gaps
 
@@ -185,6 +186,7 @@ None of these was built or run on Windows.
 - **Panel.** A file name with `:` or `\` gets no link in a document. A path under an enabled `/net` mount point could mount before the local-disk check.
 - **No `HOME`.** With `HOME` missing the window did not crash, but the page never reported in the smoke run. The cause was not found.
 - **After Quit.** After Quit in the menu bar, only "Start the Agent" in the Terminal's app menu or the next login starts the Agent.
+- **Smoke runs with the screen locked.** A locked screen keeps every app back, so such a run does not show that a window stays back. Bundle runs made that way hid one fault: a real open event brought the window forward for about half a second. The fault is fixed, and both smoke scripts now say when the screen was locked.
 - **The lane covers the Agent only.** A Claude Code session whose account has the 626 Labs Dash connector can still reach the Lab.
 
 ## Not checked on a screen or a real machine
