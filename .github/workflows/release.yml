@@ -5,6 +5,9 @@
 # credential's subject). No secret is stored: the IDs below are environment
 # variables, and the signing call authenticates with the OIDC login.
 #
+# The macOS job (release-mac) is different: Apple has no such login, so the
+# two certificates and the notary key are secrets of the same environment.
+#
 # Output: a DRAFT GitHub Release. Review the assets, then publish by hand.
 # GitHub-hosted runners only. This repo is public: never use self-hosted runners.
 
@@ -150,3 +153,65 @@ jobs:
         run: |
           vpk upload github --repoUrl "https://github.com/${{ github.repository }}" --token "$env:GITHUB_TOKEN" --tag "$env:GITHUB_REF_NAME" --releaseName "626 Labs Agent $env:GITHUB_REF_NAME" --outputDir dist/release --merge
           if ($LASTEXITCODE -ne 0) { throw "vpk upload failed (exit $LASTEXITCODE)" }
+
+  # The macOS package: signed, notarized and added to the draft that the
+  # Windows job made. It is off until the repository variable MAC_RELEASE is
+  # "on": set it when the "release" environment holds the Apple secrets
+  # (docs/mac-release.md). Run the dry run first (release-mac-dry-run.yml).
+  # The secrets reach one step only, and no pull request can start this job.
+  release-mac:
+    needs: release
+    if: vars.MAC_RELEASE == 'on'
+    runs-on: macos-latest
+    environment: release
+    timeout-minutes: 60
+    permissions:
+      contents: write   # add to the draft release
+    env:
+      VPK_VERSION: 1.2.161   # same as the velopack crate in apps/agent/Cargo.toml
+      DOTNET_ROLL_FORWARD: Major
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Test (macOS)
+        run: cargo test --workspace --locked
+
+      - name: Install vpk (macOS)
+        run: |
+          dotnet tool install -g vpk --version "$VPK_VERSION"
+          echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+
+      - name: Fetch prior macOS release (for deltas)
+        # The first release has none: tolerated.
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p dist/release
+          vpk download github --repoUrl "https://github.com/$GITHUB_REPOSITORY" --token "$GITHUB_TOKEN" --channel osx --outputDir dist/release
+
+      - name: Build, sign, notarize and check
+        env:
+          APPLE_APP_CERT_P12_BASE64: ${{ secrets.APPLE_APP_CERT_P12_BASE64 }}
+          APPLE_INSTALLER_CERT_P12_BASE64: ${{ secrets.APPLE_INSTALLER_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_NOTARY_KEY_P8_BASE64: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        run: bash scripts/release-mac.sh dist/release
+
+      - name: Remove the signing keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/release-mac.keychain-db" || true
+
+      - name: Add to the draft GitHub Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          vpk upload github --repoUrl "https://github.com/$GITHUB_REPOSITORY" --token "$GITHUB_TOKEN" --channel osx --tag "$GITHUB_REF_NAME" --releaseName "626 Labs Agent $GITHUB_REF_NAME" --outputDir dist/release --merge

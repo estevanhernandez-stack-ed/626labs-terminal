@@ -148,9 +148,9 @@ Five facts limit every row:
 
 | Feature | Windows | macOS | Difference or what it needs | Plain or connected | Proof | Item |
 |---|---|---|---|---|---|---|
-| CI, Windows job (`.github/workflows/ci.yml`) | Format, lint, build, test | not done | Not run for this work: nothing was pushed. Windows was only type-checked from the Mac. | - | none | - |
-| CI, macOS job (`rust-macos` in `ci.yml`) | No such job | not done | Written, and never run: nothing was pushed. | - | none | 1, 8 |
-| Signed release (`.github/workflows/release.yml`) | Signed draft release on a tag | not done | No macOS job, no Developer ID signature, no notarization. List item 24 is a write-up only. | - | none | 24 |
+| CI, Windows job (`.github/workflows/ci.yml`) | Format, lint, build, test | done | It passed on PR #114 for the Terminal part (items 1 to 9 and 25). It has not run on the held branches, which were only type-checked from the Mac. | - | PR #114 | - |
+| CI, macOS job (`rust-macos` in `ci.yml`) | No such job | done | It passed on PR #114 for the Terminal part. It has not run on the held branches. | - | PR #114 | 1, 8 |
+| Signed release (`.github/workflows/release.yml`) | Signed draft release on a tag | not done | The job `release-mac`, its dry run and `scripts/release-mac.sh` are written. No signed run happened: the Apple secrets are not set. See [mac-release.md](mac-release.md). | - | `mac_package_tests::the_macos_release_job_keeps_its_secrets_in` (the files only) | 24, 36 |
 | Secret-scan hook (`.claude/hooks/`) | PowerShell installer | not done | The scan runs with bash on macOS. The hook installer is PowerShell and was not tried on a Mac. | - | none | - |
 | Android widget (`apps/widget/`) | Private artifact | not done | Outside the port. It is not part of the Cargo workspace. | connected | none | - |
 | Machine feed page (`apps/eyes/`) | Private artifact | not done | Outside the port. The Lab has no `macos` platform word yet. | connected | none | - |
