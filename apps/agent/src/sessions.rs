@@ -773,6 +773,9 @@ pub mod job {
 }
 
 #[cfg(test)]
+// Off Windows the helpers of the Windows-only tests are unused until item 20
+// of the macOS port list.
+#[cfg_attr(not(windows), allow(dead_code, unused_imports))]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -871,6 +874,7 @@ mod tests {
         )
     }
 
+    #[cfg(windows)] // mac-port item 20: Windows path form
     #[test]
     fn a_session_starts_in_the_repo_with_fixed_arguments() {
         let s = setup();
@@ -938,6 +942,7 @@ mod tests {
         assert!(!repos_in(&s.policy).contains(&link));
     }
 
+    #[cfg(windows)] // mac-port item 20: Windows path form
     #[test]
     fn only_offered_modes_and_clean_names_pass() {
         let s = setup();
@@ -1005,6 +1010,7 @@ mod tests {
             .unwrap()
     }
 
+    #[cfg(windows)] // mac-port item 20: Windows path form
     #[test]
     fn replies_as_reports_add_a_hook_file_and_a_token_in_the_environment() {
         let s = setup();
@@ -1048,6 +1054,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)] // mac-port item 20: Windows path form
     #[test]
     fn a_drop_passes_only_with_the_running_sessions_own_token() {
         let s = setup();
@@ -1093,6 +1100,7 @@ mod tests {
             .exists());
     }
 
+    #[cfg(windows)] // mac-port item 20: Windows path form
     #[test]
     fn settings_files_from_the_last_run_are_removed_at_start() {
         let s = setup();
@@ -1124,6 +1132,7 @@ mod tests {
             .any(|v| v.to_ascii_uppercase().starts_with("PATH=")));
     }
 
+    #[cfg(windows)] // mac-port item 20: Windows path form
     #[test]
     fn a_fifth_running_session_is_refused() {
         let s = setup();
@@ -1139,6 +1148,7 @@ mod tests {
         assert!(start(&s, &s.root.join("repo-a"), "default").is_ok());
     }
 
+    #[cfg(windows)] // mac-port item 20: Windows path form
     #[test]
     fn stop_and_stop_all_end_sessions_and_record_it() {
         let s = setup();
@@ -1155,6 +1165,7 @@ mod tests {
             .all(|v| !v.running && v.record.ended_at_ms.is_some()));
     }
 
+    #[cfg(windows)] // mac-port item 20: Windows path form
     #[test]
     fn sessions_json_keeps_names_and_never_a_path() {
         let s = setup();
@@ -1172,6 +1183,7 @@ mod tests {
         assert!(list[0].record.ended_at_ms.is_some());
     }
 
+    #[cfg(windows)] // mac-port item 20: Windows path form
     #[test]
     fn starts_and_ends_reach_the_log_by_name_only() {
         let s = setup();
@@ -1198,6 +1210,7 @@ mod tests {
         assert!(!text.contains("Projects"), "{text}");
     }
 
+    #[cfg(windows)] // mac-port item 20: Windows path form
     #[test]
     fn only_the_last_twenty_starts_are_kept() {
         let s = setup();
@@ -1210,6 +1223,7 @@ mod tests {
         assert_eq!(list[0].record.id, (KEEP + 5) as u64);
     }
 
+    #[cfg(windows)] // mac-port item 20: Windows path form
     #[test]
     fn no_claude_means_no_start() {
         let s = setup();

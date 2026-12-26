@@ -1,5 +1,12 @@
-//! Shells on ConPTY through portable-pty. A tab is one shell. Output goes to
-//! the window as the `pty-output` event; input is only what the person types.
+//! Shells on ConPTY, or on a Unix pty, through portable-pty. A tab is one
+//! shell. Output goes to the window as the `pty-output` event; input is only
+//! what the person types.
+//!
+//! On Unix a shell starts as a login shell, because an app started from
+//! Finder has no shell PATH. Closing a tab ends the shell and its process
+//! group before the pty's writer is dropped: the writer of portable-pty
+//! sends a new line and an end of input as it goes, which would run a half
+//! typed line in a shell that still lives.
 
 use crate::folder::check_folder;
 use crate::host::Host;
@@ -10,6 +17,8 @@ use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+#[cfg(unix)]
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 #[derive(Clone, Serialize)]
@@ -56,9 +65,69 @@ pub struct ShellInfo {
     pub label: &'static str,
 }
 
+/// Lists the shells found on this machine, in picker order: zsh and bash in
+/// `bin` (`/bin`), then fish and PowerShell 7 in the first folder that has
+/// them: `extra` (where Homebrew and installers put programs), then the
+/// absolute folders of `path`. The caller passes the folders and PATH.
+#[cfg(unix)]
+pub fn list_shells(bin: &Path, extra: &[&Path], path: Option<&str>) -> Vec<Shell> {
+    let mut out = Vec::new();
+    for (id, label) in [("zsh", "zsh"), ("bash", "bash")] {
+        let file = bin.join(id);
+        if file.is_file() {
+            out.push(Shell {
+                id,
+                label,
+                path: file,
+            });
+        }
+    }
+    let on_path = path
+        .into_iter()
+        .flat_map(|p| p.split(':'))
+        .map(Path::new)
+        .filter(|d| d.is_absolute());
+    let folders: Vec<&Path> = extra.iter().copied().chain(on_path).collect();
+    for (id, label) in [("fish", "fish"), ("pwsh", "PowerShell 7")] {
+        if let Some(file) = folders.iter().map(|d| d.join(id)).find(|f| f.is_file()) {
+            out.push(Shell {
+                id,
+                label,
+                path: file,
+            });
+        }
+    }
+    out
+}
+
+/// Puts the default shell first, where the picker and a tab with no shell id
+/// take it: the person's login shell (the `SHELL` value) when its real file
+/// is one of the list's, else zsh, else the list stays as it is.
+#[cfg(unix)]
+fn default_first(mut shells: Vec<Shell>, login: Option<&str>) -> Vec<Shell> {
+    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    let login = login
+        .map(Path::new)
+        .filter(|p| p.is_absolute())
+        .and_then(real);
+    let at = login
+        .and_then(|l| {
+            shells
+                .iter()
+                .position(|s| real(&s.path).as_ref() == Some(&l))
+        })
+        .or_else(|| shells.iter().position(|s| s.id == "zsh"));
+    if let Some(at) = at {
+        let shell = shells.remove(at);
+        shells.insert(0, shell);
+    }
+    shells
+}
+
 /// Lists the shells found on this machine, in picker order: PowerShell 7
 /// (pwsh.exe on PATH, else under ProgramFiles), Windows PowerShell, Command
 /// Prompt. The caller passes the PATH, ProgramFiles and SystemRoot values.
+#[cfg(windows)]
 pub fn list_shells(
     path: Option<&str>,
     program_files: Option<&str>,
@@ -115,6 +184,17 @@ pub fn list_shells(
     out
 }
 
+#[cfg(unix)]
+pub(crate) fn shells_here() -> Vec<Shell> {
+    let shells = list_shells(
+        Path::new("/bin"),
+        &[Path::new("/opt/homebrew/bin"), Path::new("/usr/local/bin")],
+        std::env::var("PATH").ok().as_deref(),
+    );
+    default_first(shells, std::env::var("SHELL").ok().as_deref())
+}
+
+#[cfg(windows)]
 pub(crate) fn shells_here() -> Vec<Shell> {
     list_shells(
         std::env::var("PATH").ok().as_deref(),
@@ -133,8 +213,13 @@ pub fn shell_infos() -> Vec<ShellInfo> {
         .collect()
 }
 
+#[cfg(windows)]
+const LAST_SHELL: &str = "powershell.exe";
+#[cfg(unix)]
+const LAST_SHELL: &str = "/bin/zsh";
+
 /// Picks a shell by id from the list only; no id means the first one found.
-/// With nothing found it falls back to powershell.exe by name.
+/// With nothing found it falls back to [`LAST_SHELL`].
 fn pick_shell(shells: &[Shell], id: Option<&str>) -> Result<PathBuf, String> {
     match id {
         Some(id) => shells
@@ -145,7 +230,7 @@ fn pick_shell(shells: &[Shell], id: Option<&str>) -> Result<PathBuf, String> {
         None => Ok(shells
             .first()
             .map(|s| s.path.clone())
-            .unwrap_or_else(|| PathBuf::from("powershell.exe"))),
+            .unwrap_or_else(|| PathBuf::from(LAST_SHELL))),
     }
 }
 
@@ -153,8 +238,14 @@ fn pick_shell(shells: &[Shell], id: Option<&str>) -> Result<PathBuf, String> {
 /// holds only in PowerShell (a text value is a single-quoted literal), so
 /// cmd never runs one: PowerShell 7 first, then Windows PowerShell, else
 /// `None` and the caller refuses the request.
+///
+/// On Unix it is zsh, else bash, never fish or PowerShell 7.
 pub fn pick_approval_shell(shells: &[Shell]) -> Option<&'static str> {
-    ["pwsh", "powershell"]
+    #[cfg(windows)]
+    let order = ["pwsh", "powershell"];
+    #[cfg(unix)]
+    let order = ["zsh", "bash"];
+    order
         .into_iter()
         .find(|want| shells.iter().any(|s| s.id == *want))
 }
@@ -168,7 +259,7 @@ pub fn approval_shell_here() -> Option<&'static str> {
 fn start_folder(folder: Option<&str>) -> Result<PathBuf, String> {
     match folder {
         Some(raw) => check_folder(raw).map_err(|r| r.message().to_owned()),
-        None => std::env::var_os("USERPROFILE")
+        None => std::env::var_os(crate::folder::PROFILE_VAR)
             .map(PathBuf::from)
             .filter(|p| p.is_dir())
             .ok_or_else(|| "no user profile folder".to_owned()),
@@ -232,6 +323,41 @@ fn name_the_terminal(cmd: &mut CommandBuilder) {
     }
 }
 
+/// Names of macOS terminals. A program that sees one takes the tab for that
+/// terminal.
+#[cfg(unix)]
+const UNIX_OTHER_TERMINAL_NAMES: [&str; 5] = [
+    "TERM_SESSION_ID",
+    "ITERM_SESSION_ID",
+    "ITERM_PROFILE",
+    "LC_TERMINAL",
+    "LC_TERMINAL_VERSION",
+];
+
+/// What a Unix pty needs and ConPTY does not: the kind of terminal, and a
+/// UTF-8 locale when the Terminal has none (an app started from Finder).
+#[cfg(unix)]
+fn unix_environment(cmd: &mut CommandBuilder) {
+    for name in UNIX_OTHER_TERMINAL_NAMES {
+        cmd.env_remove(name);
+    }
+    cmd.env("TERM", "xterm-256color");
+    if cmd.get_env("LANG").is_none() && cmd.get_env("LC_ALL").is_none() {
+        cmd.env("LANG", "en_US.UTF-8");
+    }
+}
+
+/// The argument that makes a shell a login shell. It comes first: PowerShell
+/// takes `-Login` in no other place.
+#[cfg(unix)]
+fn login_arg(shell: &Path) -> &'static str {
+    if shell.file_name().is_some_and(|name| name == "pwsh") {
+        "-Login"
+    } else {
+        "-l"
+    }
+}
+
 /// The shell process for a tab. `args` is empty for every tab but one that
 /// reports its result (`shell_report::shell_args`). `env` is added to the
 /// Terminal's own environment: the `mdv` command's variables (`mdv.rs`).
@@ -242,13 +368,92 @@ fn shell_command(
     env: &[(OsString, OsString)],
 ) -> CommandBuilder {
     let mut cmd = CommandBuilder::new(shell);
+    #[cfg(unix)]
+    cmd.arg(login_arg(shell));
     cmd.args(args);
     cmd.cwd(dir);
     name_the_terminal(&mut cmd);
+    #[cfg(unix)]
+    unix_environment(&mut cmd);
     for (name, value) in env {
         cmd.env(name, value);
     }
     cmd
+}
+
+/// Ends the shells of closed tabs. The tabs are dropped after.
+#[cfg(windows)]
+fn end_tabs(tabs: impl IntoIterator<Item = Tab>) {
+    for mut tab in tabs {
+        let _ = tab.child.kill();
+    }
+}
+
+/// How long a process group has to leave after SIGHUP.
+#[cfg(unix)]
+const HANGUP_WAIT: Duration = Duration::from_millis(500);
+
+/// Sends a signal to a process group; 0 sends none and only asks. False when
+/// no process of the group could be signalled.
+#[cfg(unix)]
+fn signal_group(group: libc::pid_t, signal: libc::c_int) -> bool {
+    // SAFETY: the call takes two numbers and touches no memory.
+    unsafe { libc::killpg(group, signal) == 0 }
+}
+
+/// Ends the shells of closed tabs, each with its process group and the group
+/// of the job in front (a shell gives each job a group of its own): SIGHUP,
+/// then SIGKILL to what still lives after [`HANGUP_WAIT`]. All tabs wait
+/// together. The tabs are dropped after.
+///
+/// A shell that ended by itself was waited for, so its number can be another
+/// process's by now: nothing is sent for such a tab.
+#[cfg(unix)]
+fn end_tabs(tabs: impl IntoIterator<Item = Tab>) {
+    let mut tabs: Vec<Tab> = tabs.into_iter().collect();
+    tabs.retain_mut(|tab| matches!(tab.child.try_wait(), Ok(None)));
+    let mut groups: Vec<libc::pid_t> = tabs
+        .iter()
+        .flat_map(|tab| {
+            let shell = tab
+                .child
+                .process_id()
+                .and_then(|pid| libc::pid_t::try_from(pid).ok());
+            [shell, tab.master.process_group_leader()]
+        })
+        .flatten()
+        // 0 is our own group and 1 is the system's.
+        .filter(|group| *group > 1)
+        .collect();
+    groups.sort_unstable();
+    groups.dedup();
+    for group in &groups {
+        signal_group(*group, libc::SIGHUP);
+    }
+    let deadline = Instant::now() + HANGUP_WAIT;
+    loop {
+        // Waiting for a shell removes it, so it no longer counts as alive.
+        for tab in &mut tabs {
+            let _ = tab.child.try_wait();
+        }
+        groups.retain(|group| signal_group(*group, 0));
+        if groups.is_empty() || Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for group in &groups {
+        signal_group(*group, libc::SIGKILL);
+    }
+    // No wait without an end: the window is waiting for this.
+    let deadline = Instant::now() + HANGUP_WAIT;
+    while tabs
+        .iter_mut()
+        .any(|tab| matches!(tab.child.try_wait(), Ok(None)))
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 impl Sessions {
@@ -372,31 +577,33 @@ impl Sessions {
 
     pub fn kill(&self, id: u32) {
         if let Ok(mut tabs) = self.tabs.lock() {
-            if let Some(mut tab) = tabs.remove(&id) {
-                let _ = tab.child.kill();
-            }
+            end_tabs(tabs.remove(&id));
         }
     }
 
     pub fn kill_all(&self) {
         if let Ok(mut tabs) = self.tabs.lock() {
-            for (_, mut tab) in tabs.drain() {
-                let _ = tab.child.kill();
-            }
+            end_tabs(tabs.drain().map(|(_, tab)| tab));
         }
     }
 }
 
+#[cfg(all(test, unix))]
+mod unix_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
     use std::fs;
 
+    #[cfg(windows)]
     fn fake_pwsh(dir: &Path) {
         fs::create_dir_all(dir).unwrap();
         fs::write(dir.join("pwsh.exe"), b"").unwrap();
     }
 
+    #[cfg(windows)]
     fn fake_system(root: &Path) {
         let sys = root.join("System32");
         fs::create_dir_all(sys.join("WindowsPowerShell").join("v1.0")).unwrap();
@@ -410,10 +617,12 @@ mod tests {
         fs::write(sys.join("cmd.exe"), b"").unwrap();
     }
 
+    #[cfg(windows)]
     fn ids(shells: &[Shell]) -> Vec<&'static str> {
         shells.iter().map(|s| s.id).collect()
     }
 
+    #[cfg(windows)]
     #[test]
     fn pwsh_on_path_wins_and_the_list_has_three() {
         let t = tempfile_dir("path");
@@ -434,6 +643,7 @@ mod tests {
         assert_eq!(got[0].label, "PowerShell 7");
     }
 
+    #[cfg(windows)]
     #[test]
     fn pwsh_in_program_files_is_next() {
         let t = tempfile_dir("pf");
@@ -447,6 +657,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn only_shells_that_exist_are_listed() {
         let t = tempfile_dir("none");
@@ -472,6 +683,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn the_approval_shell_is_pwsh_first_then_powershell() {
         let all = [shell("cmd"), shell("powershell"), shell("pwsh")];
@@ -557,6 +769,7 @@ mod tests {
     /// portable-pty gives it: the Terminal's own environment, with the
     /// values of now from the registry (PATH and the rest), so a new tab is
     /// not held to the Terminal's start.
+    #[cfg(windows)]
     #[test]
     fn the_rest_of_the_environment_reaches_the_shell_unchanged() {
         let changed: Vec<String> = TERMINAL_NAMES
@@ -615,6 +828,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_shell_is_picked_by_listed_id_only() {
         let shells = vec![Shell {
@@ -646,6 +860,7 @@ mod tests {
         assert_eq!(decode_chunk(&mut bad), "a\u{fffd}b");
     }
 
+    #[cfg(windows)]
     fn tempfile_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "terminal-test-{tag}-{}-{:?}",

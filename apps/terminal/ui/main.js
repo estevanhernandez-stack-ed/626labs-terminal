@@ -13,7 +13,9 @@
   var notice = document.getElementById("notice");
 
   function lastSegment(folder) {
-    var parts = String(folder).split(/[\\/]/).filter(function (p) {
+    // On macOS a backslash is a plain character of a name.
+    var between = window.Keys.isMac() ? /\// : /[\\/]/;
+    var parts = String(folder).split(between).filter(function (p) {
       return p.length > 0;
     });
     return parts.length ? parts[parts.length - 1] : String(folder);
@@ -151,7 +153,8 @@
   // That host passes both on to the page and lets the page place the text
   // after a picture. Windows's own host passes part of a picture on and
   // then writes the next lines over it, so a tab on that host gets no
-  // pictures, as before. The limits are for one tab. A picture over a limit is not drawn,
+  // pictures, as before. A Unix pty ("unix") passes every byte on, so it
+  // gets pictures too. The limits are for one tab. A picture over a limit is not drawn,
   // and the oldest pictures go when the store is full. The page asks for
   // no file and saves none: a picture is the bytes that the program wrote.
   // A tab works without pictures.
@@ -172,7 +175,7 @@
     storageLimit: 32,
   };
   function pictures(term, host) {
-    if (host !== "new") return;
+    if (host !== "new" && host !== "unix") return;
     try {
       term.loadAddon(new window.ImageAddon.ImageAddon(PICTURES));
     } catch (e) {
@@ -184,11 +187,12 @@
   // The newer host counts by grapheme, as this addon does: a flag, a
   // family, a keycap and an emoji with a selector are two cells each. On
   // Windows's own host the Unicode 11 widths above are the closer match,
-  // and the window says once that the newer host did not start.
+  // and the window says once that the newer host did not start. A Unix pty
+  // ("unix") has no host in between, so it counts by grapheme too.
   var hostTold = false;
   function widthsFor(term, host) {
     var why = "The newer console host did not start, so tabs run on the one of Windows. Some emoji can stand one cell off, and pictures do not show.";
-    if (host === "new") {
+    if (host === "new" || host === "unix") {
       try {
         term.loadAddon(new window.UnicodeGraphemesAddon.UnicodeGraphemesAddon());
         term.unicode.activeVersion = "15-graphemes";
@@ -402,51 +406,21 @@
     activate(tabs[(i + delta + tabs.length) % tabs.length]);
   }
 
-  function isTabKey(e) {
-    if (e.type !== "keydown" || !e.ctrlKey || e.altKey) return null;
-    var k = e.key.toLowerCase();
-    if (e.shiftKey && k === "t") return "new";
-    if (e.shiftKey && k === "w") return "close";
-    if (e.key === "Tab") return e.shiftKey ? "prev" : "next";
-    return null;
-  }
-
-  // Ctrl+V alone. Rust picks what the shell gets for it (paste.rs).
-  function isPasteKey(e) {
-    return (
-      e.type === "keydown" &&
-      e.ctrlKey &&
-      !e.altKey &&
-      !e.shiftKey &&
-      !e.metaKey &&
-      e.key.toLowerCase() === "v"
-    );
-  }
-
-  // Ctrl+C or Ctrl+Shift+C. Which of them copies is decided at the key.
-  function isCKey(e, shift) {
-    return (
-      e.type === "keydown" &&
-      e.ctrlKey &&
-      e.shiftKey === shift &&
-      !e.altKey &&
-      !e.metaKey &&
-      e.key.toLowerCase() === "c"
-    );
-  }
+  // The actions of the window that a shell must not get (keys.js).
+  var TAB_ACTIONS = ["new", "close", "next", "prev"];
 
   // Copies the selected text of a tab. xterm answers the page's own copy
   // event with its selection; the clipboard call is for a web view that
   // refuses that command. With nothing selected the clipboard stays as it
-  // is. The selection is cleared after, so the next Ctrl+C is the
-  // interrupt again.
+  // is. On Windows the selection is cleared after, so the next Ctrl+C is
+  // the interrupt again. On macOS it stays, as in every Mac terminal.
   function copySelection(term) {
     if (!term.hasSelection()) return;
     var text = term.getSelection();
     if (!document.execCommand("copy") && navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).catch(function () {});
     }
-    term.clearSelection();
+    if (!window.Keys.isMac()) term.clearSelection();
   }
 
   function runKey(which) {
@@ -515,7 +489,7 @@
     var closeEl = document.createElement("button");
     closeEl.type = "button";
     closeEl.className = "tab-close";
-    closeEl.title = "Close tab (Ctrl+Shift+W)";
+    closeEl.title = "Close tab (" + window.Keys.hint("close") + ")";
     closeEl.setAttribute("aria-label", "Close tab");
     closeEl.textContent = "\u00d7";
     var progressEl = document.createElement("span");
@@ -537,6 +511,7 @@
       progressEl: progressEl,
       progress: null,
       progressSeq: 0,
+      hostWord: null, // the console host that Rust reported (host.rs)
       closed: false,
       touched: false,
       autoClose: null,
@@ -611,10 +586,14 @@
 
     // Let the tab shortcuts through to the window instead of the shell.
     term.attachCustomKeyEventHandler(function (e) {
+      var what = window.Keys.of(e);
+      // On macOS the web view and the Edit menu paste by themselves, and
+      // the paste event below decides what the shell gets.
+      if (what === "paste" && window.Keys.isMac()) return false;
       // Ctrl+V goes to Rust, which sends the shell Ctrl+V as always, or
       // the image key when the clipboard holds a screenshot. The web view
       // must not paste by itself: the text would arrive twice.
-      if (isPasteKey(e)) {
+      if (what === "paste") {
         e.preventDefault();
         attention(tab, "touched");
         touch(tab);
@@ -625,15 +604,40 @@
       }
       // Ctrl+Shift+C copies. Ctrl+C copies too while text is selected, as in
       // Windows Terminal, and is the shell's interrupt at any other time.
-      // Copy is not typing: nothing goes to the shell, and the tab's marks
-      // stay as they are.
-      if (isCKey(e, true) || (isCKey(e, false) && term.hasSelection())) {
+      // On macOS Cmd+C copies and Ctrl+C is always the interrupt. Copy is
+      // not typing: nothing goes to the shell, and the tab's marks stay as
+      // they are.
+      if (what === "copy" || (what === "copy-or-interrupt" && term.hasSelection())) {
         e.preventDefault();
         copySelection(term);
         return false;
       }
-      return isTabKey(e) === null;
+      if (TAB_ACTIONS.indexOf(what) !== -1) return false;
+      // macOS: a Cmd key types nothing into the shell. It is not held back
+      // from the menu.
+      return !(window.Keys.isMac() && e.type === "keydown" && e.metaKey);
     });
+    // A paste on macOS (Cmd+V or Edit, Paste) is taken here, before xterm
+    // sees it. Rust says what the clipboard holds (paste.rs): text goes in
+    // as xterm pastes it, and an image alone sends the shell Ctrl+V.
+    host.addEventListener(
+      "paste",
+      function (e) {
+        if (!window.Keys.isMac()) return;
+        e.preventDefault();
+        e.stopPropagation();
+        var text = e.clipboardData ? e.clipboardData.getData("text/plain") : "";
+        attention(tab, "touched");
+        touch(tab);
+        if (tab.id === null || tab.exited) return;
+        invoke("pty_paste", { id: tab.id }).then(function (kind) {
+          if (tab.closed || tab.exited) return;
+          if (kind === "text" && text) term.paste(text);
+          tab.pasted = kind;
+        });
+      },
+      true
+    );
     // The person typed into this shell: never auto-close it.
     term.onData(function (data) {
       touch(tab);
@@ -656,6 +660,7 @@
       tab.id = adopt;
       widthsFor(term, opts.host);
       pictures(term, opts.host);
+      tab.hostWord = opts.host;
       // Before the output that waited is written.
       if (opts.nonce) watchResult(tab, opts.nonce);
       showFolder(tab, folder);
@@ -686,6 +691,7 @@
         // Before the output that waited is written.
         widthsFor(term, res.host);
         pictures(term, res.host);
+        tab.hostWord = res.host;
         showFolder(tab, res.folder);
         pending = pending.filter(function (p) {
           if (p.id === tab.id) {
@@ -951,8 +957,8 @@
   document.addEventListener(
     "keydown",
     function (e) {
-      var which = isTabKey(e);
-      if (which !== null) {
+      var which = window.Keys.of(e);
+      if (TAB_ACTIONS.indexOf(which) !== -1) {
         e.preventDefault();
         e.stopPropagation();
         runKey(which);
@@ -1180,6 +1186,39 @@
   }
   var faces = loadFaces();
   faces.then(facesCame);
+  // WebKit takes a tab's line height from the first family in its list, even
+  // though "Styled Letters" holds no plain character, so a row was 16 px and
+  // not 18. A face for the space, from the tab's own font, makes that family
+  // give the tab font's height. On macOS alone: the engine of Windows does
+  // this right.
+  function macCellFace() {
+    if (!window.Keys.isMac() || !window.FontFace) return null;
+    var space = new window.FontFace("Styled Letters", 'url("vendor/JetBrainsMono-Regular.woff2")', {
+      unicodeRange: "U+20",
+    });
+    document.fonts.add(space);
+    return space.load().then(facesCame, function () {
+      /* rows stay 16 px */
+    });
+  }
+  var platformReady = window.Keys.ready.then(function () {
+    if (window.Keys.isMac()) {
+      document.getElementById("new-tab").title = "New tab (" + window.Keys.hint("new") + ")";
+    }
+    return macCellFace();
+  });
+  listening.push(platformReady);
+  // macOS: what an open event asked for before the window was ready comes
+  // after the first tab, in its order. Windows does not wait.
+  var firstTabMade;
+  var firstTab = new Promise(function (go) {
+    firstTabMade = go;
+  });
+  listening.push(
+    window.Keys.ready.then(function () {
+      return window.Keys.isMac() ? firstTab : null;
+    })
+  );
   var facesOrLate = Promise.race([
     faces,
     new Promise(function (go) {
@@ -1187,18 +1226,33 @@
     }),
   ]);
 
-  Promise.all([invoke("pty_shells"), invoke("startup_info"), facesOrLate]).then(
+  Promise.all([invoke("pty_shells"), invoke("startup_info"), facesOrLate, platformReady]).then(
     function (r) {
       populateShells(r[0]);
       var info = r[1];
       if (info.message) showNotice(info.message);
       var first = newTab(info.folder || null);
       if (info.doc) window.DocPanel.open(first, info.doc.path, null);
+      firstTabMade();
     },
     function (err) {
       showNotice("The terminal could not start: " + err);
+      firstTabMade();
     }
   );
+
+  // The smoke run of a debug build drives the window through these
+  // (smoke.js). In any other run smoke.js does not use them.
+  window.Smoke.page({
+    tabs: function () {
+      return tabs;
+    },
+    newTab: function () {
+      return newTab(null);
+    },
+    closeTab: closeTab,
+    faces: faces,
+  });
 
   // Tell Rust the window is listening; the pipe link starts on this call.
   Promise.all(listening).then(

@@ -12,7 +12,13 @@ mod folder;
 mod gpu;
 mod host;
 mod letters;
+#[cfg(test)]
+mod mac_package_tests;
 mod mdv;
+#[cfg(target_os = "macos")]
+mod menu;
+#[cfg(any(target_os = "macos", test))]
+mod opened;
 mod paste;
 mod paths;
 mod pick;
@@ -22,6 +28,10 @@ mod pty;
 mod quote;
 mod resume;
 mod shell_report;
+#[cfg(debug_assertions)]
+mod smoke;
+#[cfg(all(debug_assertions, target_os = "macos"))]
+mod smoke_mac;
 mod title;
 mod vendor;
 mod web;
@@ -89,6 +99,30 @@ impl UiGate {
         g.0 = true;
         std::mem::take(&mut g.1)
     }
+
+    /// Takes the first held tab, with the file that goes beside it, out of
+    /// what waits for the window: it is then the first tab. Nothing is held
+    /// once the window is ready.
+    #[cfg(any(target_os = "macos", test))]
+    fn take_first_open(&self) -> Option<Startup> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let at = g.1.iter().position(|i| matches!(i, Held::OpenTab(_)))?;
+        let Held::OpenTab(folder) = g.1.remove(at) else {
+            return None;
+        };
+        let doc = match g.1.get(at) {
+            Some(Held::OpenDoc(asked)) => Some(asked.clone()),
+            _ => None,
+        };
+        if doc.is_some() {
+            g.1.remove(at);
+        }
+        Some(Startup {
+            folder: Some(folder),
+            doc,
+            message: None,
+        })
+    }
 }
 
 fn emit_held(app: &tauri::AppHandle, item: Held) {
@@ -107,6 +141,8 @@ fn emit_held(app: &tauri::AppHandle, item: Held) {
 
 /// The item for a folder the Agent asked to open: a tab when the folder
 /// passes the `--dir` checks, else the refusal notice.
+// Windows only until item 10 of the macOS port list wires the pipe.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn held_for_folder(raw: &str) -> Held {
     match folder::check_folder(raw) {
         Ok(p) => Held::OpenTab(p.to_string_lossy().into_owned()),
@@ -180,9 +216,63 @@ fn held_from(s: Startup) -> Vec<Held> {
     items
 }
 
+/// What the addresses of one open event lead to (`opened.rs`). A folder is
+/// a launch with `--dir`, and a Markdown file is a launch with `--dir` and
+/// `--md`, so both get the same checks and the same words.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn held_for_opens<S: AsRef<str>>(addresses: &[S]) -> Vec<Held> {
+    let launch = |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        held_from(startup_from(&args, None))
+    };
+    opened::plan(addresses)
+        .into_iter()
+        .flat_map(|open| match open {
+            opened::Open::Folder(folder) => launch(&["--dir", &folder]),
+            opened::Open::Markdown { folder, file } => launch(&["--dir", &folder, "--md", &file]),
+            opened::Open::Refused(why) => vec![Held::Notice(why.to_owned())],
+            opened::Open::Dropped(count) => vec![Held::Notice(opened::dropped_message(count))],
+        })
+        .collect()
+}
+
+/// macOS asked the app to open these addresses. The window comes forward,
+/// but not in a default smoke run, and each item is delivered or held.
+#[cfg(target_os = "macos")]
+fn open_addresses<S: AsRef<str>>(app: &tauri::AppHandle, addresses: &[S]) {
+    if addresses.is_empty() {
+        return;
+    }
+    #[cfg(not(debug_assertions))]
+    let window = app.get_webview_window("main");
+    #[cfg(debug_assertions)]
+    let window = app.get_webview_window("main").filter(|_| !smoke::quiet());
+    if let Some(w) = window {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+    for item in held_for_opens(addresses) {
+        deliver(app, item);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 #[tauri::command]
 fn startup_info(startup: State<'_, Startup>) -> Startup {
     startup.inner().clone()
+}
+
+/// On macOS an app that was started by an open has no `--dir`: the event
+/// came before the window, and its first folder is the first tab's.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn startup_info(startup: State<'_, Startup>, gate: State<'_, UiGate>) -> Startup {
+    let launch = startup.inner().clone();
+    if launch.folder.is_some() || launch.doc.is_some() || launch.message.is_some() {
+        return launch;
+    }
+    gate.take_first_open().unwrap_or(launch)
 }
 
 /// Opens a Markdown file for the panel. `base` is the tab's folder, for a
@@ -256,7 +346,7 @@ fn picked(path: Option<std::path::PathBuf>) -> Result<Option<doc::View>, String>
         .map_err(|r| r.message().to_owned())
 }
 
-/// Shows the Windows file dialog, in the tab's folder, and opens the file
+/// Shows the system's file dialog, in the tab's folder, and opens the file
 /// the person picks. The dialog belongs to this window.
 #[tauri::command(async)]
 fn doc_pick(
@@ -266,11 +356,9 @@ fn doc_pick(
     let start = folder.as_deref().and_then(|f| folder::check_folder(f).ok());
     #[cfg(windows)]
     let owner = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+    // The macOS open panel is a sheet of the window itself.
     #[cfg(not(windows))]
-    let owner = {
-        let _ = &window;
-        0
-    };
+    let owner = window;
     picked(pick::ask(owner, start.as_deref()))
 }
 
@@ -279,6 +367,22 @@ fn doc_pick(
 #[tauri::command]
 fn doc_stamp(path: String) -> Option<doc::Stamp> {
     doc::stamp(&path)
+}
+
+/// The smoke scenario that the window is to run on itself, or null. A debug
+/// build names one when the launch asked for a smoke run (`smoke.rs`). A
+/// release build has nothing behind this and answers null. The command is in
+/// both, so the page asks the same way.
+#[tauri::command]
+fn smoke_scenario() -> Option<&'static str> {
+    #[cfg(debug_assertions)]
+    {
+        smoke::scenario()
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        None
+    }
 }
 
 #[tauri::command]
@@ -314,6 +418,8 @@ fn tab_title(
 
 /// An approved command was written to `tab`. If it starts a Claude Code
 /// session with a session id, the Terminal keeps it for Resume.
+// Windows only until item 10 of the macOS port list wires the pipe.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn note_started(app: &tauri::AppHandle, tab: u32, folder: &str, command: &str) {
     app.state::<resume::Resumes>().with(|s| {
         let kept = s.on_started(tab, folder, command, approval::now_ms());
@@ -415,7 +521,7 @@ fn tab_attention(
 ) -> Option<attention::Mark> {
     let next = attention::next(mark, signal, now, seen, worked_at);
     // A new mark while the person is in another program: the taskbar
-    // button flashes once. No sound, and never for a mark that is already up.
+    // button flashes once (on macOS the Dock icon bounces once). No sound, and never for a mark that is already up.
     if mark.is_none() && next.is_some() && !window.is_focused().unwrap_or(true) {
         let _ = window.request_user_attention(Some(tauri::UserAttentionType::Informational));
     }
@@ -557,6 +663,34 @@ fn pty_paste_key(
     )
 }
 
+/// Paste in a tab on macOS. The window holds the text of the paste event;
+/// this says what to do with it (see `paste.rs`). An image alone sends the
+/// shell Ctrl+V, which counts as typing.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn pty_paste(
+    sessions: State<'_, Sessions>,
+    approvals: State<'_, approval::Approvals>,
+    id: u32,
+) -> Result<&'static str, String> {
+    let choice = paste::mac_choice(&paste::mac_types());
+    if choice == paste::MacPaste::Image {
+        pty_write(sessions, approvals, id, paste::CTRL_V.to_owned())?;
+    }
+    Ok(choice.word())
+}
+
+/// The platform whose keys the window uses (`ui/keys.js`). Every Unix that
+/// is not macOS takes the macOS keys.
+#[tauri::command]
+fn platform() -> &'static str {
+    if cfg!(windows) {
+        "windows"
+    } else {
+        "macos"
+    }
+}
+
 #[tauri::command]
 fn pty_resize(sessions: State<'_, Sessions>, id: u32, cols: u16, rows: u16) -> Result<(), String> {
     sessions.resize(id, cols, rows)
@@ -647,12 +781,21 @@ fn main() {
     let cwd = std::env::current_dir()
         .ok()
         .map(|p| p.to_string_lossy().into_owned());
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // The macOS menu bar. Windows has no menu.
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(menu::build).on_menu_event(menu::on_event);
+    let app = builder
         // A second launch exits and brings this window forward; with --dir it
         // opens a tab there and with --md a file in the panel, after the
         // same checks.
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
-            if let Some(w) = app.get_webview_window("main") {
+            #[cfg(not(all(debug_assertions, target_os = "macos")))]
+            let window = app.get_webview_window("main");
+            // A default smoke run keeps its window out of the front.
+            #[cfg(all(debug_assertions, target_os = "macos"))]
+            let window = app.get_webview_window("main").filter(|_| !smoke::quiet());
+            if let Some(w) = window {
                 let _ = w.unminimize();
                 let _ = w.show();
                 let _ = w.set_focus();
@@ -676,6 +819,8 @@ fn main() {
                 start_link_once(&handle);
             });
             agent_link::start_ticker(app.handle().clone());
+            #[cfg(debug_assertions)]
+            smoke::watch(app.handle().clone());
             Ok(())
         })
         .manage(startup_from(&args, cwd.as_deref()))
@@ -684,6 +829,19 @@ fn main() {
             pty_write,
             pty_paste_key,
             pty_resize,
+            #[cfg(target_os = "macos")]
+            pty_paste,
+            platform,
+            #[cfg(all(debug_assertions, target_os = "macos"))]
+            smoke_mac::smoke_key,
+            #[cfg(all(debug_assertions, target_os = "macos"))]
+            smoke_mac::smoke_clipboard,
+            #[cfg(all(debug_assertions, target_os = "macos"))]
+            smoke_mac::smoke_bundle,
+            #[cfg(all(debug_assertions, target_os = "macos"))]
+            smoke_mac::smoke_open,
+            #[cfg(all(debug_assertions, target_os = "macos"))]
+            smoke_mac::smoke_event,
             pty_kill,
             pty_shells,
             startup_info,
@@ -703,6 +861,19 @@ fn main() {
             doc_unsaved,
             ui_ready,
             agent_link_status,
+            smoke_scenario,
+            #[cfg(debug_assertions)]
+            smoke::smoke_report,
+            #[cfg(debug_assertions)]
+            smoke::smoke_full,
+            #[cfg(debug_assertions)]
+            smoke::smoke_second,
+            #[cfg(all(debug_assertions, unix))]
+            smoke::smoke_disk,
+            #[cfg(all(debug_assertions, unix))]
+            smoke::smoke_marker,
+            #[cfg(all(debug_assertions, unix))]
+            smoke::smoke_close,
             approval_decide,
             run_finished,
             tab_title,
@@ -731,9 +902,35 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("the terminal window could not be built");
+    // A default smoke run leaves the person's keyboard alone. The framework
+    // activates the app at launch and again when the web view is made, and
+    // neither can be turned off from here, so the app is one that cannot be
+    // activated. An accessory app still came to the front.
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    let app = {
+        let mut app = app;
+        if smoke::quiet() {
+            app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
+        }
+        app
+    };
     app.run(|handle, event| {
+        // A folder or a file from the Dock icon, "Open With" or `open -a`.
+        #[cfg(target_os = "macos")]
+        if let RunEvent::Opened { urls } = &event {
+            let addresses: Vec<&str> = urls.iter().map(|u| u.as_str()).collect();
+            open_addresses(handle, &addresses);
+        }
         if let RunEvent::Exit = event {
             handle.state::<Sessions>().kill_all();
+            // A smoke run that was closed from outside.
+            #[cfg(all(debug_assertions, target_os = "macos"))]
+            smoke_mac::restore();
+            #[cfg(debug_assertions)]
+            if let Some(code) = smoke::exit_code() {
+                handle.cleanup_before_exit();
+                std::process::exit(code);
+            }
         }
     });
 }
@@ -755,6 +952,20 @@ mod tests {
             held_for_folder(&missing.to_string_lossy()),
             Held::Notice(_)
         ));
+    }
+
+    /// A release build has no smoke run, with the variable set or not. This
+    /// test is in a release build of the tests only:
+    /// `cargo test -p terminal --release smoke`.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn smoke_mode_is_off_in_a_release_build() {
+        let out = std::env::temp_dir().join(format!("smoke-off-{}.json", std::process::id()));
+        std::env::set_var("LABS_SMOKE_OUT", &out);
+        let answer = smoke_scenario();
+        std::env::remove_var("LABS_SMOKE_OUT");
+        assert_eq!(answer, None);
+        assert!(!out.exists());
     }
 
     #[test]
@@ -782,6 +993,75 @@ mod tests {
     }
 
     #[test]
+    fn an_open_before_the_window_gives_the_first_tab() {
+        let g = UiGate::default();
+        assert!(g.take_first_open().is_none());
+        let asked = doc::Asked {
+            path: "/a/plan.md".into(),
+            tab: None,
+        };
+        for item in [
+            Held::Notice("n".into()),
+            Held::OpenTab("/a".into()),
+            Held::OpenDoc(asked.clone()),
+            Held::OpenTab("/b".into()),
+        ] {
+            assert!(g.emit_or_hold(item).is_none());
+        }
+        let first = g.take_first_open().unwrap();
+        assert_eq!(first.folder.as_deref(), Some("/a"));
+        assert_eq!(first.doc, Some(asked));
+        assert_eq!(
+            g.mark_ready(),
+            vec![Held::Notice("n".into()), Held::OpenTab("/b".into())]
+        );
+        assert!(g.take_first_open().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_open_is_a_launch_with_dir_and_md() {
+        let dir = std::env::temp_dir().join(format!("terminal-opened-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let folder = dir.to_str().unwrap().trim_end_matches('/').to_owned();
+        std::fs::write(dir.join("plan.md"), "# Plan\n").unwrap();
+        std::fs::write(dir.join("notes.txt"), "x").unwrap();
+        let address = |name: &str| format!("file://{folder}/{name}");
+        let held = held_for_opens(&[
+            format!("file://{folder}/"),
+            address("plan.md"),
+            address("notes.txt"),
+            address("gone"),
+            "https://example.com/".to_owned(),
+        ]);
+        let file = format!("{folder}/plan.md");
+        let notice = |m: &str| Held::Notice(m.to_owned());
+        assert_eq!(
+            held,
+            vec![
+                Held::OpenTab(folder.clone()),
+                Held::OpenTab(folder.clone()),
+                Held::OpenDoc(doc::Asked {
+                    path: file,
+                    tab: None
+                }),
+                notice("That path is not a folder."),
+                notice("That folder does not exist."),
+                notice("That address is not a file on this Mac."),
+            ]
+        );
+        let ten = vec![format!("file://{folder}"); 10];
+        let held = held_for_opens(&ten);
+        assert_eq!(held.len(), 9);
+        assert_eq!(
+            held[8],
+            notice("2 items were not opened. At most 8 open at once.")
+        );
+        assert!(held_for_opens::<&str>(&[]).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn startup_from_args() {
         let none = startup_from(&[], None);
         assert!(none.folder.is_none() && none.message.is_none() && none.doc.is_none());
@@ -798,6 +1078,7 @@ mod tests {
         assert!(ok.doc.is_none() && ok.message.is_none());
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_picked_file_is_opened_by_the_same_rules() {
         // Cancel: nothing, and no error.
@@ -823,9 +1104,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_picked_unix_file_is_opened_by_the_same_rules() {
+        // Cancel: nothing, and no error.
+        assert!(matches!(picked(None), Ok(None)));
+        let dir = std::env::temp_dir().join(format!("upick-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("plan.md");
+        std::fs::write(&good, "# Plan\n").unwrap();
+        let view = picked(Some(good)).unwrap().expect("a view");
+        assert_eq!(view.name, "plan.md");
+        assert!(view.html.contains("Plan"));
+        // The panel's filter is a help, not the rule.
+        let other = dir.join("notes.txt");
+        std::fs::write(&other, "x").unwrap();
+        assert_eq!(
+            picked(Some(other)).unwrap_err(),
+            doc::Refusal::NotMarkdown.message()
+        );
+        assert!(picked(Some(dir.join("gone.md"))).is_err());
+        assert_eq!(
+            picked(Some("//host/share/a.md".into())).unwrap_err(),
+            "Files on the network do not open here."
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     // No test calls `doc_web_open`: it would start a program on the
     // machine of whoever runs the tests. Its rule is tested in `web.rs`
     // with a stand-in for the start.
+    #[cfg(windows)]
     #[test]
     fn the_source_command_gives_the_text_on_disk_after_every_check() {
         let dir = std::env::temp_dir().join(format!("terminal-source-{}", std::process::id()));
@@ -870,6 +1180,51 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn the_source_command_gives_a_unix_files_text_after_every_check() {
+        let dir = std::env::temp_dir().join(format!("terminal-usource-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::fs::canonicalize(&dir).unwrap();
+        let dir = dir.to_str().unwrap();
+        // The text comes back byte for byte: its line ends and its marks.
+        let text = "# Caf\u{e9}\r\n\r\n- [x] one\r\n<b>raw</b> *and* `code`\r\n";
+        let file = format!("{dir}/notes.md");
+        std::fs::write(&file, text).unwrap();
+        assert_eq!(doc_source(file), Ok(text.to_owned()));
+        std::fs::write(format!("{dir}/flow.mmd"), "graph TD\n  A --> B\n").unwrap();
+        assert_eq!(
+            doc_source(format!("{dir}/flow.mmd")),
+            Ok("graph TD\n  A --> B\n".to_owned())
+        );
+        // What `doc_open` refuses, this refuses, in the same words.
+        std::fs::write(format!("{dir}/secret.txt"), "no").unwrap();
+        for (path, why) in [
+            (
+                format!("{dir}/secret.txt"),
+                "Only .md, .markdown and .mmd files open here.",
+            ),
+            (format!("{dir}/gone.md"), "That file does not exist."),
+            (
+                "notes.md".to_owned(),
+                "That file was not found from this tab's folder.",
+            ),
+            (
+                "//server/share/notes.md".to_owned(),
+                "Files on the network do not open here.",
+            ),
+            (
+                "/../notes.md".to_owned(),
+                "The file path goes above the top folder.",
+            ),
+            (String::new(), "The file path is empty."),
+        ] {
+            assert_eq!(doc_source(path.clone()), Err(why.to_owned()), "{path}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn the_web_check_takes_a_plain_web_address_only() {
         let web = doc_web("https://example.com/a?b=c".to_owned()).unwrap();
@@ -907,6 +1262,7 @@ mod tests {
         list.iter().map(|s| (*s).to_owned()).collect()
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_launch_with_md_asks_for_the_file() {
         // A full path: no folder needed. The file need not exist yet; the
@@ -946,6 +1302,69 @@ mod tests {
         assert!(s.folder.is_none() && s.doc.is_none() && s.message.is_some());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_launch_with_a_unix_md_asks_for_the_file() {
+        let s = startup_from(
+            &args(&["--md", "/Users/someone/app/plan.md", "--tab", "7"]),
+            None,
+        );
+        assert_eq!(
+            s.doc,
+            Some(doc::Asked {
+                path: "/Users/someone/app/plan.md".into(),
+                tab: Some(7)
+            })
+        );
+        assert!(s.folder.is_none() && s.message.is_none());
+        // A relative path is read from the folder of the launch.
+        let s = startup_from(
+            &args(&["--md", "docs/../plan.md"]),
+            Some("/Users/someone/app"),
+        );
+        assert_eq!(s.doc.unwrap().path, "/Users/someone/app/plan.md");
+        // Refused: a message, and no file.
+        for bad in [
+            &["--md"][..],
+            &["--md", "plan.md"],
+            &["--md", "/Users/someone/notes.txt"],
+            &["--md", "//host/share/plan.md"],
+            &["--md", "/dev/plan.md"],
+            &["--md", "/Users/someone/plan.md."],
+        ] {
+            let s = startup_from(&args(bad), None);
+            assert!(s.doc.is_none() && s.message.is_some(), "{bad:?}");
+        }
+        // A refused folder opens nothing.
+        let s = startup_from(&args(&["--dir", "//h/s", "--md", "/a/plan.md"]), None);
+        assert!(s.folder.is_none() && s.doc.is_none() && s.message.is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_launch_leads_to_the_tab_then_the_unix_file() {
+        let tmp = std::env::temp_dir().to_string_lossy().into_owned();
+        let s = startup_from(&args(&["--md", "/a/plan.md", "--dir", &tmp]), None);
+        let asked = doc::Asked {
+            path: "/a/plan.md".into(),
+            tab: None,
+        };
+        assert_eq!(held_from(s), vec![Held::OpenTab(tmp), Held::OpenDoc(asked)]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_launch_leads_to_the_tab_then_the_message() {
+        let tmp = std::env::temp_dir().to_string_lossy().into_owned();
+        let s = startup_from(&args(&["--dir", &tmp, "--md", "x.txt"]), Some(&tmp));
+        let held = held_from(s);
+        assert_eq!(held.len(), 2);
+        assert_eq!(held[0], Held::OpenTab(tmp));
+        assert!(matches!(held[1], Held::Notice(_)));
+        assert!(held_from(startup_from(&[], None)).is_empty());
+    }
+
+    #[cfg(windows)]
     #[test]
     fn a_launch_leads_to_the_tab_then_the_file_then_the_message() {
         let tmp = std::env::temp_dir().to_string_lossy().into_owned();

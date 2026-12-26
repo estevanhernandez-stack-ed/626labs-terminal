@@ -371,7 +371,9 @@
     if (listing.more) text += " The folder holds more: the list stops at its limits.";
     doc.count.textContent = text;
     var open = doc.view ? doc.view.path.toLowerCase() : "";
-    var root = listing.folder.toLowerCase().replace(/\\$/, "") + "\\";
+    // The folder's own separator: `/` for a macOS folder, `\` on Windows.
+    var sep = listing.folder.charAt(0) === "/" ? "/" : "\\";
+    var root = listing.folder.toLowerCase().replace(/[\\/]$/, "") + sep;
     for (var i = 0; i < shown.length; i++) {
       var path = shown[i];
       var cut = path.lastIndexOf("/") + 1;
@@ -384,7 +386,7 @@
       row.setAttribute("aria-label", path);
       row.appendChild(el("span", "doc-list-name", path.slice(cut)));
       if (cut) row.appendChild(el("span", "doc-list-dir", path.slice(0, cut)));
-      if (root + path.toLowerCase().replace(/\//g, "\\") === open) row.classList.add("current");
+      if (root + path.toLowerCase().replace(/\//g, sep) === open) row.classList.add("current");
       doc.rows.appendChild(row);
     }
     doc.listDrawn = shown;
@@ -442,6 +444,9 @@
     var path = doc.listDrawn[i];
     if (!doc.listing || typeof path !== "string") return;
     var base = doc.listing.folder;
+    // In the list `~` is a folder's name. On macOS a path that starts with
+    // `~/` is the home folder, so such a name is given as `./~`.
+    if (base.charAt(0) === "/" && path.charAt(0) === "~") path = "./" + path;
     hideList(doc);
     doc.body.focus();
     open(tab, path, base);
@@ -516,7 +521,7 @@
     told(tab.doc, clip.write({ text: text }));
   }
 
-  // The Windows file dialog. Rust shows it and opens what the person
+  // The system's file dialog. Rust shows it and opens what the person
   // picks; nothing comes back on Cancel. The keys go back to the shell.
   function pick(tab) {
     var doc = tab.doc;
@@ -617,15 +622,15 @@
     panel.hidden = true;
     panel.setAttribute("aria-label", "Markdown panel");
     var head = el("div", "doc-head");
-    var back = button("doc-back", "Back (Alt+Left)", "\u2039");
-    var forward = button("doc-forward", "Forward (Alt+Right)", "\u203a");
+    var back = button("doc-back", "Back (" + window.Keys.hint("back") + ")", "\u2039");
+    var forward = button("doc-forward", "Forward (" + window.Keys.hint("forward") + ")", "\u203a");
     var name = el("span", "doc-name", "Markdown");
     var dot = el("span", "doc-dot", "\u25cf");
     dot.hidden = true;
     dot.title = "Unsaved text";
     dot.setAttribute("role", "img");
     dot.setAttribute("aria-label", "Unsaved text");
-    var close = button("doc-close", "Hide the panel (Ctrl+Shift+M)", "\u00d7");
+    var close = button("doc-close", "Hide the panel (" + window.Keys.hint("panel") + ")", "\u00d7");
     head.appendChild(back);
     head.appendChild(forward);
     var listBtn = button("doc-files", "Files under this tab's folder", "\u2630");
@@ -920,9 +925,10 @@
       act(tab, a);
     });
     panel.addEventListener("keydown", function (e) {
-      if (e.altKey && !e.ctrlKey && !e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      var what = window.Keys.of(e);
+      if (what === "back" || what === "forward") {
         e.preventDefault();
-        go(tab, e.key === "ArrowLeft" ? -1 : 1);
+        go(tab, what === "back" ? -1 : 1);
         return;
       }
       if (e.key === "Escape" && doc.web) {
@@ -986,26 +992,16 @@
     if (!on) hooks.focusShell(tab);
   }
 
-  function isToggleKey(e) {
-    return (
-      e.type === "keydown" &&
-      e.ctrlKey &&
-      e.shiftKey &&
-      !e.altKey &&
-      !e.metaKey &&
-      e.key.toLowerCase() === "m"
-    );
-  }
-
   function init(h) {
     hooks = h;
     width = readWidth();
     applyWidth();
-    // Before xterm sees the key: Ctrl+Shift+M never reaches the shell.
+    // Before xterm sees the key: the panel's key (keys.js) never reaches
+    // the shell.
     document.addEventListener(
       "keydown",
       function (e) {
-        if (!isToggleKey(e)) return;
+        if (window.Keys.of(e) !== "panel") return;
         e.preventDefault();
         e.stopPropagation();
         var tab = hooks.active();

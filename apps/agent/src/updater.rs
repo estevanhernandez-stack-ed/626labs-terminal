@@ -7,16 +7,28 @@
 //!
 //! A dev build is not installed, so `UpdateManager::new` fails and nothing
 //! here runs.
+//!
+//! Velopack is a Windows dependency. Off Windows `spawn` and
+//! `restart_to_install` do nothing until item 21 of the macOS port list
+//! builds the Mac updater.
 
+#[cfg(windows)]
 use std::sync::Mutex;
+#[cfg(windows)]
 use std::time::Duration;
 
 use tauri::menu::MenuItem;
-use tauri::{AppHandle, Manager, Wry};
+#[cfg(windows)]
+use tauri::Manager;
+use tauri::{AppHandle, Wry};
+#[cfg(windows)]
 use velopack::sources::GithubSource;
+#[cfg(windows)]
 use velopack::{UpdateCheck, UpdateManager, VelopackAsset};
 
+#[cfg(windows)]
 use crate::activity_log::{ActivityLog, Event};
+#[cfg(windows)]
 use crate::startup::AUTOSTART_ARG;
 
 /// The public repo whose releases carry the signed packages.
@@ -25,15 +37,23 @@ pub const REPO_URL: &str = "https://github.com/estevanhernandez-stack-ed/626labs
 pub const UPDATE_ID: &str = "update";
 /// The tray item text while nothing is waiting.
 pub const UP_TO_DATE: &str = "Up to date";
+#[cfg(windows)]
 const FIRST_CHECK: Duration = Duration::from_secs(120);
+#[cfg(windows)]
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// The tray item, managed so the update thread can change it.
 pub struct UpdateItem(pub MenuItem<Wry>);
 
 /// The downloaded update, waiting for a restart.
+#[cfg(windows)]
 #[derive(Default)]
 pub struct Pending(pub Mutex<Option<VelopackAsset>>);
+
+/// Off Windows no update is ever waiting.
+#[cfg(not(windows))]
+#[derive(Default)]
+pub struct Pending {}
 
 /// A version from the feed, cut to digits and dots, so it is safe in the
 /// tray and the log.
@@ -50,6 +70,7 @@ pub fn restart_label(version: &str) -> String {
 }
 
 /// Starts the update thread. Returns at once; does nothing on a dev build.
+#[cfg(windows)]
 pub fn spawn(app: &AppHandle) {
     let source = GithubSource::new(REPO_URL, None, false);
     let Ok(manager) = UpdateManager::new(source, None, None) else {
@@ -65,6 +86,7 @@ pub fn spawn(app: &AppHandle) {
     });
 }
 
+#[cfg(windows)]
 fn check_once(app: &AppHandle, manager: &UpdateManager) {
     // One update waits at a time; a later check finds the newer one after
     // the restart.
@@ -80,6 +102,7 @@ fn check_once(app: &AppHandle, manager: &UpdateManager) {
     }
 }
 
+#[cfg(windows)]
 fn ready(app: &AppHandle, asset: VelopackAsset) {
     let version = clean_version(&asset.Version);
     if let Some(log) = app.try_state::<std::sync::Arc<ActivityLog>>() {
@@ -94,7 +117,16 @@ fn ready(app: &AppHandle, asset: VelopackAsset) {
     }
 }
 
+/// Does nothing off Windows.
+#[cfg(not(windows))]
+pub fn spawn(_app: &AppHandle) {}
+
+/// Does nothing off Windows.
+#[cfg(not(windows))]
+pub fn restart_to_install(_app: &AppHandle) {}
+
 /// The tray click: applies the waiting update and restarts into the tray.
+#[cfg(windows)]
 pub fn restart_to_install(app: &AppHandle) {
     let Some(asset) = app
         .try_state::<Pending>()

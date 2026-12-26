@@ -14,11 +14,19 @@
 //! The file is the only one the Terminal writes. Its text is fixed. It is
 //! written when it is missing or differs, and not at all when the folder
 //! resolves through a link. A tab starts with or without it.
+//!
+//! On macOS the command is a `sh` script, `mdv` in `~/.626labs/terminal/bin`,
+//! with mode 0755, in a `terminal` folder of mode 0700. It is also written
+//! when its mode differs. No part of the folder and not the file may be a
+//! link: with one, nothing is written and the tab has no command.
 
 use std::ffi::{OsStr, OsString};
+#[cfg(unix)]
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// The file in the folder. The command is its name without the type.
+#[cfg(windows)]
 pub const FILE: &str = "mdv.cmd";
 /// The tab's number, for `--tab`.
 pub const TAB_VAR: &str = "LABS_TERMINAL_TAB";
@@ -27,9 +35,26 @@ pub const EXE_VAR: &str = "LABS_TERMINAL_EXE";
 /// The folder under the user profile.
 const FOLDER: [&str; 3] = [".626labs", "terminal", "bin"];
 
+/// The file in the folder, and the command's name.
+#[cfg(unix)]
+pub const FILE: &str = "mdv";
+
+/// The whole command on Unix. It runs one program, this Terminal, with the
+/// file as one argument. It prints only when it cannot do its work, in the
+/// words and with the exit code of the Windows command.
+#[cfg(unix)]
+pub const TEXT: &str = r#"#!/bin/sh
+# 626 Labs Terminal: opens a Markdown file in the panel of this tab.
+# The Terminal writes this file again when it differs. Do not edit it.
+[ -n "$LABS_TERMINAL_EXE" ] && [ -n "$LABS_TERMINAL_TAB" ] || { echo 'mdv works in a tab of the 626 Labs Terminal.' >&2; exit 1; }
+[ -n "$1" ] || { echo 'Usage: mdv file.md' >&2; exit 1; }
+exec "$LABS_TERMINAL_EXE" --md "$1" --tab "$LABS_TERMINAL_TAB"
+"#;
+
 /// The whole command. It prints only when it cannot do its work: outside a
 /// tab, or with no file. The file's name goes on in quotes, as one
 /// argument. A refusal of the file shows in the panel, not here.
+#[cfg(windows)]
 pub const TEXT: &str = "@echo off\r\n\
 rem 626 Labs Terminal: opens a Markdown file in the panel of this tab.\r\n\
 rem The Terminal writes this file again when it differs. Do not edit it.\r\n\
@@ -45,6 +70,7 @@ exit /b 1\r\n\
 echo mdv works in a tab of the 626 Labs Terminal.\r\n\
 exit /b 1\r\n";
 
+#[cfg(any(windows, test))]
 fn folder_in(profile: &Path) -> PathBuf {
     FOLDER
         .iter()
@@ -54,6 +80,7 @@ fn folder_in(profile: &Path) -> PathBuf {
 /// Makes sure the command is in its folder under `profile`, and gives the
 /// folder. Nothing (and no command in the tab) when the folder cannot be
 /// made, resolves somewhere else through a link, or cannot be written.
+#[cfg(windows)]
 pub fn ensure(profile: &Path) -> Option<PathBuf> {
     let folder = folder_in(profile);
     std::fs::create_dir_all(&folder).ok()?;
@@ -72,6 +99,72 @@ pub fn ensure(profile: &Path) -> Option<PathBuf> {
     }
     let temp = folder.join(format!("{FILE}.{}.tmp", std::process::id()));
     if std::fs::write(&temp, TEXT).is_err() || std::fs::rename(&temp, &file).is_err() {
+        let _ = std::fs::remove_file(&temp);
+        return None;
+    }
+    Some(folder)
+}
+
+/// The Unix form of `ensure`. Each part under `profile` is looked at with
+/// `symlink_metadata`, so a link is never followed. The bytes go to a new
+/// file, then one rename puts it in place.
+#[cfg(unix)]
+pub fn ensure(profile: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    let mut folder = profile.to_path_buf();
+    // `.626labs` keeps the mode it gets: other programs share it.
+    for (part, mode) in FOLDER.iter().zip([None, Some(0o700), Some(0o755)]) {
+        folder.push(part);
+        match std::fs::create_dir(&folder) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => return None,
+        }
+        // A link is not a folder here, wherever it leads.
+        let found = std::fs::symlink_metadata(&folder).ok()?;
+        if !found.is_dir() {
+            return None;
+        }
+        if let Some(mode) = mode {
+            if found.mode() & 0o7777 != mode {
+                std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).ok()?;
+            }
+        }
+    }
+    let file = folder.join(FILE);
+    match std::fs::symlink_metadata(&file) {
+        Ok(found) if found.is_symlink() => return None,
+        Ok(found)
+            if found.is_file()
+                && found.mode() & 0o7777 == 0o755
+                && found.len() == TEXT.len() as u64
+                && std::fs::read(&file).ok().as_deref() == Some(TEXT.as_bytes()) =>
+        {
+            return Some(folder)
+        }
+        _ => {}
+    }
+    let mut salt = [0u8; 8];
+    // With no random bytes the name is a fixed one. "Create new" still
+    // cannot write over a file that is there.
+    let _ = getrandom::getrandom(&mut salt);
+    let temp = folder.join(format!("{FILE}.{:016x}.626tmp", u64::from_le_bytes(salt)));
+    let mut new = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o700)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&temp)
+        .ok()?;
+    // The mode on the open file: the one given at create goes through the
+    // umask.
+    let written = new
+        .write_all(TEXT.as_bytes())
+        .and_then(|_| new.set_permissions(std::fs::Permissions::from_mode(0o755)))
+        .and_then(|_| new.sync_all())
+        .is_ok();
+    drop(new);
+    if !written || std::fs::rename(&temp, &file).is_err() {
         let _ = std::fs::remove_file(&temp);
         return None;
     }
@@ -104,6 +197,7 @@ pub fn env(tab: u32, exe: &Path, folder: &Path, path: Option<&OsStr>) -> Vec<(Os
 
 /// [`env`] for this process and this user. Empty when anything is missing:
 /// the tab then starts as it did before, without the command.
+#[cfg(windows)]
 pub fn env_here(tab: u32) -> Vec<(OsString, OsString)> {
     let Some(profile) = std::env::var_os("USERPROFILE").map(PathBuf::from) else {
         return Vec::new();
@@ -116,6 +210,37 @@ pub fn env_here(tab: u32) -> Vec<(OsString, OsString)> {
         None => Vec::new(),
     }
 }
+
+/// [`env_here`] on Unix: the one place that reads the user's home folder.
+/// No test calls it, so no test writes there.
+#[cfg(unix)]
+pub fn env_here(tab: u32) -> Vec<(OsString, OsString)> {
+    let Some(home) = std::env::var_os(crate::folder::PROFILE_VAR).map(PathBuf::from) else {
+        return Vec::new();
+    };
+    let Ok(exe) = std::env::current_exe() else {
+        return Vec::new();
+    };
+    env_in(tab, &home, &exe, std::env::var_os("PATH").as_deref())
+}
+
+/// [`env_here`], with its values passed in. Nothing for a `home` that is not
+/// a full path: the script would land in the folder the Terminal runs in.
+#[cfg(unix)]
+fn env_in(tab: u32, home: &Path, exe: &Path, path: Option<&OsStr>) -> Vec<(OsString, OsString)> {
+    if !home.is_absolute() {
+        return Vec::new();
+    }
+    // An empty PATH would leave an empty entry, which means "this folder".
+    let path = path.filter(|p| !p.is_empty());
+    match ensure(home) {
+        Some(folder) => env(tab, exe, &folder, path),
+        None => Vec::new(),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod unix_tests;
 
 #[cfg(test)]
 mod tests {
@@ -204,6 +329,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&elsewhere);
     }
 
+    #[cfg(windows)]
     #[test]
     fn the_folder_goes_at_the_end_of_path_once() {
         let folder = Path::new(r"C:\Users\x\.626labs\terminal\bin");
@@ -218,6 +344,7 @@ mod tests {
         assert_eq!(path_with(None, folder).unwrap(), folder.as_os_str());
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_tab_gets_its_number_the_exe_and_the_path() {
         let folder = Path::new(r"C:\u\.626labs\terminal\bin");
@@ -315,6 +442,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn the_text_is_the_fixed_one() {
         // Windows line ends only: cmd reads labels wrong with bare LF.

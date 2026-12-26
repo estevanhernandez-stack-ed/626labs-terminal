@@ -3,7 +3,8 @@
 //
 // Rust finds the paths in a line of text (`doc_paths`, text only: it never
 // touches the disk). A path that a program prints opens only on the
-// person's Ctrl+click; a plain click does nothing. The open goes to the
+// person's Ctrl+click (Cmd+click on macOS, keys.js); a plain click does
+// nothing. The open goes to the
 // panel, and Rust checks the file there like any other.
 (function () {
   "use strict";
@@ -11,7 +12,6 @@
   // The rows of one wrapped line that are read together.
   var ROWS_UP = 6;
   var ROWS = 12;
-  var HINT = "Ctrl+click to open in the Markdown panel";
   // A line with none of the three types is not sent to Rust.
   var MAYBE = /\.m(d|md|arkdown)/i;
 
@@ -44,7 +44,8 @@
 
   // hooks: { invoke, open(tab, path) }
   function attach(tab, hooks) {
-    tab.term.registerLinkProvider({
+    // Kept on the tab: the smoke run asks it for the links of a line.
+    tab.pathLinks = {
       provideLinks: function (y, callback) {
         var got = read(tab.term.buffer.active, y - 1);
         if (!MAYBE.test(got.text)) {
@@ -64,11 +65,11 @@
                 text: String(f.text),
                 decorations: { pointerCursor: true, underline: true },
                 activate: function (event, text) {
-                  if (!event || !event.ctrlKey) return;
+                  if (!event || window.Keys.of(event) !== "open-path") return;
                   hooks.open(tab, text);
                 },
                 hover: function () {
-                  tab.host.title = HINT;
+                  tab.host.title = window.Keys.hint("open-path") + " to open in the Markdown panel";
                 },
                 leave: function () {
                   tab.host.removeAttribute("title");
@@ -82,7 +83,8 @@
           }
         );
       },
-    });
+    };
+    tab.term.registerLinkProvider(tab.pathLinks);
   }
 
   window.DocPaths = { attach: attach };

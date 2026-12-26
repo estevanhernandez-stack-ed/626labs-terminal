@@ -8,6 +8,11 @@
 //! again. So a `plan.md` that is a link to another kind of file, or to a
 //! network share, is refused.
 //!
+//! The text rules have one form for Windows paths and one for Unix paths.
+//! On macOS `~/` at the start is the home folder, and the real file must be
+//! on a local file system: a share mounted under `/Volumes` looks like any
+//! other folder in its text.
+//!
 //! A link inside a file has one more rule: it must stay under the folder
 //! the file belongs to (see [`link_scope`]).
 //!
@@ -69,7 +74,10 @@ impl Refusal {
             Refusal::Path(F::DevicePath) => "Device paths are not allowed.",
             Refusal::Path(F::ReservedName) => "The file path has a reserved device name.",
             Refusal::Path(F::AlternateStream) => "The file path has a colon in a name.",
+            #[cfg(windows)]
             Refusal::Path(F::ParentReference) => "The file path goes above its drive.",
+            #[cfg(not(windows))]
+            Refusal::Path(F::ParentReference) => "The file path goes above the top folder.",
             Refusal::Path(F::NotAbsolute) => "That file was not found from this tab's folder.",
             Refusal::Path(_) => "That file does not exist.",
             Refusal::TrailingDot => "The file path has a name that ends in a dot or a space.",
@@ -86,7 +94,11 @@ impl Refusal {
 /// The kind of a file, from the end of its name. A name that is only the
 /// type (`.md`) is not a file of that type.
 pub fn kind_of(path: &str) -> Option<Kind> {
+    #[cfg(windows)]
     let name = path.rsplit(['\\', '/']).next().unwrap_or("");
+    // On Unix a `\` is a character of a name.
+    #[cfg(unix)]
+    let name = path.rsplit('/').next().unwrap_or("");
     let lower = name.to_lowercase();
     TYPES
         .iter()
@@ -94,6 +106,7 @@ pub fn kind_of(path: &str) -> Option<Kind> {
         .map(|(_, kind)| *kind)
 }
 
+#[cfg(windows)]
 fn is_drive_path(text: &str) -> bool {
     let b = text.as_bytes();
     b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\'
@@ -103,6 +116,7 @@ fn is_drive_path(text: &str) -> bool {
 /// it: on the text, before the disk. A path with no drive is joined to
 /// `base`. Network and device paths pass through unchanged, for the text
 /// check to refuse.
+#[cfg(windows)]
 fn full_text(base: Option<&str>, raw: &str) -> Result<String, Refusal> {
     let unified = raw.replace('/', "\\");
     let joined = if is_drive_path(&unified) || unified.starts_with('\\') {
@@ -132,6 +146,7 @@ fn full_text(base: Option<&str>, raw: &str) -> Result<String, Refusal> {
 
 /// The text-only checks. No filesystem access. `base` is the folder that a
 /// path with no drive is read from.
+#[cfg(windows)]
 pub fn check_text(base: Option<&str>, raw: &str) -> Result<PathBuf, Refusal> {
     if raw.trim().is_empty() {
         return Err(Refusal::Path(folder::Refusal::EmptyPath));
@@ -148,8 +163,75 @@ pub fn check_text(base: Option<&str>, raw: &str) -> Result<PathBuf, Refusal> {
     Ok(path)
 }
 
+/// The full path as text on Unix, with `.` and `..` worked out on the text.
+/// `~/` at the start is `home`. A path that is not absolute is joined to
+/// `base`, never to the process's folder. A network form passes through
+/// unchanged, for the text check to refuse.
+#[cfg(unix)]
+fn full_text(home: Option<&str>, base: Option<&str>, raw: &str) -> Result<String, Refusal> {
+    let not_absolute = Refusal::Path(folder::Refusal::NotAbsolute);
+    let absolute = |folder: &&str| folder.starts_with('/');
+    let joined = if let Some(rest) = raw.strip_prefix("~/") {
+        format!("{}/{rest}", home.filter(absolute).ok_or(not_absolute)?)
+    } else if raw.starts_with('/') {
+        raw.to_owned()
+    } else if raw.starts_with('~') && raw.contains('/') {
+        // `~someone/` is another person's home folder: it is not put in.
+        return Err(not_absolute);
+    } else {
+        format!("{}/{raw}", base.filter(absolute).ok_or(not_absolute)?)
+    };
+    if joined.starts_with("//") {
+        return Ok(joined);
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for part in joined.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts
+                    .pop()
+                    .ok_or(Refusal::Path(folder::Refusal::ParentReference))?;
+            }
+            part => parts.push(part),
+        }
+    }
+    Ok(format!("/{}", parts.join("/")))
+}
+
+/// The text-only checks of a Unix path. No filesystem access. `base` is the
+/// folder that a relative path is read from.
+#[cfg(unix)]
+pub fn check_text(base: Option<&str>, raw: &str) -> Result<PathBuf, Refusal> {
+    let home = std::env::var(folder::PROFILE_VAR).ok();
+    check_text_from(home.as_deref(), base, raw)
+}
+
+/// [`check_text`], with the home folder passed in.
+#[cfg(unix)]
+fn check_text_from(home: Option<&str>, base: Option<&str>, raw: &str) -> Result<PathBuf, Refusal> {
+    if raw.trim().is_empty() {
+        return Err(Refusal::Path(folder::Refusal::EmptyPath));
+    }
+    // Before a `..` can drop the part that holds one.
+    if raw.chars().any(char::is_control) {
+        return Err(Refusal::Path(folder::Refusal::ControlCharacters));
+    }
+    let full = full_text(home, base, raw)?;
+    let path = folder::check_folder_text(&full).map_err(Refusal::Path)?;
+    if full
+        .split('/')
+        .any(|part| part.ends_with('.') || part.ends_with(' '))
+    {
+        return Err(Refusal::TrailingDot);
+    }
+    kind_of(&full).ok_or(Refusal::NotMarkdown)?;
+    Ok(path)
+}
+
 /// A resolved path as plain text. Windows resolves to the `\\?\` form; a
 /// network share behind a link or a mapped drive shows here and is refused.
+#[cfg(windows)]
 fn plain(resolved: &Path) -> Result<String, Refusal> {
     let text = resolved
         .to_str()
@@ -164,6 +246,7 @@ fn plain(resolved: &Path) -> Result<String, Refusal> {
 }
 
 /// Follows links on disk, then checks the real path's text again.
+#[cfg(windows)]
 pub(crate) fn real(asked: &Path) -> Result<PathBuf, Refusal> {
     let resolved =
         std::fs::canonicalize(asked).map_err(|_| Refusal::Path(folder::Refusal::NotFound))?;
@@ -171,7 +254,57 @@ pub(crate) fn real(asked: &Path) -> Result<PathBuf, Refusal> {
     folder::check_folder_text(&text).map_err(Refusal::Path)
 }
 
+/// Follows links on disk, then checks the real path's text again, and on
+/// macOS that it is on a local file system.
+#[cfg(unix)]
+pub(crate) fn real(asked: &Path) -> Result<PathBuf, Refusal> {
+    #[cfg(target_os = "macos")]
+    let local = folder::on_local_disk;
+    #[cfg(not(target_os = "macos"))]
+    let local = |_: &Path| true;
+    real_on(asked, local)
+}
+
+/// [`real`], with the question about the file system passed in.
+#[cfg(unix)]
+fn real_on(asked: &Path, local: impl Fn(&Path) -> bool) -> Result<PathBuf, Refusal> {
+    let not_found = Refusal::Path(folder::Refusal::NotFound);
+    let resolved = std::fs::canonicalize(asked).map_err(|_| not_found)?;
+    let text = resolved.to_str().ok_or(not_found)?;
+    let path = folder::check_folder_text(text).map_err(Refusal::Path)?;
+    if !local(&path) {
+        return Err(Refusal::Path(folder::Refusal::NetworkPath));
+    }
+    Ok(path)
+}
+
+/// True when `path` is below `root`, both as resolved paths: the disk gave
+/// their names, so they compare part by part as they are.
+#[cfg(unix)]
+pub fn within(path: &Path, root: &Path) -> bool {
+    path != root && path.starts_with(root)
+}
+
+/// Opens a resolved file for reading on Unix. The open never waits on a FIFO
+/// and never follows a link, and what was opened must be a regular file: the
+/// path could have changed after it was looked at.
+#[cfg(unix)]
+fn open_file(path: &Path) -> Result<std::fs::File, Refusal> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let not_found = Refusal::Path(folder::Refusal::NotFound);
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY)
+        .open(path)
+        .map_err(|_| not_found)?;
+    if !file.metadata().map_err(|_| not_found)?.is_file() {
+        return Err(Refusal::NotAFile);
+    }
+    Ok(file)
+}
+
 /// True when `path` is below `root`. Names compare without case, as on disk.
+#[cfg(windows)]
 pub fn within(path: &Path, root: &Path) -> bool {
     let mut parts = path.components();
     for want in root.components() {
@@ -257,7 +390,10 @@ pub(crate) fn read(base: Option<&str>, raw: &str, root: Option<&str>) -> Result<
     if meta.len() > MAX_BYTES {
         return Err(Refusal::TooLarge);
     }
+    #[cfg(windows)]
     let file = std::fs::File::open(&path).map_err(|_| Refusal::Path(folder::Refusal::NotFound))?;
+    #[cfg(unix)]
+    let file = open_file(&path)?;
     let mut bytes = Vec::new();
     // One byte past the limit: a file that grew after the length was read.
     file.take(MAX_BYTES + 1)
@@ -304,6 +440,7 @@ pub fn stamp(path: &str) -> Option<Stamp> {
 /// from, and the folder it must stay under. That is the tab's folder when
 /// the file is below it, and the file's own folder when it is not (a file
 /// picked from somewhere else).
+#[cfg(windows)]
 pub fn link_scope(from: &str, tab_folder: Option<&str>) -> Result<(String, String), Refusal> {
     let from = check_text(None, from)?;
     let folder = from
@@ -313,6 +450,30 @@ pub fn link_scope(from: &str, tab_folder: Option<&str>) -> Result<(String, Strin
         .into_owned();
     let tab = tab_folder
         .and_then(|t| folder::check_folder_text(t).ok())
+        .filter(|t| within(&from, t));
+    let root = match tab {
+        Some(t) => t.to_string_lossy().into_owned(),
+        None => folder.clone(),
+    };
+    Ok((folder, root))
+}
+
+/// The Unix form of the link rule. Both folders are resolved first, as
+/// [`within`] compares names as the disk gave them: a tab's folder may be
+/// behind a link (`/tmp`), or typed in another case.
+#[cfg(unix)]
+pub fn link_scope(from: &str, tab_folder: Option<&str>) -> Result<(String, String), Refusal> {
+    let asked = check_text(None, from)?;
+    // A file that is gone keeps its path as text.
+    let from = real(&asked).unwrap_or(asked);
+    let folder = from
+        .parent()
+        .ok_or(Refusal::Path(folder::Refusal::NotAbsolute))?
+        .to_string_lossy()
+        .into_owned();
+    let tab = tab_folder
+        .and_then(|t| folder::check_folder_text(t).ok())
+        .and_then(|t| real(&t).ok())
         .filter(|t| within(&from, t));
     let root = match tab {
         Some(t) => t.to_string_lossy().into_owned(),
@@ -416,8 +577,22 @@ pub fn view(loaded: Loaded) -> View {
 pub fn open_link(from: &str, target: &str, tab_folder: Option<&str>) -> Result<Loaded, Refusal> {
     let target = mdrender::file_target(target).ok_or(Refusal::NotMarkdown)?;
     let (base, root) = link_scope(from, tab_folder)?;
+    // In a file, `~` is a name like any other: a link never names the home
+    // folder.
+    #[cfg(unix)]
+    let target = if target.starts_with('~') {
+        format!("./{target}")
+    } else {
+        target
+    };
     open(Some(&base), &target, Some(&root))
 }
 
 #[cfg(all(test, windows))]
 mod tests;
+
+#[cfg(test)]
+mod pin_tests;
+
+#[cfg(all(test, unix))]
+mod unix_tests;

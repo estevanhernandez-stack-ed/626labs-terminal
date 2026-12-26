@@ -247,6 +247,8 @@ impl Terminal for PipeHub {
 }
 
 /// One message from a Terminal.
+// Windows only until item 10 of the macOS port list wires the pipe.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn on_message(hub: &PipeHub, results: &Arc<RunResults>, msg: Message) {
     match msg {
         Message::Decision { id, choice } => {

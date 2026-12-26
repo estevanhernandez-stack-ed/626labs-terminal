@@ -95,6 +95,17 @@
     });
 
     function build() {
+      // The panel's own keys: the editor leaves them alone.
+      var extraKeys = window.Keys.isMac()
+        ? { "Cmd-S": false, "Cmd-[": false, "Cmd-]": false }
+        : { "Ctrl-S": false, "Alt-Left": false, "Alt-Right": false };
+      extraKeys.Tab = function (editor) {
+        editor.execCommand(editor.somethingSelected() ? "indentMore" : "insertSoftTab");
+      };
+      extraKeys["Shift-Tab"] = "indentLess";
+      extraKeys.Esc = function () {
+        parts.out();
+      };
       cm = window.CodeMirror(host, {
         value: "",
         mode: null,
@@ -110,19 +121,7 @@
         autocapitalize: false,
         dragDrop: false,
         screenReaderLabel: LABEL + ". " + KEYS,
-        extraKeys: {
-          // The panel's own keys: the editor leaves them alone.
-          "Ctrl-S": false,
-          "Alt-Left": false,
-          "Alt-Right": false,
-          Tab: function (editor) {
-            editor.execCommand(editor.somethingSelected() ? "indentMore" : "insertSoftTab");
-          },
-          "Shift-Tab": "indentLess",
-          Esc: function () {
-            parts.out();
-          },
-        },
+        extraKeys: extraKeys,
       });
       cm.on("changes", function () {
         held = null;
