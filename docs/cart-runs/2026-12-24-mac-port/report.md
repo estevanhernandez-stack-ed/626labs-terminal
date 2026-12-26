@@ -2,7 +2,7 @@
 
 10 merged, 19 held, 4 parked, 1 stopped.
 
-The macOS port is built to parity on local branches. Nothing was pushed. The 4 parked entries are a renumbering, not failures (see Parked). Read "What the run did on this Mac" before anything else if you only have two minutes.
+The macOS port is built to parity on branches. On 2026-12-25, on the owner's word, `cart/mac-port` and the 19 held branches were pushed, and PR #114 opened `cart/mac-port` into `main`. Nothing is merged. The 4 parked entries are a renumbering, not failures (see Parked). Read "What the run did on this Mac" before anything else if you only have two minutes.
 
 | State | Items | What it means |
 |---|---|---|
@@ -11,7 +11,7 @@ The macOS port is built to parity on local branches. Nothing was pushed. The 4 p
 | Parked | 22, 23, 26, 27 | Bookkeeping only. Filed again as 28, 31, 29, 30 and built there. |
 | Stopped | 24 | Signing, notarization, the release job. Written up below, not built. |
 
-## Ready to push
+## Pushed on 2026-12-25 (PR #114)
 
 - **Integration branch:** `cart/mac-port` (base `2798b24`, `main` at v0.16.0)
 - **Commits:** 22 commits, 10 of them merges, one merge for each item:
@@ -36,7 +36,7 @@ gh pr create --base main --head cart/mac-port \
   --title "macOS: the Terminal (mac-port items 1 to 9 and 25)" \
   --body "The Terminal on macOS. Run report: docs/cart-runs/2026-12-24-mac-port/report.md"
 ```
-Pushing waits for your say-so. Tell Cart "push it", or name a subset. The run folder is committed on this branch on your word (D97), without `state.json`. The repo is public: a push publishes the ledger and this report, with the open findings on the shipped Windows build.
+The owner said "push it" on 2026-12-25. CI on PR #114 passed on its first run: the Windows job (`rust`, 7m44s), the macOS job (`rust-macos`), the secret scan and GitGuardian. That was the first run of the Windows tests on this work. The merge waits on the owner's word. The held branches are on the remote with no pull requests. The run folder is committed on this branch on your word (D97), without `state.json`. The repo is public: a push publishes the ledger and this report, with the open findings on the shipped Windows build.
 
 One note for this branch: its `scripts/smoke-mac.sh` has the older way to read the front app. Commit `6c3611c` on the held stack has the form that macOS 27.3.1 needs for certain. Cherry-pick it if the stack does not merge soon.
 
