@@ -708,3 +708,24 @@
 - **Alternative not taken:** Fail a run made with the screen locked.
 - **Item:** 34
 - **How to reverse:** Revert `e98ce39`.
+
+## D102
+- **Decision:** The hand check does not need a personal Mac. The caution "Do not connect a machine that belongs to an employer" is replaced in the Status view, the guide and the hand check by the words of ground rule 1.
+- **Why:** The owner asked why a personal Mac was needed, when the 626 Labs infrastructure and his own account are on this machine. The requirement came from the old rule 1. What remains is a limit on agents, not on machines: no agent enrolls a machine, takes its wall down, touches the real Keychain or installs the app. A person does those by hand. Not judged here: an employer's own policy for its laptop.
+- **Alternative not taken:** Keep the caution for other people who use the product.
+- **Item:** 35
+- **How to reverse:** Revert `f091772`.
+
+## D103
+- **Decision:** The signed macOS release is a CI job. `release-mac` in `release.yml` runs after the Windows job, only while the repository variable `MAC_RELEASE` is `on`. `release-mac-dry-run.yml` runs the same steps by hand from `main` and makes no tag and no release. `scripts/release-mac.sh` holds the logic and refuses to run outside GitHub Actions.
+- **Why:** No Mac needs the certificates, as in Sanduhr. Apple has no login like the one that signs for Windows, so the certificates and the notary key are secrets of the `release` environment. The job is off by default so that a Windows release does not change. vpk's own program text shows that `--signDisableDeep` signs only what vpk adds and the outer app, and that vpk staples. Every check stops the job. A signing test on this Mac with a keychain and a certificate of my own making was not done: the dry run on a GitHub runner is the test.
+- **Alternative not taken:** A signing step on the owner's Mac (`release.sh` style), and one workflow file with a `workflow_dispatch` trigger beside the tag.
+- **Item:** 36
+- **How to reverse:** Revert `bbc0647`. With `MAC_RELEASE` unset the job does nothing.
+
+## D104
+- **Decision:** On the owner's word (2026-12-25): `cart/mac-port` and the held branches 10 to 34 were pushed, PR #114 was opened and then merged into `main` (`91daa6e`), with a merge commit. The held branches have no pull requests.
+- **Why:** "push it", then "merge please". CI passed twice on PR #114: the Windows job, the macOS job, the secret scan and GitGuardian. That was the first run of the Windows tests on this work. Before the push, every commit carried the GitHub noreply address, and the pushed diff held no home path, mail address or employer name.
+- **Alternative not taken:** Stacked pull requests for the held branches at the same time. They wait for the hand check.
+- **Item:** push step
+- **How to reverse:** Revert the merge commit on `main`.
