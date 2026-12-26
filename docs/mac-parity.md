@@ -76,8 +76,8 @@ Five facts limit every row:
 | Menu bar (`menu.rs`) | No menu bar | done, different | Mac only: App, Edit and Window menus. Quit from the Dock does not ask about unsaved text. | plain | `edit::unix_tests::every_close_on_macos_goes_through_the_ask` | 4, 27 (30) |
 | Row height face for the space character | Not needed | done, different | Mac only. A row is 18 px, as on Windows. | plain | `smoke-mac.sh: cell` | 4 |
 | Tab title (`title.rs`) | Folder, then the program's title | done | Shared code. | plain | `title::tests::the_folder_name_is_the_last_part_of_a_unix_path`, `smoke-mac.sh: dir` | 1, 5 |
-| Tab marks (`attention.rs`) | Dot, ring, taskbar flash | done, different | The Dock icon bounces once. The bounce was not seen. | plain | `attention::tests::a_bell_right_after_work_is_a_question` | 4 |
-| Progress bar (`progress.rs`) | OSC 9;4 bar | done | Shared code. Not seen on a Mac screen. | plain | `progress::tests::each_state_of_the_table_is_read` | 1 |
+| Tab marks (`attention.rs`) | Dot, ring, taskbar flash | done, different | The Dock icon bounces once. A person saw the mark and the bounce (hand check, 2026-12-26). | plain | `attention::tests::a_bell_right_after_work_is_a_question` | 4 |
+| Progress bar (`progress.rs`) | OSC 9;4 bar | done | Shared code. A person saw the bar on a tab (hand check, 2026-12-26). | plain | `progress::tests::each_state_of_the_table_is_read` | 1 |
 | Mono face (`faces.rs`) | Bundled JetBrains Mono | done | Shared files. | plain | `smoke-mac.sh: faces` | 3 |
 | Styled letters (`letters.rs`) | Bundled JuliaMono | done | Shared files. The drawing of the letters was not looked at. | plain | `letters::tests::the_face_gets_every_letter_that_the_mod_can_write` | 1 |
 | Closed Claude tabs (`resume.rs`) | PowerShell tab, `claude --resume` | done, different | zsh or bash tab. No Agent home: the list lasts for this run only. No real `claude` ran. | connected | `smoke-mac.sh: resume-list`, `pty::unix_tests::the_resume_line_reaches_claude_as_its_own_arguments_in_one_write` | 19 |
@@ -90,7 +90,7 @@ Five facts limit every row:
 | Result marks, PowerShell (`shell_report.rs`, `shell_report.ps1`) | Title marks | not done | Windows form. The Mac form is the next row. | - | none | - |
 | Result marks, zsh and bash (`shell_report/unix.rs` and 2 scripts) | No such files | done, different | OSC 6262 marks with a nonce. Some prompt setups are not tested. | connected | `smoke-mac.sh: result-marks`, `pty::unix_tests::real_shells_zsh_reports_a_result` | 18 |
 | `--dir` and single instance (`folder.rs`) | Windows path rules | done, different | Unix path rules, a local disk only. One window for each Mac, whatever `HOME` is. | plain | `folder::tests::refuses_every_bad_unix_path_shape_by_text`, `smoke-mac.sh: second-launch` | 5 |
-| Page files (`ui/`, xterm.js, widths, pictures, GPU) | xterm.js page | done | Same files. No smoke step draws a picture. | plain | `smoke-mac.sh: renderer`, `pictures::tests::a_tab_draws_pictures_on_the_newer_host_only` | 3 |
+| Page files (`ui/`, xterm.js, widths, pictures, GPU) | xterm.js page | done | Same files. No smoke step draws a picture. A person drew one with the iTerm2 picture sequence (hand check, 2026-12-26). | plain | `smoke-mac.sh: renderer`, `pictures::tests::a_tab_draws_pictures_on_the_newer_host_only` | 3 |
 | Link to the Agent (`agent_link.rs`) | Named pipe | done, different | Unix socket. No link to a running Agent was seen on a Mac. | connected | `agent_link::tests::an_approved_line_has_one_writer_and_two_callers`, `smoke-mac.sh: agent-link` | 10, 16 |
 | Approval gate (`approval.rs`) | Bar, then PowerShell | done, different | zsh or bash. Refuses what the shell would not run as the bar shows it. No person approved a command on a Mac. | connected | `pty::unix_tests::nothing_reaches_the_pty_before_the_approval`, `smoke-mac.sh: approval-bar`, `smoke-mac.sh: approval-scripted-click` | 16, 17 |
 | Markdown rules (`doc.rs`) | Windows path rules | done, different | Unix path rules, a local disk only, no blocking on a FIFO. | plain | `doc::unix_tests::only_a_regular_file_is_read_and_a_fifo_never_blocks`, `smoke-mac.sh: md-open` | 6 |
@@ -100,7 +100,7 @@ Five facts limit every row:
 | Click on a path (`ui/paths.js`) | Ctrl+click | done, different | Cmd+click. | plain | `smoke-mac.sh: md-path` | 6 |
 | `mdv` (`mdv.rs`) | `mdv.cmd` | done, different | An `sh` script in `~/.626labs/terminal/bin`. | plain | `mdv::unix_tests::the_script_has_these_bytes_and_these_modes`, `smoke-mac.sh: mdv` | 7 |
 | File dialog (`pick.rs`) | Windows dialog | done, different | `NSOpenPanel`. It was never opened. | plain | `pick::tests::the_open_panel_offers_the_three_types` | 6 |
-| Web links in the panel (rule and confirm) | Confirm, then the browser | done | Same rule and page. No link was opened. | plain | `web::tests::the_plain_form_passes_and_gives_the_host` | 6 |
+| Web links in the panel (rule and confirm) | Confirm, then the browser | done | Same rule and page. A person opened one link from the panel (hand check, 2026-12-26). | plain | `web::tests::the_plain_form_passes_and_gives_the_host` | 6 |
 | Browser start (`web.rs`) | `ShellExecuteW` | done, different | `/usr/bin/open` with the address as one argument. Never run. | plain | `web::tests::on_macos_open_gets_the_address_as_its_one_argument` | 6 |
 | File list (`browse.rs`) | File list | done, different | No FIFO or socket. It can list names from a volume mounted under the folder. | plain | `browse::tests::a_unix_folder_is_taken_in_name_order_whatever_the_disk_gives` | 6 |
 | Panel copy (`ui/clip.js`) | Ctrl+C and Copy | done | Same page with Cmd. Nothing was copied in a test. | plain | `doc::pin_tests::a_copy_is_clean_text_and_the_source_comes_from_rust` | 4, 6 |
@@ -112,7 +112,7 @@ Five facts limit every row:
 | Smoke run (`smoke.rs`, `ui/smoke.js`) | No such run | done, different | Debug builds only. Default run and `--full` run. | plain | `smoke::tests::the_page_loads_the_smoke_script_first_and_it_waits_for_rust` | 3 |
 | Smoke key presses (`smoke_mac.rs`) | No such file | done, different | Mac only, debug only. | plain | `smoke_mac::tests::the_bundle_step_names_the_bundle_or_says_there_is_none` | 4 |
 | macOS content policy (`tauri.macos.conf.json`) | Base policy | done, different | Adds `connect-src 'self' ipc:`. | plain | `pictures::tests::on_macos_the_policy_adds_the_address_that_calls_rust` | 3 |
-| Agent start from the Terminal (`agent_start.rs`) | Not needed: the installer starts the Agent | done, different | After an install or update only, or from "Start the Agent". Not run; `open` passing the first-run mark is not verified. | connected | `agent_start::tests::only_an_installed_bundle_starts_the_agent_after_an_update_or_an_install` | 21, 27 (30) |
+| Agent start from the Terminal (`agent_start.rs`) | Not needed: the installer starts the Agent | done, different | After an install or update only, or from "Start the Agent". Not run; `open` passing the first-run mark is not verified. A bundle copied by hand to `/Applications` did not start the Agent (hand check, 2026-12-26). | connected | `agent_start::tests::only_an_installed_bundle_starts_the_agent_after_an_update_or_an_install` | 21, 27 (30) |
 | Connected or alone (`connected.rs`) | Always connected | done, different | See the last table. | both | `connected::tests::the_answer_for_each_layout` | 27 (30) |
 | GPU renderer pins (`gpu.rs`) | WebGL, DOM fall back | done | Same page code. | plain | `smoke-mac.sh: renderer`, `gpu::tests::a_lost_context_falls_back_to_the_dom_renderer` | 3 |
 
@@ -202,8 +202,19 @@ A person does these by hand, on any Mac. No agent does them. With the wall up, e
 5. Try `--dir` and a second start: run `open -n -a "Terminal 626" --args --dir <folder>` while it runs. A new tab should open in the same window.
 6. Press Cmd+T, Cmd+W, Ctrl+Tab, Cmd+C, Cmd+V, Cmd+Shift+M, and Cmd+click a path to a `.md` file. Each should act as the guide says. Paste an image into Claude Code.
 7. Open a Markdown file with the MD button. The open panel should show only `.md`, `.markdown` and `.mmd`. Edit, save, and close with unsaved text: it should ask.
-8. Draw a picture and a progress bar. Ring the bell in a tab that is not in front: the tab gets a mark and the Dock icon bounces once.
+8. Draw a picture and a progress bar. Ring the bell in a tab that is not in front: the tab gets a mark and the Dock icon bounces once. macOS bounces the icon only while another app is in front.
+
+    ```sh
+    printf '\033]1337;File=inline=1;size=%s:%s\a\n' "$(stat -f%z picture.png)" "$(base64 -i picture.png)"
+    printf '\033]9;4;1;40\a'; sleep 5; printf '\033]9;4;0\a'
+    sleep 5; printf '\a'
+    ```
+
 9. Click a web link in the panel and confirm. The browser should open the address.
+
+**Result, 2026-12-26.** The owner did steps 4 to 9 by hand, on a Mac that is also used for an employer's work. The app was the release bundle of 0.16.0 (`bbc0647`, ad hoc signature), copied to `/Applications`. All six steps passed. No Gatekeeper message showed. The Agent did not start: no menu bar item, no process, no login item. An agent ran steps 1 and 3: 1,025 tests pass, and the build ends with the path of the app. Step 2 is open.
+
+In step 7, the open panel does not show `/tmp`. Press Cmd+Shift+G and type the folder.
 
 ### Lanes and the wall
 
