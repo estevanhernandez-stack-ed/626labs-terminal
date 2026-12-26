@@ -191,7 +191,7 @@ None of these was built or run on Windows.
 
 ## Not checked on a screen or a real machine
 
-Do these on a personal Mac. Do not use a machine that belongs to an employer. Each step says what to do and what should show.
+A person does these by hand, on any Mac. No agent does them. With the wall up, every group but "Enroll and the Keychain" and the steps that name the Lab works on a machine that is also used for an employer's work. The steps that need the Lab need the wall down: only the owner takes it down, by his own click, when no employer's work is under way (ground rule 1). Each step says what to do and what should show.
 
 ### Build and first run
 
@@ -285,7 +285,7 @@ Not known: whether macOS shows the buttons for a category that was registered ju
 
 1. **Name and identifier of the Terminal alone.** Answered on 2026-12-25: the name is Terminal 626, for the Terminal alone and for the full package. The identifier stays `com.626labs.terminal`, and the Agent keeps its name. Open: how the Terminal alone updates. Open on Windows: the menu package's display name and the menu text "Open in 626 Terminal" keep the old words until a Windows machine checks a change.
 2. **Licence** of the Terminal alone.
-3. **Wording of ground rule 1.** Answered on 2026-12-25: the owner approved the new wording, and `CLAUDE.md` has it. The Status view and the guide still tell a person not to connect a machine that belongs to an employer. Keep that caution for other people, or change it?
+3. **Wording of ground rule 1.** Answered on 2026-12-25: the owner approved the new wording, and `CLAUDE.md` has it. The Status view, the guide and the hand check now say the same as the rule: the wall stays up during an employer's work.
 4. **The pipe's peer check gap.** Answered on 2026-12-25: the real fix comes before the first Mac build. Two designs fit: an XPC service with a code-signing requirement, or an inherited socket pair from the Agent to the Terminal. The run recommends the XPC service, because a person starts the Terminal and the Agent does not. The choice of design is open.
 5. **Command delivery by file.** Write the approved command to a private file and type one fixed ASCII line that reads it. That removes the ASCII, tab, `!` and long-line refusals. Build it?
 6. **Question notifications or the window.** A question with 1 to 4 choices shows as a notification, as on Windows. With Focus on it can time out unseen. Keep this?

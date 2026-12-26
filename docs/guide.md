@@ -49,7 +49,7 @@ The macOS build was made on one Mac and is not complete as a product. No release
 
 **Build and install:**
 
-1. On a work machine, set the work lane first (section 9).
+1. On a machine that you also use for an employer's work, set the work lane first (section 9).
 2. Run `bash scripts/build-mac.sh`. The app is in `target/package-mac/`, for this Mac's processor only.
 3. Copy **Terminal 626.app** to `/Applications` or to `~/Applications`.
 4. Start the Agent once: `open "/Applications/Terminal 626.app/Contents/Helpers/626 Labs Agent.app"`. It shows in the menu bar.
@@ -63,7 +63,7 @@ For a plain terminal with no Agent, run `bash scripts/build-mac.sh --terminal-on
 #### First run
 
 - A Mac with no lane file and no machine record asks once in **Status**: **Keep this Mac local** or **Connect this Mac to the Lab**. Until you answer, the Mac is local.
-- Choose local on any machine that belongs to an employer.
+- Choose local on a machine where an employer's work is under way. You can take the wall down later (section 9).
 - A choice of the Lab starts with the next start of the Agent. Then enroll as on Windows.
 - A new Mac allows no folder. Add your folders in **Settings**.
 
@@ -325,7 +325,7 @@ If the Lab is down, nothing arrives and nothing runs.
 
 ## 9. Work lane
 
-A work machine is local only. The Agent on it never enrolls and never calls the Lab. This is for any machine that belongs to an employer: do not connect one.
+In the work lane a machine is local only. The Agent on it does not enroll and does not call the Lab. Use it on a machine that you also use for an employer's work, for as long as that work is under way.
 
 **What works:** Sessions, Reports, Recipes, Settings, Missed, the link to the Terminal, start at login and the update check. The update check asks GitHub for a new release, not the Lab. A release build on macOS in an Applications folder, packed with its update helper, contacts `api.github.com`, `github.com` and GitHub's download hosts under `githubusercontent.com`; it contacts no other host in this lane. A dev build and a copy elsewhere contact none. On macOS start at login begins with the next login.
 
@@ -346,7 +346,7 @@ The wall is the switch between the two lanes. The tray or menu bar menu shows wh
 
 **Put the wall up.** Click the action. With no session running, the Agent restarts at once. With sessions running, **Status** asks first, because they stop. After the click that writes the file, the Agent sends nothing more to the Lab. If it cannot start again, it quits, and the next start is local.
 
-**Take the wall down.** Click the action, then answer the question in **Status**. Do not connect a machine that belongs to an employer. The Agent restarts in the Lab lane. An enrolled machine connects as before, and another one shows **Enroll**. If the Agent cannot start again, it stays local: quit it and start it again.
+**Take the wall down.** Click the action, then answer the question in **Status**. Do it only when no employer's work is under way on this machine. The Agent restarts in the Lab lane. An enrolled machine connects as before, and another one shows **Enroll**. If the Agent cannot start again, it stays local: quit it and start it again.
 
 **What stops:** running sessions, and the connection. **What stays:** the machine record and its key. The switch does not remove, read or change them.
 

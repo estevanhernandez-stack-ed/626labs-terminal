@@ -310,19 +310,19 @@ mod tests {
         }
 
         #[test]
-        #[ignore = "touches the real login Keychain; run by hand on a personal Mac"]
+        #[ignore = "touches the real login Keychain; a person runs it by hand, never an agent"]
         fn a_machine_key_entry_round_trips() {
             round_trip(crate::identity::KEYRING_USER);
         }
 
         #[test]
-        #[ignore = "touches the real login Keychain; run by hand on a personal Mac"]
+        #[ignore = "touches the real login Keychain; a person runs it by hand, never an agent"]
         fn a_phone_seal_entry_round_trips() {
             round_trip("phone-seal-selftest");
         }
 
         #[test]
-        #[ignore = "touches the real login Keychain; run by hand on a personal Mac"]
+        #[ignore = "touches the real login Keychain; a person runs it by hand, never an agent"]
         fn a_missing_entry_is_none_and_deletes_quietly() {
             let s = store();
             assert_eq!(s.get("never-written").unwrap(), None);
