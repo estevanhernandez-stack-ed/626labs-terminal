@@ -1,15 +1,15 @@
 # Run Report: mac-port
 
-10 merged, 19 held, 4 parked, 1 stopped.
+10 merged, 21 held, 4 parked, 1 stopped.
 
-The macOS port is built to parity on branches. On 2026-12-25, on the owner's word, `cart/mac-port` and the 19 held branches were pushed, and PR #114 opened `cart/mac-port` into `main`. Nothing is merged. The 4 parked entries are a renumbering, not failures (see Parked). Read "What the run did on this Mac" before anything else if you only have two minutes.
+The macOS port is built to parity on branches. On 2026-12-25, on the owner's word, `cart/mac-port` and the 19 held branches were pushed, and PR #114 opened `cart/mac-port` into `main`. The owner said "merge" the same day: PR #114 is merged (`91daa6e`). The 21 held branches are not merged, and items 35 and 36 are local only. The 4 parked entries are a renumbering, not failures (see Parked). Read "What the run did on this Mac" before anything else if you only have two minutes.
 
 | State | Items | What it means |
 |---|---|---|
-| Merged | 1 to 9, 25 | The Terminal on macOS, on `cart/mac-port`. Ready to push on your word. |
-| Held | 10 to 21, 28 to 34 | The Agent, the pipe, the lanes, the wall, the package, the docs, and three items after your answers (32 to 34). One stack of branches. Each needs your review because it gates access or runs programs. |
+| Merged | 1 to 9, 25 | The Terminal on macOS. In `main` since PR #114. |
+| Held | 10 to 21, 28 to 36 | The Agent, the pipe, the lanes, the wall, the package, the docs, and five items after your answers (32 to 36). One stack of branches. Each needs your review because it gates access or runs programs. |
 | Parked | 22, 23, 26, 27 | Bookkeeping only. Filed again as 28, 31, 29, 30 and built there. |
-| Stopped | 24 | Signing, notarization, the release job. Written up below, not built. |
+| Stopped | 24 | Signing, notarization, the release job. Written up below. Item 36 then built the job; it has not run signed. |
 
 ## Pushed on 2026-12-25 (PR #114)
 
@@ -42,7 +42,7 @@ One note for this branch: its `scripts/smoke-mac.sh` has the older way to read t
 
 ## Waiting on you
 
-One stack. Each branch is built on the one above it, so they review and merge in this order. The tip, `cart/mac-port--34-quiet-open-event`, holds all of it.
+One stack. Each branch is built on the one above it, so they review and merge in this order. The tip, `cart/mac-port--36-mac-release-job`, holds all of it.
 
 - **Item 10: the pipe on a Unix socket** (`cart/mac-port--10-pipe`, `653610e`)
   - Look at: `crates/pipe/src/unix.rs`, the peer check.
@@ -66,6 +66,8 @@ One stack. Each branch is built on the one above it, so they review and merge in
     - **Item 32: ground rule 1** (`--32-ground-rule-1`, `74b5a76`). The wording that you approved, in `CLAUDE.md`. The module comment in `lane.rs` and `docs/phone-approvals.md` quote the rule, so they changed with it (D98).
     - **Item 33: the name Terminal 626** (`--33-terminal-626`, `3aec874`). 30 files. The bundle is `Terminal 626.app`. The window title, the header and the reply texts are shared with Windows, so they change there too. Two Windows-only places keep the old words (D99).
     - **Item 34: the quiet open event** (`--34-quiet-open-event`, `e98ce39`). Look at `menu.rs`. It fixes a fault from item 30 that a locked screen hid (D100, D101).
+    - **Item 35: the caution says what rule 1 says** (`--35-rule-1-wording-in-docs`, `f091772`). The Status view, the guide and the hand check no longer tell a person not to connect an employer's machine. They say that the wall stays up during an employer's work (D102).
+    - **Item 36: the signed macOS release job** (`--36-mac-release-job`, `bbc0647`). Look at `scripts/release-mac.sh` and `docs/mac-release.md` first. The job is off until you set the secrets and the variable `MAC_RELEASE`. No signed run has happened (D103).
 
 ### Your decisions, in order of weight
 
@@ -83,7 +85,8 @@ One stack. Each branch is built on the one above it, so they review and merge in
 - **Ground rule 1:** you approved the wording on 2026-12-25. Item 32 applies it (D98). The Status view and the guide still tell a person not to connect a machine that belongs to an employer. That caution is stricter than the rule, and I left it.
 - **The name:** "Terminal 626", for the Terminal alone and for the full package (D96, D99). Item 33 applies it. The identifier stays `com.626labs.terminal`, and the Agent keeps its name. Open: the licence, the update path of the Terminal alone, and two Windows-only places (the menu package's display name, and the menu text "Open in 626 Terminal").
 - **The Windows findings:** they stay in the repo (D97). This run folder is committed on `cart/mac-port`.
-- **The hand check:** accepted as the next step on a personal Mac.
+- **The hand check:** accepted as the next step. You then asked why it needs a personal Mac. It does not (D102): a person does it by hand on any Mac, and no agent does. The Lab steps need the wall down, by your own click.
+- **Signing:** no Mac holds the certificates. CI signs and notarizes (item 36, D103).
 
 ### A correction (2026-12-25)
 
@@ -128,7 +131,7 @@ None of these is a failure. I started item 22 before item 21 existed. The run he
     3. Store them as secrets of the GitHub `release` environment: the two `.p12` files as base64, their password, and the three notary values. Nothing goes in the repo, a log or a chat. This is the same pattern the Sanduhr Mac release uses.
     4. Answer decision 4 above first. The packId `626Labs.Agent`, the bundle identifiers `com.626labs.terminal` and `dev.626labs.agent`, and the channel `osx` cannot change after the first signed release without stranding installs.
 
-    **What an agent builds in one PR, on a personal Mac (not here: this Mac has no keys and must not get them):**
+    **What an agent builds in one PR (item 36 built this on 2026-12-25; the certificates stay in CI, and no Mac gets them):**
     1. A job `release-mac` in `.github/workflows/release.yml`: `runs-on: macos-latest` (GitHub-hosted, per the repo rule), `environment: release`, the same triggers as the Windows job.
     2. Steps: checkout, the pinned Rust toolchain, `cargo test --workspace`, `vpk` at the pinned `VPK_VERSION` (1.2.161 today).
     3. Import both certificates into a temporary keychain on the runner. Store the notary profile in that keychain with `xcrun notarytool store-credentials`. Delete the keychain in an `always()` step.
@@ -148,7 +151,7 @@ None of these is a failure. I started item 22 before item 21 existed. The run he
 
 ## Decisions to skim
 
-Full ledger: `decisions.md`, D1 to D101. Highest stakes:
+Full ledger: `decisions.md`, D1 to D104. Highest stakes:
 
 - D49: the pipe's peer check on macOS has a known gap for a process of the same user. Held, not fixed.
 - D56, D87: one build, two lanes, fixed for the life of a process. The wall switch writes the lane and restarts, and it fails closed.
@@ -213,14 +216,14 @@ All 10 are complete, as built and checked on local branches. Complete here means
 
 Dashboard task status did not change. "Phase 3: Mac Agent" is still open and waits for the push step.
 
-## Hand check on a personal Mac
+## Hand check, by a person, on any Mac
 
 The numbered walkthrough is in `docs/mac-parity.md` on the tip branch, under "Not checked on a screen or a real machine". It has 10 groups: build and first run, lanes and the wall, enroll and the Keychain, menu bar and actions, notifications, approvals and recipes, sessions, Finder, the updater and the package, the Terminal alone.
 
-To start it on a personal Mac:
+To start it (the wall stays up until you take it down yourself):
 ```bash
 git fetch origin            # after the branches are pushed
-git switch cart/mac-port--34-quiet-open-event
+git switch cart/mac-port--36-mac-release-job
 bash scripts/build-mac.sh --debug
 ```
 Nothing on this list was seen by a person. The tests and the quiet smoke runs prove the logic. A screen proves the rest.

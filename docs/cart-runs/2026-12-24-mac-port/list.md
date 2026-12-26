@@ -230,3 +230,5 @@ Item 22 was started before item 21, on which it depends. The run helper could no
 | 32 | Ground rule 1: the approved wording | `cart/mac-port--32-ground-rule-1` | held |
 | 33 | The name Terminal 626, on the Terminal alone and the full package | `cart/mac-port--33-terminal-626` | held |
 | 34 | A real open event no longer brings a quiet smoke run forward | `cart/mac-port--34-quiet-open-event` | held |
+| 35 | The caution in Status, the guide and the hand check says what ground rule 1 says | `cart/mac-port--35-rule-1-wording-in-docs` | held |
+| 36 | The signed macOS release job (item 24, built) | `cart/mac-port--36-mac-release-job` | held |
