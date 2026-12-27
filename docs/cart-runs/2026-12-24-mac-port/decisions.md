@@ -750,3 +750,10 @@
 - **Alternative not taken:** A flag to skip the two checks.
 - **Item:** 40
 - **How to reverse:** Revert `8e478d2`.
+
+## D108
+- **Decision:** On the owner's word (2026-12-27) the 25 held items became 25 stacked pull requests, #117 to #141, one for each item. After CI passed on all of them, the stack was folded from the top down and #117 went into `main` (`38c4896`).
+- **Why:** One pull request for each item follows ground rule 8, and a stacked base shows one item in each diff. CI at every level ran the Windows tests on this code for the first time, so a failure would have named its item. None failed. The fold was the owner's choice over 25 merges into `main` in order: each item keeps its pull request and its merge commit, and `main` got one CI run. While that CI ran, `main` moved to 0.17.0 and five version lines conflicted. The merge was pinned to its exact commit, so nothing went in until `main` was merged into the branch and CI passed again.
+- **Alternative not taken:** One pull request of the tip into `main`. 25 merges into `main` in order, with a CI run for each.
+- **Item:** 10 to 40
+- **How to reverse:** Revert the merge commit `38c4896` on `main`.

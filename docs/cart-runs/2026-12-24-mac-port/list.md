@@ -227,12 +227,12 @@ Item 22 was started before item 21, on which it depends. The run helper could no
 
 | Number | Item | Branch | State |
 |---|---|---|---|
-| 32 | Ground rule 1: the approved wording | `cart/mac-port--32-ground-rule-1` | held |
-| 33 | The name Terminal 626, on the Terminal alone and the full package | `cart/mac-port--33-terminal-626` | held |
-| 34 | A real open event no longer brings a quiet smoke run forward | `cart/mac-port--34-quiet-open-event` | held |
-| 35 | The caution in Status, the guide and the hand check says what ground rule 1 says | `cart/mac-port--35-rule-1-wording-in-docs` | held |
-| 36 | The signed macOS release job (item 24, built) | `cart/mac-port--36-mac-release-job` | held |
-| 37 | Hand check results: build and first run | `cart/mac-port--37-hand-check-first-run` | held |
-| 38 | Hand check results: lanes and the wall | `cart/mac-port--38-hand-check-lanes` | held |
-| 39 | The wall's words in Status and the menu, and the update line | `cart/mac-port--39-wall-wording` | held |
-| 40 | The Agent smoke run passes beside an installed Agent | `cart/mac-port--40-smoke-beside-an-install` | held |
+| 32 | Ground rule 1: the approved wording | `cart/mac-port--32-ground-rule-1` | merged (2026-12-27) |
+| 33 | The name Terminal 626, on the Terminal alone and the full package | `cart/mac-port--33-terminal-626` | merged (2026-12-27) |
+| 34 | A real open event no longer brings a quiet smoke run forward | `cart/mac-port--34-quiet-open-event` | merged (2026-12-27) |
+| 35 | The caution in Status, the guide and the hand check says what ground rule 1 says | `cart/mac-port--35-rule-1-wording-in-docs` | merged (2026-12-27) |
+| 36 | The signed macOS release job (item 24, built) | `cart/mac-port--36-mac-release-job` | merged (2026-12-27) |
+| 37 | Hand check results: build and first run | `cart/mac-port--37-hand-check-first-run` | merged (2026-12-27) |
+| 38 | Hand check results: lanes and the wall | `cart/mac-port--38-hand-check-lanes` | merged (2026-12-27) |
+| 39 | The wall's words in Status and the menu, and the update line | `cart/mac-port--39-wall-wording` | merged (2026-12-27) |
+| 40 | The Agent smoke run passes beside an installed Agent | `cart/mac-port--40-smoke-beside-an-install` | merged (2026-12-27) |
