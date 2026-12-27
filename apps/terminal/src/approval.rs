@@ -105,6 +105,8 @@ pub struct BarView {
     /// Words for the sender kind: "a connected app" or "your agent key".
     pub sender_words: String,
     pub command: String,
+    /// The command again, in runs, for the marks on the bar (`pieces`).
+    pub command_pieces: Vec<Piece>,
     pub folder: String,
     pub recipe_title: Option<String>,
     pub choices: Vec<String>,
@@ -116,6 +118,35 @@ pub struct BarView {
     pub return_result: bool,
     /// The bar then says that the answer came from a phone.
     pub by_phone: bool,
+}
+
+/// A run of a command's characters. `odd` runs hold only characters outside
+/// ASCII, and the bar marks them.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Piece {
+    pub text: String,
+    pub odd: bool,
+}
+
+/// The command in runs, in its own order: joined, they are the command.
+///
+/// A letter of another alphabet can look the same as an ASCII one, and a
+/// non-breaking space looks like a space. They are not refused: a task text
+/// in another language, or with a symbol, is normal. The bar marks them, so
+/// that the person sees where the line is not what it looks like.
+pub fn pieces(command: &str) -> Vec<Piece> {
+    let mut out: Vec<Piece> = Vec::new();
+    for c in command.chars() {
+        let odd = !c.is_ascii();
+        match out.last_mut() {
+            Some(last) if last.odd == odd => last.text.push(c),
+            _ => out.push(Piece {
+                text: c.to_string(),
+                odd,
+            }),
+        }
+    }
+    out
 }
 
 pub fn sender_words(kind: &str) -> &'static str {
@@ -580,6 +611,7 @@ impl Machine {
             sender_name: e.sender_name.clone(),
             sender_words: sender_words(&e.sender_kind).to_owned(),
             command: e.command.clone(),
+            command_pieces: pieces(&e.command),
             folder: e.folder.clone(),
             recipe_title: e.recipe.as_ref().map(|r| r.title.clone()),
             choices: e.choices.clone(),
@@ -722,6 +754,61 @@ mod tests {
         m.bind_tab("b", 9);
         m.decide("b", "deny", NOW).unwrap();
         assert_eq!(m.on_finished(9, NONCE, 0, "x"), None);
+    }
+
+    fn odd(command: &str) -> Vec<String> {
+        pieces(command)
+            .into_iter()
+            .filter(|p| p.odd)
+            .map(|p| p.text)
+            .collect()
+    }
+
+    #[test]
+    fn the_bar_gets_the_command_in_runs_that_join_to_the_command() {
+        for command in [
+            "npm test",
+            "claude 'fix the caf\u{e9} menu' --worktree",
+            "\u{430}pt install",
+            "git\u{a0}status",
+            "echo \u{2764}\u{fe0f}",
+            "\u{e9}",
+            "a\tb",
+        ] {
+            let joined: String = pieces(command).into_iter().map(|p| p.text).collect();
+            assert_eq!(joined, command);
+            // No two runs of the same kind side by side, and none empty.
+            let runs = pieces(command);
+            assert!(runs.iter().all(|p| !p.text.is_empty()));
+            assert!(runs.windows(2).all(|w| w[0].odd != w[1].odd), "{command:?}");
+        }
+        assert!(pieces("").is_empty());
+    }
+
+    #[test]
+    fn a_character_outside_ascii_is_marked_and_nothing_else_is() {
+        assert!(odd("npm test -- --watch=false 'a b' \"c\" ~!@#$%^&*()_+{}|:<>?").is_empty());
+        assert!(odd("a\tb").is_empty());
+        // A Cyrillic letter that looks like "a", and a non-breaking space.
+        assert_eq!(odd("\u{430}pt install"), ["\u{430}"]);
+        assert_eq!(odd("git\u{a0}status"), ["\u{a0}"]);
+        // A normal task text is marked too, and still accepted.
+        assert_eq!(odd("claude 'fix the caf\u{e9} menu'"), ["\u{e9}"]);
+        assert_eq!(odd("echo \u{2764}\u{fe0f} ok"), ["\u{2764}\u{fe0f}"]);
+        assert_eq!(
+            check_command("claude 'fix the caf\u{e9} menu'").is_ok(),
+            cfg!(windows)
+        );
+        // The view carries the runs of the proposal's own command.
+        let mut m = Machine::default();
+        let mut p = pin("a");
+        p.command = "git\u{a0}status".into();
+        if cfg!(windows) {
+            assert!(matches!(m.on_propose(p), ProposeOutcome::Accepted { .. }));
+            let v = m.view("a").unwrap();
+            assert_eq!(v.command_pieces, pieces(&v.command));
+            assert_eq!(v.command_pieces.iter().filter(|p| p.odd).count(), 1);
+        }
     }
 
     /// Text left at the prompt would run in front of the approved line.

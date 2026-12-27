@@ -882,7 +882,34 @@
     var cmd = document.createElement("pre");
     cmd.className = "ap-cmd";
     cmd.textContent = view.command;
+    // Rust marks the runs outside ASCII (`pieces`): a letter that only looks
+    // like an English one, a space that is not a space. Text nodes only.
+    var pieces = view.commandPieces || [];
+    var odd = pieces.some(function (p) {
+      return p.odd === true;
+    });
+    if (odd) {
+      cmd.textContent = "";
+      pieces.forEach(function (p) {
+        if (p.odd !== true) {
+          cmd.appendChild(document.createTextNode(p.text));
+          return;
+        }
+        var mark = document.createElement("span");
+        mark.className = "ap-odd";
+        mark.textContent = p.text;
+        cmd.appendChild(mark);
+      });
+    }
     el.appendChild(cmd);
+    if (odd) {
+      el.appendChild(
+        div(
+          "ap-odd-note",
+          "The marked characters are not plain English letters or signs. Check that the command is what you expect."
+        )
+      );
+    }
     el.appendChild(div("ap-where", "in " + view.folder));
     if (view.recipeTitle) el.appendChild(div("ap-recipe", view.recipeTitle));
     if (view.returnResult) {
