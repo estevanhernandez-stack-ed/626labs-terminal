@@ -7,6 +7,7 @@ mod approval;
 mod attention;
 mod browse;
 mod connected;
+mod display;
 mod dll;
 mod doc;
 mod edit;

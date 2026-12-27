@@ -24,7 +24,7 @@
 //! code of a rendered Markdown file, which is for reading.
 //!
 //! This module holds no code. `letters.rs` holds the tests of the second
-//! bundled face.
+//! bundled face, and `display.rs` those of the display face.
 
 #[cfg(test)]
 mod tests {
@@ -61,13 +61,13 @@ mod tests {
         );
     }
 
-    /// Five font files in all, each from the app's own folder, and no
-    /// address.
+    /// Six font files in all (four of the mono face, the display face and
+    /// the styled letters), each from the app's own folder, and no address.
     #[test]
     fn every_font_file_comes_from_the_app() {
         let css = include_str!("../ui/style.css");
-        assert_eq!(css.matches("@font-face").count(), 5);
-        assert_eq!(css.matches("url(").count(), 5);
+        assert_eq!(css.matches("@font-face").count(), 6);
+        assert_eq!(css.matches("url(").count(), 6);
         for part in css.split("url(").skip(1) {
             let name = part.split(')').next().unwrap();
             assert!(
