@@ -42,6 +42,14 @@ const MAX_FOLDER_CHARS: usize = 1024;
 /// The permission modes that Resume may write again. `bypassPermissions`
 /// is not here on purpose.
 pub const MODES: [&str; 5] = ["acceptEdits", "auto", "dontAsk", "manual", "plan"];
+/// The options that are refused in any form but the two plain ones:
+/// `--session-id <id>` and `--permission-mode <mode>`.
+const FLAGS: [&str; 4] = [
+    "--session-id",
+    "--permission-mode",
+    "--dangerously",
+    "--allow-dangerously",
+];
 
 /// One Claude Code session that the Terminal started.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,7 +106,8 @@ fn is_double_quote(c: char) -> bool {
 }
 
 /// One word of a command line. A word with a quote in it is opaque: its
-/// text is a value (a task text), never an option.
+/// text is a value (a task text), never an option. `words` keeps nothing
+/// when such a word would reach `claude` as an option that is refused.
 #[derive(Debug, PartialEq, Eq)]
 enum Word {
     Plain(String),
@@ -106,52 +115,63 @@ enum Word {
 }
 
 /// The words of a simple PowerShell command: one program and its
-/// arguments. `None` when the line is more than that (a second command, a
-/// pipe, a variable, an escape) or a quote does not end. PowerShell reads
-/// the typographic quotes as quotes too, so they count.
+/// arguments, up to a `--`. `None` when the line is more than that (a second
+/// command, a pipe, a variable, an escape) or a quote does not end.
+/// PowerShell reads the typographic quotes as quotes too, so they count.
+///
+/// PowerShell drops the quotes before `claude` reads a word, so each word is
+/// read as `claude` gets it: a quoted flag that would be refused bare is
+/// refused too. Inside double quotes a `$` or a backtick keeps nothing,
+/// because PowerShell puts a value or an escape there.
 #[cfg(windows)]
 fn words(command: &str) -> Option<Vec<Word>> {
-    let mut out = Vec::new();
-    let mut text = String::new();
-    let mut has_text = false;
-    let mut quoted = false;
+    // Each word's value, and whether a quote was in it.
+    let mut found: Vec<(String, bool)> = Vec::new();
+    let mut word: Option<(String, bool)> = None;
     // 0 outside, 1 in single quotes, 2 in double quotes.
     let mut state = 0u8;
-    for c in command.chars() {
+    let mut chars = command.chars().peekable();
+    while let Some(c) = chars.next() {
         match state {
             1 => {
-                if is_single_quote(c) {
+                let held = &mut word.as_mut()?.0;
+                if !is_single_quote(c) {
+                    held.push(c);
+                } else if chars.peek().copied().is_some_and(is_single_quote) {
+                    // A doubled quote is one quote of the text.
+                    chars.next();
+                    held.push('\'');
+                } else {
                     state = 0;
                 }
             }
             2 => {
+                let held = &mut word.as_mut()?.0;
                 if is_double_quote(c) {
-                    state = 0;
+                    if chars.peek().copied().is_some_and(is_double_quote) {
+                        chars.next();
+                        held.push('"');
+                    } else {
+                        state = 0;
+                    }
+                } else if matches!(c, '$' | '`') {
+                    return None;
+                } else {
+                    held.push(c);
                 }
             }
             _ => {
                 if is_single_quote(c) {
                     state = 1;
-                    quoted = true;
-                    has_text = true;
+                    word.get_or_insert_default().1 = true;
                 } else if is_double_quote(c) {
                     state = 2;
-                    quoted = true;
-                    has_text = true;
+                    word.get_or_insert_default().1 = true;
                 } else if c.is_whitespace() {
                     if c != ' ' {
                         return None;
                     }
-                    if has_text {
-                        out.push(if quoted {
-                            Word::Quoted
-                        } else {
-                            Word::Plain(std::mem::take(&mut text))
-                        });
-                    }
-                    text.clear();
-                    has_text = false;
-                    quoted = false;
+                    found.extend(word.take());
                 } else if c.is_control()
                     || matches!(
                         c,
@@ -173,8 +193,7 @@ fn words(command: &str) -> Option<Vec<Word>> {
                 {
                     return None;
                 } else {
-                    text.push(c);
-                    has_text = true;
+                    word.get_or_insert_default().0.push(c);
                 }
             }
         }
@@ -182,14 +201,23 @@ fn words(command: &str) -> Option<Vec<Word>> {
     if state != 0 {
         return None;
     }
-    if has_text {
-        out.push(if quoted {
-            Word::Quoted
-        } else {
-            Word::Plain(text)
-        });
+    found.extend(word);
+    // `claude` reads no option at or after a `--`.
+    if let Some(end) = found.iter().position(|(w, _)| w == "--") {
+        found.truncate(end);
     }
-    Some(out)
+    if found
+        .iter()
+        .any(|(w, quoted)| *quoted && FLAGS.iter().any(|f| w.starts_with(f)))
+    {
+        return None;
+    }
+    Some(
+        found
+            .into_iter()
+            .map(|(w, quoted)| if quoted { Word::Quoted } else { Word::Plain(w) })
+            .collect(),
+    )
 }
 
 /// What an approved command says about the session it starts.
@@ -236,11 +264,7 @@ pub fn started(command: &str) -> Option<Started> {
             }
             mode = Some(v.clone());
             i += 2;
-        } else if w.starts_with("--session-id")
-            || w.starts_with("--permission-mode")
-            || w.starts_with("--dangerously")
-            || w.starts_with("--allow-dangerously")
-        {
+        } else if FLAGS.iter().any(|f| w.starts_with(f)) {
             // The `--name=value` forms and the options that skip
             // permissions: not kept.
             return None;
@@ -645,10 +669,72 @@ mod tests {
         let double = format!("claude \"x --session-id {ID2}\" --session-id {ID}");
         assert_eq!(started(&double).unwrap().id, ID);
         // A word with a quote in it is never read as an option. PowerShell
-        // would join it; the Terminal keeps nothing, or the narrower mode.
+        // would join it, so the Terminal keeps nothing.
         assert_eq!(started(&format!("claude --sess''ion-id {ID}")), None);
         let hidden = format!("claude --session-id {ID} --perm''ission-mode auto");
-        assert_eq!(started(&hidden).unwrap().mode, None);
+        assert_eq!(started(&hidden), None);
+    }
+
+    /// PowerShell drops the quotes, so `claude` gets the flag. A record would
+    /// let Resume bring back a session that skipped permissions.
+    #[cfg(windows)]
+    #[test]
+    fn a_quoted_flag_that_is_refused_bare_is_refused() {
+        for cmd in [
+            format!("claude '--dangerously-skip-permissions' --session-id {ID}"),
+            format!("claude \"--dangerously-skip-permissions\" --session-id {ID}"),
+            format!("claude --dangerously''-skip-permissions --session-id {ID}"),
+            format!("claude --allow-dangerously\"\"-skip-permissions --session-id {ID}"),
+            format!("claude \u{2018}--dangerously-skip-permissions\u{2019} --session-id {ID}"),
+            format!("claude --session-id {ID} --perm''ission-mode bypassPermissions"),
+            format!("claude --session-id {ID} --sess''ion-id {ID2}"),
+            format!("claude --session-id {ID} --permission-mode 'bypassPermissions'"),
+            format!("claude --session-id {ID} '--permission-mode=bypassPermissions'"),
+        ] {
+            assert_eq!(started(&cmd), None, "{cmd:?}");
+        }
+        // A task text that only holds such words is still a value.
+        let inside = format!("claude 'run it --dangerously-skip-permissions' --session-id {ID}");
+        assert_eq!(started(&inside).unwrap().id, ID);
+        let doubled = format!("claude 'it''s --dangerously-skip-permissions' --session-id {ID}");
+        assert_eq!(started(&doubled).unwrap().id, ID);
+    }
+
+    /// PowerShell puts a value or an escape there, so the word is not what
+    /// the Terminal reads.
+    #[cfg(windows)]
+    #[test]
+    fn a_double_quoted_word_that_powershell_changes_keeps_nothing() {
+        for cmd in [
+            format!("claude \"$flag\" --session-id {ID}"),
+            format!("claude \"x $(calc)\" --session-id {ID}"),
+            format!("claude \"--danger`ously-skip-permissions\" --session-id {ID}"),
+        ] {
+            assert_eq!(started(&cmd), None, "{cmd:?}");
+        }
+        // In single quotes they are only text.
+        let single = format!("claude 'x $(calc) `y' --session-id {ID}");
+        assert_eq!(started(&single).unwrap().id, ID);
+        let quote = format!("claude \"say \"\"hi\"\"\" --session-id {ID}");
+        assert_eq!(started(&quote).unwrap().id, ID);
+    }
+
+    /// `claude` reads what follows a `--` as prompt text.
+    #[cfg(windows)]
+    #[test]
+    fn nothing_at_or_after_two_dashes_is_an_option() {
+        assert_eq!(started(&format!("claude -- --session-id {ID}")), None);
+        assert_eq!(started(&format!("claude '--' --session-id {ID}")), None);
+        let after = format!("claude --session-id {ID} -- --dangerously-skip-permissions");
+        assert_eq!(
+            started(&after),
+            Some(Started {
+                id: ID.to_owned(),
+                mode: None
+            })
+        );
+        let mode = format!("claude --session-id {ID} -- --permission-mode plan");
+        assert_eq!(started(&mode).unwrap().mode, None);
     }
 
     #[test]
