@@ -105,20 +105,28 @@ pub fn state_here() -> State {
 
 /// Whether a start with these arguments may install a waiting update. A
 /// session's watcher, its Stop hook and the uninstall step must not: an
-/// update stops every program of the bundle. Nor does the restart of a lane
-/// switch (`wall.rs`): the person asked for a lane, not for an update.
-#[cfg(target_os = "macos")]
+/// update stops every program of the install. On Windows that is the Agent,
+/// every Terminal window and, with the Agent, every session; and Velopack
+/// then starts the program again with the helper's arguments, so no Agent
+/// comes back. Nor does the restart of a lane switch (`wall.rs`): the person
+/// asked for a lane, not for an update.
+#[cfg(any(windows, target_os = "macos"))]
 pub fn may_apply_at_start(args: &[String]) -> bool {
-    !args.first().is_some_and(|first| {
-        [
-            crate::sessions_unix::SUPERVISE_FLAG,
-            crate::session_inbox::FLAG,
-            crate::startup::CLEANUP_ARG,
-            crate::wall::AFTER_RESTART_ARG,
-        ]
-        .contains(&first.as_str())
-    })
+    !args
+        .first()
+        .is_some_and(|first| HELPER_STARTS.contains(&first.as_str()))
 }
+
+/// The first argument of each start that is not a person's start of the app.
+#[cfg(any(windows, target_os = "macos"))]
+const HELPER_STARTS: &[&str] = &[
+    #[cfg(unix)]
+    crate::sessions_unix::SUPERVISE_FLAG,
+    crate::session_inbox::FLAG,
+    #[cfg(target_os = "macos")]
+    crate::startup::CLEANUP_ARG,
+    crate::wall::AFTER_RESTART_ARG,
+];
 
 /// The arguments for the restart after an update at start. Velopack opens the
 /// bundle, so the Terminal gets them: `--autostart` tells it to start the
@@ -442,25 +450,58 @@ mod tests {
         assert_eq!(State::DevBuild.word(), "off: dev build");
     }
 
-    #[cfg(target_os = "macos")]
+    /// A Stop hook that installed an update would end the Agent, every
+    /// Terminal window and every session, in the middle of the work.
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
-    fn a_helper_start_installs_nothing_and_a_restart_asks_for_no_window() {
+    fn a_helper_start_installs_nothing() {
         let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
-        for helper in [
-            "--session-supervisor",
-            "--session-report",
-            "--uninstall-cleanup",
-        ] {
-            assert!(!may_apply_at_start(&args(&[helper, "x"])), "{helper}");
-        }
-        assert!(may_apply_at_start(&args(&[])));
-        assert!(may_apply_at_start(&args(&["--autostart"])));
+        assert!(!may_apply_at_start(&args(&["--session-report", "7"])));
         // The restart of a lane switch installs nothing.
         assert!(!may_apply_at_start(&args(&[
             "--after-restart",
             "--autostart",
             "--show-status"
         ])));
+        // A person's start, and the start at login, may.
+        assert!(may_apply_at_start(&args(&[])));
+        assert!(may_apply_at_start(&args(&["--autostart"])));
+        assert!(may_apply_at_start(&args(&["--autostart", "--show-status"])));
+        // Only the first argument names a helper.
+        assert!(may_apply_at_start(&args(&[
+            "--autostart",
+            "--session-report"
+        ])));
+        // The flags are the ones that the helpers are started with.
+        assert_eq!(crate::session_inbox::FLAG, "--session-report");
+        assert_eq!(crate::wall::AFTER_RESTART_ARG, "--after-restart");
+    }
+
+    /// The entry point asks this question on each system, before Velopack
+    /// looks for a waiting update.
+    #[test]
+    fn each_start_asks_before_velopack_may_install() {
+        let main = include_str!("main.rs").replace("\r\n", "\n");
+        let ask = ".set_auto_apply_on_startup(agent_lib::updater::may_apply_at_start(&args))";
+        let builds: Vec<usize> = main
+            .match_indices("VelopackApp::build()")
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(builds.len(), 2, "one for Windows, one for macOS");
+        for at in builds {
+            let chain = &main[at..at + main[at..].find(".run();").unwrap()];
+            assert!(chain.contains(ask), "{chain}");
+        }
+        assert!(main.find("VelopackApp::build()") < main.find("hook_main"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_helper_start_installs_nothing_and_a_restart_asks_for_no_window() {
+        let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        for helper in ["--session-supervisor", "--uninstall-cleanup"] {
+            assert!(!may_apply_at_start(&args(&[helper, "x"])), "{helper}");
+        }
         assert_eq!(restart_args(args(&[])), args(&["--autostart"]));
         let same = args(&["--autostart"]);
         assert_eq!(restart_args(same.clone()), same);
