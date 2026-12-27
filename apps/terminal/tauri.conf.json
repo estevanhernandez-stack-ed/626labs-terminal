@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "626 Labs Terminal",
+  "productName": "Terminal 626",
   "version": "0.16.0",
   "identifier": "com.626labs.terminal",
   "build": {
@@ -11,7 +11,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "626 Labs Terminal",
+        "title": "Terminal 626",
         "width": 960,
         "height": 600
       }

@@ -127,6 +127,39 @@ fn bundle_words(identifier: Option<&str>, version: Option<&str>, dev: bool) -> S
     format!("bundle {identifier} {version}, {form} form")
 }
 
+/// What the bundle step says of the Agent's helper app, from its
+/// `Info.plist` as `scripts/build-mac.sh` writes it.
+fn helper_words(plist: Option<&str>) -> String {
+    let Some(plist) = plist else {
+        return "no helper".to_owned();
+    };
+    let plist: String = plist.split_whitespace().collect();
+    let identifier = plist
+        .split_once("<key>CFBundleIdentifier</key><string>")
+        .and_then(|(_, rest)| rest.split_once("</string>"))
+        .map_or("with no identifier", |(value, _)| value);
+    let menu_bar = plist.contains("<key>LSUIElement</key><true/>");
+    format!("helper {identifier}, LSUIElement {menu_bar}")
+}
+
+/// Where this program's layout puts the Agent, and in a bundle whether it is
+/// there. The path is cut at the bundle, so it names no one.
+#[tauri::command]
+pub fn smoke_agent_path() -> Result<String, String> {
+    let own = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .map_err(|_| "this program's path is not known")?;
+    let agent = pipe::transport::sibling_exe("agent.exe").map_err(|e| e.to_string())?;
+    let Some(app) = pipe::transport::outer_bundle(&own) else {
+        return Ok("agent beside this program".to_owned());
+    };
+    let inside = agent
+        .strip_prefix(&app)
+        .map_err(|_| "the Agent is outside the bundle")?;
+    let there = if agent.is_file() { "there" } else { "missing" };
+    Ok(format!("agent {}, {there}", inside.display()))
+}
+
 /// The main bundle as macOS sees it in this process, and whether Tauri was
 /// built in its development form.
 #[tauri::command]
@@ -137,7 +170,14 @@ pub fn smoke_bundle() -> String {
         .objectForInfoDictionaryKey(&NSString::from_str("CFBundleShortVersionString"))
         .and_then(|v| v.downcast::<NSString>().ok())
         .map(|s| s.to_string());
-    bundle_words(identifier.as_deref(), version.as_deref(), tauri::is_dev())
+    let words = bundle_words(identifier.as_deref(), version.as_deref(), tauri::is_dev());
+    if identifier.is_none() {
+        return words;
+    }
+    let plist = Path::new(&bundle.bundlePath().to_string())
+        .join("Contents/Helpers/626 Labs Agent.app/Contents/Info.plist");
+    let plist = std::fs::read_to_string(plist).ok();
+    format!("{words}; {}", helper_words(plist.as_deref()))
 }
 
 /// A folder that the script made beside the first tab's folder, or none
@@ -291,6 +331,70 @@ fn program_of(pid: u32) -> Option<String> {
         .map(|f| f.to_string_lossy().into_owned())
 }
 
+/// A shell that starts as a result tab's does, with a nonce of its own.
+#[derive(serde::Serialize)]
+pub struct ResultTab {
+    #[serde(flatten)]
+    spawned: crate::pty::Spawned,
+    nonce: String,
+}
+
+/// Opens a result tab's shell in the first tab's folder, for the page to
+/// adopt. No request is behind it, so what the page reports for it goes
+/// nowhere, and nothing is written to it here.
+#[tauri::command(async)]
+pub fn smoke_result_tab(
+    app: tauri::AppHandle,
+    startup: tauri::State<'_, crate::Startup>,
+) -> Result<ResultTab, String> {
+    let folder = smoke::first_folder(&startup)?;
+    let shell = crate::pty::approval_shell_here().ok_or("No shell.")?;
+    let nonce = crate::shell_report::new_nonce().ok_or("No randomness.")?;
+    let zdotdir = std::env::var_os("ZDOTDIR");
+    let init = crate::shell_report::unix::start(shell, &nonce, &std::env::temp_dir(), zdotdir)
+        .map_err(|e| e.kind().to_string())?;
+    let args = init.args.clone();
+    keep_page_running(&app);
+    let spawned = app.state::<Sessions>().spawn_with(
+        app.clone(),
+        Some(folder.to_string_lossy().into_owned()),
+        Some(shell.to_owned()),
+        &args,
+        Some(init),
+        80,
+        24,
+    )?;
+    Ok(ResultTab { spawned, nonce })
+}
+
+/// The id of the run's one closed session.
+const CLOSED_ID: &str = "00000000-0000-4000-8000-000000000626";
+
+/// Puts one closed Claude session in the list, in memory, for the first
+/// tab's folder, and answers with that folder. It goes in as an approved
+/// line does, under a tab number that no tab has. Nothing is written to a
+/// file or to a shell.
+#[tauri::command]
+pub fn smoke_closed_session(
+    startup: tauri::State<'_, crate::Startup>,
+    resumes: tauri::State<'_, crate::resume::Resumes>,
+) -> Result<String, String> {
+    let folder = smoke::first_folder(&startup)?
+        .to_string_lossy()
+        .into_owned();
+    let line =
+        format!("claude --session-id {CLOSED_ID} --permission-mode plan 'it'\\''s the smoke task'");
+    let kept = resumes.with(|s| {
+        let kept = s.on_started(u32::MAX, &folder, &line, approval::now_ms());
+        s.on_named(u32::MAX, "Smoke session");
+        (kept, false)
+    });
+    match kept {
+        Some(true) => Ok(folder),
+        _ => Err("The session was not kept.".to_owned()),
+    }
+}
+
 /// Reads the request. It changes nothing.
 #[tauri::command]
 pub fn smoke_request(app: tauri::AppHandle) -> Result<Request, String> {
@@ -386,6 +490,12 @@ mod tests {
     #[test]
     fn the_bundle_step_names_the_bundle_or_says_there_is_none() {
         assert_eq!(bundle_words(None, Some("1.2.3"), true), "no bundle");
+        let plist = include_str!("../../../packaging/mac/Agent.Info.plist");
+        assert_eq!(
+            helper_words(Some(plist)),
+            "helper dev.626labs.agent, LSUIElement true"
+        );
+        assert_eq!(helper_words(None), "no helper");
         assert_eq!(
             bundle_words(Some("com.example.app"), Some("1.2.3"), false),
             "bundle com.example.app 1.2.3, production form"

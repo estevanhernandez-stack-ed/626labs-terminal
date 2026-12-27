@@ -77,7 +77,7 @@ pub const MAX_COMMAND_CHARS: usize = 2000;
 const MAX_PARAM_VALUE_CHARS: usize = recipes::MAX_TEXT_VALUE_CHARS;
 
 const OUTSIDE_FOLDER: &str = "That folder is not an allowed folder on this machine.";
-const TERMINAL_DID_NOT_START: &str = "The 626 Labs Terminal did not start.";
+const TERMINAL_DID_NOT_START: &str = "Terminal 626 did not start.";
 
 /// What the command flow needs besides the policy and the desktop.
 pub struct Proposals {
@@ -205,6 +205,10 @@ fn command_text_ok(command: &str) -> Result<(), &'static str> {
     if pipe::text::has_hidden(command) {
         return Err("the command has an invisible or text-direction character");
     }
+    // The Terminal refuses such a line with a bare deny. Here the sender
+    // learns why.
+    #[cfg(unix)]
+    pipe::text::runs_as_shown(command).map_err(pipe::text::ShellChange::words)?;
     Ok(())
 }
 
@@ -1279,6 +1283,7 @@ mod tests {
         assert!(r.terminal.sent().is_empty());
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_bad_command_is_refused_before_the_terminal_is_touched() {
         let r = rig();
@@ -1305,6 +1310,52 @@ mod tests {
         r.terminal.then(Script::Choice("deny"));
         assert_eq!(
             run_cmd(&r, "c2", &ok_len).response,
+            "Denied on the machine."
+        );
+    }
+
+    /// The test above for a Mac: a command is typed into zsh or bash, so it
+    /// is 1023 bytes at most and holds nothing that the shell would change.
+    /// The sender reads the cause.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_that_a_mac_shell_would_change_is_refused_with_the_cause() {
+        let r = rig();
+        let long = "a".repeat(2001);
+        let over = "a".repeat(1024);
+        let wide = "\u{e9}".repeat(512);
+        for (bad, why) in [
+            ("a\nb", "one line"),
+            ("a\r", "one line"),
+            ("tab\there", "one line"),
+            ("nul\u{0}x", "one line"),
+            ("line\u{2028}sep", "one line"),
+            ("git status # \u{202E}x\u{202C}", "text-direction"),
+            ("git\u{200B} status", "invisible"),
+            ("", "needs args.command"),
+            ("   ", "needs args.command"),
+            (long.as_str(), "over 2000 characters"),
+            (over.as_str(), "over 1023 bytes"),
+            (wide.as_str(), "over 1023 bytes"),
+            ("echo !!", "from history"),
+            ("echo 'wow!x'", "from history"),
+            ("^ls^rm", "starts with a `^`"),
+            ("echo 'caf\u{e9}'", "outside ASCII"),
+            (
+                "./dump 'x\u{a0}\u{a0}\u{a0}touch CANARY #'",
+                "outside ASCII",
+            ),
+        ] {
+            let reply = run_cmd(&r, "c1", bad);
+            assert_eq!(reply.outcome, Outcome::Refused, "{bad:?}");
+            assert!(reply.response.contains(why), "{}", reply.response);
+        }
+        assert!(r.terminal.sent().is_empty());
+        assert_eq!(*r.terminal.ensures.lock().unwrap(), 0);
+        // Exactly 1023 passes the check.
+        r.terminal.then(Script::Choice("deny"));
+        assert_eq!(
+            run_cmd(&r, "c2", &"a".repeat(1023)).response,
             "Denied on the machine."
         );
     }
@@ -1428,6 +1479,7 @@ mod tests {
         assert_eq!(other.response, "Denied on the machine.");
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_recipe_with_a_text_param_offers_once_only() {
         let r = rig();
@@ -1448,6 +1500,61 @@ mod tests {
         assert_eq!(choices, &["once"]);
         assert_eq!(command, "git commit -m 'it''s fine'");
         assert!(timed::load(&r.home, timed::now_ms()).entries.is_empty());
+    }
+
+    /// The test above with the literal of zsh and bash.
+    #[cfg(unix)]
+    #[test]
+    fn a_mac_recipe_with_a_text_param_offers_once_only() {
+        let r = rig();
+        save_recipe(
+            &r,
+            recipe(&r, "git commit -m {msg}", vec![text_param("msg")]),
+        );
+        r.terminal.then(Script::Choice("1d"));
+        let reply = run_recipe_cmd(
+            &r,
+            "c1",
+            json!({ "name": "build", "params": { "msg": "it's fine" } }),
+        );
+        // 1d was not offered, so it counts as deny.
+        assert_eq!(reply.response, "Denied on the machine.");
+        let sent = r.terminal.sent();
+        let (_, command, choices, _, _) = propose_of(&sent[0]);
+        assert_eq!(choices, &["once"]);
+        assert_eq!(command, r"git commit -m 'it'\''s fine'");
+        assert!(timed::load(&r.home, timed::now_ms()).entries.is_empty());
+    }
+
+    /// A value that the Terminal would answer with a bare deny is refused
+    /// here, with the cause.
+    #[cfg(unix)]
+    #[test]
+    fn a_recipe_value_that_a_mac_shell_would_change_is_refused_with_the_cause() {
+        let r = rig();
+        save_recipe(&r, recipe(&r, "echo {msg}", vec![text_param("msg")]));
+        for (id, value, why) in [
+            (
+                "c1",
+                "wow!x",
+                "`!` that zsh or bash would replace from history",
+            ),
+            (
+                "c2",
+                "it\u{2019}s",
+                "a character outside ASCII, which a key binding of the shell could change",
+            ),
+        ] {
+            let reply = run_recipe_cmd(
+                &r,
+                id,
+                json!({ "name": "build", "params": { "msg": value } }),
+            );
+            assert_eq!(reply.outcome, Outcome::Refused);
+            assert!(reply.response.contains(why), "{}", reply.response);
+        }
+        assert!(r.terminal.sent().is_empty());
+        assert_eq!(*r.terminal.ensures.lock().unwrap(), 0);
     }
 
     /// The test above with the path forms of a Mac.
@@ -1536,7 +1643,7 @@ mod tests {
         let r = rig_with(false, |_| {});
         let reply = run_cmd(&r, "c1", "npm test");
         assert_eq!(reply.outcome, Outcome::Failed);
-        assert_eq!(reply.response, "The 626 Labs Terminal did not start.");
+        assert_eq!(reply.response, "Terminal 626 did not start.");
         assert!(r.terminal.sent().is_empty());
         assert!(r.missed.list().is_empty());
     }
@@ -1551,7 +1658,7 @@ mod tests {
         r.terminal.starts.store(false, Ordering::SeqCst);
         let reply = run_cmd(&r, "c2", "npm test");
         assert_eq!(reply.outcome, Outcome::Failed);
-        assert_eq!(reply.response, "The 626 Labs Terminal did not start.");
+        assert_eq!(reply.response, "Terminal 626 did not start.");
         assert!(r.terminal.sent().is_empty());
     }
 
