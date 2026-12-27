@@ -1,5 +1,7 @@
 # The Terminal: plain features and connected features
 
+The Terminal's public name is **Terminal 626**, with the Agent or without it.
+
 A feature is **plain** when the Terminal does it alone, with no Agent and no Lab account. It is **connected** when it needs the Agent. The Terminal is connected when the Agent's program is where its layout puts it (`apps/terminal/src/connected.rs`). `bash scripts/build-mac.sh --terminal-only` makes the macOS app with no Agent in it.
 
 How to read the table:
@@ -31,7 +33,7 @@ How to read the table:
 | `mdv <file>` | plain | yes | code (`mdv.cmd`) | `mdv`; `mdv::tests` | Writes `~/.626labs/terminal/bin`. |
 | Quote to tab | plain | yes | code | `quote`; `quote::tests` | It never presses Enter. |
 | Link state in the title bar | connected | yes | code | `alone`, `agent-link` | Windows shows "Agent not connected" with no Agent. |
-| "Start the Agent" in the app menu | connected | built; the click needs eyes | no app menu | `connected::tests` | No smoke step clicks it. |
+| "Start the Agent" in the app menu | connected | yes, by a person's click | no app menu | `connected::tests` | No smoke step clicks it. A person clicked it, and the Agent started (hand check, 2026-12-26). |
 | Approval bar for a proposed command or a recipe | connected | yes | code | `approval-bar`, `approval-scripted-click`, `approval-withdraw` | Needs the Agent. |
 | Result of a recipe sent back | connected | yes | code | `result-marks` | Needs the Agent and the Lab. |
 | Resume a closed Claude Code tab | connected | yes | code | `resume-list` | Only a session that an approved command started. |

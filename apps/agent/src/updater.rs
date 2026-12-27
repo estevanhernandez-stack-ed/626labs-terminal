@@ -40,6 +40,9 @@ pub const REPO_URL: &str = "https://github.com/estevanhernandez-stack-ed/626labs
 pub const UPDATE_ID: &str = "update";
 /// The tray item text while nothing is waiting.
 pub const UP_TO_DATE: &str = "Up to date";
+/// The tray item text of a copy that cannot update itself: a dev build, or a
+/// bundle with no update helper. "Up to date" would be a guess there.
+pub const NO_UPDATES: &str = "Updates: off for this copy";
 /// The release feed's channel on macOS.
 #[cfg(target_os = "macos")]
 pub const CHANNEL: &str = "osx";
@@ -135,6 +138,28 @@ pub fn clean_version(raw: &str) -> String {
         .take_while(|c| c.is_ascii_digit() || *c == '.')
         .take(20)
         .collect()
+}
+
+/// The tray item text at the start: whether this copy checks at all.
+pub fn idle_text(updates: bool) -> &'static str {
+    if updates {
+        UP_TO_DATE
+    } else {
+        NO_UPDATES
+    }
+}
+
+/// [`idle_text`] of the running program. Making a manager reads the bundle
+/// and asks no one.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn idle_label() -> &'static str {
+    idle_text(manager().is_some())
+}
+
+/// Elsewhere there is no updater.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn idle_label() -> &'static str {
+    idle_text(false)
 }
 
 /// The tray text for a waiting update.
@@ -297,6 +322,12 @@ pub fn restart_to_install(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_that_cannot_update_does_not_say_up_to_date() {
+        assert_eq!(idle_text(true), "Up to date");
+        assert_eq!(idle_text(false), "Updates: off for this copy");
+    }
 
     #[test]
     fn a_feed_version_is_cut_to_digits_and_dots() {

@@ -1,6 +1,6 @@
 //! The lane: may this machine reach the Lab at all.
 //!
-//! Ground rule 1 says that an employer machine is never enrolled. One build
+//! Ground rule 1 says that the wall stays up during employer work. One build
 //! serves both kinds of machine: `lane.json` in the Agent home says `lab` or
 //! `local`. The lane is read once at start-up and never changes while the
 //! process lives. Only [`Lane::Lab`] may call the Lab.
@@ -2131,7 +2131,11 @@ mod pin_tests {
         let script = include_str!("../ui/lane.js").replace("\r\n", "\n");
         let local = "<button id=\"lane-local\" type=\"button\" class=\"quiet\">Keep this Mac local</button>";
         let lab = "<button id=\"lane-lab\" type=\"button\" class=\"quiet\">Connect this Mac to the Lab</button>";
-        assert!(page.contains("<p>Do not connect a machine that belongs to an employer.</p>"));
+        assert!(page.contains(
+            "<p>A Mac that you also use for an employer's work stays local during that work.</p>"
+        ));
+        // The old caution named the machine. Ground rule 1 names the work.
+        assert!(!page.contains("belongs to an employer"));
         assert!(page.find(local).unwrap() < page.find(lab).unwrap());
         assert!(page.contains("<div id=\"lane-ask\" class=\"card\" hidden>"));
         assert!(page.contains("<script src=\"lane.js\"></script>"));
