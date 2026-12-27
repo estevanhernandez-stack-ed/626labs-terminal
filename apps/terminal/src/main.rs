@@ -609,13 +609,18 @@ fn pty_write(
     data: String,
 ) -> Result<(), String> {
     // Marked before the write, so a result that could hold this input is
-    // never sent. What xterm.js answers by itself is not typing.
+    // never sent. What xterm.js answers by itself is not typing. While a
+    // request in this tab waits, typing is dropped: nothing may stand in
+    // front of the line that the bar shows.
     if !shell_report::is_auto_reply(&data) {
-        approvals
+        let free = approvals
             .0
             .lock()
             .map_err(|_| "approvals are unavailable")?
-            .on_typed(id);
+            .may_type(id);
+        if !free {
+            return Ok(());
+        }
     }
     sessions.write(id, data.as_bytes())
 }
@@ -624,7 +629,8 @@ fn pty_write(
 /// Rust makes every byte that goes to the shell (see `quote.rs`): no
 /// control character from a file, and no line end outside a paste that the
 /// program asked for. Nothing here presses Enter. It counts as typing, so
-/// no result that could hold the text is sent to the Lab.
+/// no result that could hold the text is sent to the Lab, and it is refused
+/// while a request in that tab waits.
 #[tauri::command(async)]
 fn doc_quote(
     sessions: State<'_, Sessions>,
@@ -636,11 +642,14 @@ fn doc_quote(
 ) -> Result<quote::Form, String> {
     let made =
         quote::build(folder.as_deref(), &quotes, bracketed).map_err(|r| r.message().to_owned())?;
-    approvals
+    let free = approvals
         .0
         .lock()
         .map_err(|_| "approvals are unavailable")?
-        .on_typed(id);
+        .may_type(id);
+    if !free {
+        return Err(approval::TYPING_HELD.to_owned());
+    }
     sessions
         .write(id, made.text.as_bytes())
         .map_err(|_| "That tab has no shell.".to_owned())?;

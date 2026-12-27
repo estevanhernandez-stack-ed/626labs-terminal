@@ -127,6 +127,8 @@ body { display: flex; flex-direction: column; }
 .approval .ap-returns { margin-top: 0.3rem; color: var(--fg-1); font-size: 0.78rem; }
 .approval .ap-buttons { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.5rem; }
 .approval .ap-buttons[hidden] { display: none; }
+.approval .ap-typing { margin-top: 0.4rem; color: var(--fg-3); font-size: 0.78rem; }
+.approval .ap-typing[hidden] { display: none; }
 .approval .ap-where { direction: ltr; unicode-bidi: bidi-override; } /* shown in the order it runs, also with right-to-left letters */
 .approval .ap-btn { border: 1px solid var(--cyan); background: transparent; color: var(--fg-1); border-radius: 4px; padding: 0.3rem 0.7rem; font: inherit; font-size: 0.8rem; cursor: pointer; }
 .approval .ap-btn:hover:not(:disabled) { background: rgba(23, 212, 250, 0.15); }
