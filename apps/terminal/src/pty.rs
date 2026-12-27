@@ -49,6 +49,9 @@ struct Tab {
 pub struct Sessions {
     next: Mutex<u32>,
     tabs: Mutex<HashMap<u32, Tab>>,
+    /// The start files of each result tab, kept while its shell lives.
+    #[cfg(unix)]
+    inits: Mutex<HashMap<u32, crate::shell_report::unix::InitDir>>,
 }
 
 /// One shell this machine has. `id` is the only thing the window may send.
@@ -250,6 +253,16 @@ pub fn pick_approval_shell(shells: &[Shell]) -> Option<&'static str> {
         .find(|want| shells.iter().any(|s| s.id == *want))
 }
 
+/// The extra arguments of an approval or timed tab's shell, by its id. In an
+/// interactive zsh a `#` starts no comment: it would run what a reader of the
+/// bar takes for one. bash and PowerShell read it as a comment.
+pub fn approval_args(shell: &str) -> Vec<OsString> {
+    match shell {
+        "zsh" => ["-o", "INTERACTIVE_COMMENTS"].map(OsString::from).to_vec(),
+        _ => Vec::new(),
+    }
+}
+
 /// [`pick_approval_shell`] for the shells on this machine.
 pub fn approval_shell_here() -> Option<&'static str> {
     pick_approval_shell(&shells_here())
@@ -368,8 +381,12 @@ fn shell_command(
     env: &[(OsString, OsString)],
 ) -> CommandBuilder {
     let mut cmd = CommandBuilder::new(shell);
+    // A bash result tab takes `--init-file`, which a login shell ignores; the
+    // file reads the login files itself (shell_report.bash).
     #[cfg(unix)]
-    cmd.arg(login_arg(shell));
+    if !args.iter().any(|a| a == "--init-file") {
+        cmd.arg(login_arg(shell));
+    }
     cmd.args(args);
     cmd.cwd(dir);
     name_the_terminal(&mut cmd);
@@ -467,6 +484,43 @@ impl Sessions {
         cols: u16,
         rows: u16,
     ) -> Result<Spawned, String> {
+        self.spawn_env(app, folder, shell, args, &[], cols, rows)
+    }
+
+    /// [`Sessions::spawn`] for a tab that may report its result: `init` is
+    /// what `shell_report` wrote for it, and `args` are its arguments, or the
+    /// plain ones with no `init`.
+    #[cfg(unix)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_with(
+        &self,
+        app: AppHandle,
+        folder: Option<String>,
+        shell: Option<String>,
+        args: &[OsString],
+        init: Option<crate::shell_report::unix::Init>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<Spawned, String> {
+        let env = init.as_ref().map(|i| i.env.as_slice()).unwrap_or(&[]);
+        let spawned = self.spawn_env(app, folder, shell, args, env, cols, rows)?;
+        if let (Some(init), Ok(mut inits)) = (init, self.inits.lock()) {
+            inits.insert(spawned.id, init.dir);
+        }
+        Ok(spawned)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_env(
+        &self,
+        app: AppHandle,
+        folder: Option<String>,
+        shell: Option<String>,
+        args: &[OsString],
+        env: &[(OsString, OsString)],
+        cols: u16,
+        rows: u16,
+    ) -> Result<Spawned, String> {
         let shell = pick_shell(&shells_here(), shell.as_deref())?;
         let dir = start_folder(folder.as_deref())?;
         // portable-pty asks for `conpty.dll` by name when the first console
@@ -487,7 +541,9 @@ impl Sessions {
             *next += 1;
             *next
         };
-        let cmd = shell_command(&shell, &dir, args, &crate::mdv::env_here(id));
+        let mut set = crate::mdv::env_here(id);
+        set.extend_from_slice(env);
+        let cmd = shell_command(&shell, &dir, args, &set);
         let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
@@ -515,6 +571,8 @@ impl Sessions {
                 Some(tab) => {
                     if matches!(tab.child.try_wait(), Ok(Some(_))) {
                         drop(tabs);
+                        #[cfg(unix)]
+                        sessions.forget_init(id);
                         let _ = watcher.emit("pty-exit", Exited { id });
                         break;
                     }
@@ -553,6 +611,12 @@ impl Sessions {
         tab.writer.flush().map_err(|e| e.to_string())
     }
 
+    /// The process of a tab's shell, for the smoke run (`smoke_mac.rs`).
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    pub fn smoke_pid(&self, id: u32) -> Option<u32> {
+        self.tabs.lock().ok()?.get(&id)?.child.process_id()
+    }
+
     pub fn resize(&self, id: u32, cols: u16, rows: u16) -> Result<(), String> {
         let tabs = self.tabs.lock().map_err(|e| e.to_string())?;
         let tab = tabs.get(&id).ok_or("no such tab")?;
@@ -579,11 +643,25 @@ impl Sessions {
         if let Ok(mut tabs) = self.tabs.lock() {
             end_tabs(tabs.remove(&id));
         }
+        #[cfg(unix)]
+        self.forget_init(id);
+    }
+
+    /// Removes the start files of a tab whose shell is gone.
+    #[cfg(unix)]
+    fn forget_init(&self, id: u32) {
+        if let Ok(mut inits) = self.inits.lock() {
+            inits.remove(&id);
+        }
     }
 
     pub fn kill_all(&self) {
         if let Ok(mut tabs) = self.tabs.lock() {
             end_tabs(tabs.drain().map(|(_, tab)| tab));
+        }
+        #[cfg(unix)]
+        if let Ok(mut inits) = self.inits.lock() {
+            inits.clear();
         }
     }
 }
