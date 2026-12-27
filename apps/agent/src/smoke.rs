@@ -11,23 +11,32 @@
 //!
 //! With `LABS_AGENT_SMOKE_SECOND` exactly `1` it also writes `<out>.waiting`
 //! and waits for a second start to hand over (the single instance).
+//!
+//! With `LABS_AGENT_SMOKE_RESTART` exactly `1` the Agent calls the real restart
+//! of the lane switch once (`wall.rs`), with the lane unchanged: nothing here
+//! writes it. The first process writes `<out>.restarted` (its id and its pipe
+//! socket) and no result. The new process passes the lane check above like any
+//! start, writes its id to `<out>.second` and writes the result.
 
 use std::ffi::OsStr;
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItemKind};
-use tauri::{AppHandle, Wry};
+use tauri::{AppHandle, Manager, Wry};
 
 use crate::lane::{self, Lane};
-use crate::{enrollment, files, paths, startup};
+use crate::mac_desktop::Permission;
+use crate::sessions::Sessions;
+use crate::{enrollment, files, mac_desktop, paths, sessions_unix, startup, tray, updater, wall};
 
 const OUT_VAR: &str = "LABS_AGENT_SMOKE_OUT";
 const SECOND_VAR: &str = "LABS_AGENT_SMOKE_SECOND";
+const RESTART_VAR: &str = "LABS_AGENT_SMOKE_RESTART";
 const MAX_PATH_CHARS: usize = 1024;
 /// A run that is not done after this long is taken for dead.
 const WAIT: Duration = Duration::from_secs(25);
@@ -42,10 +51,13 @@ struct Run {
     home: PathBuf,
     lane: Lane,
     second: bool,
+    restart: bool,
 }
 
 static RUN: OnceLock<Run> = OnceLock::new();
 static MENU: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// The texts of the lane line and of the switch, as the menu was given them.
+static LANE_WORDS: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
 static SECOND_SEEN: AtomicBool = AtomicBool::new(false);
 static EXIT: OnceLock<i32> = OnceLock::new();
 
@@ -71,13 +83,107 @@ struct Report {
     lane: &'static str,
     activation_policy: &'static str,
     menu: Vec<String>,
+    lane_state: String,
+    lane_switch: String,
+    pid: u32,
+    /// In a restart run only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    restart: Option<Restarted>,
     icon_template: bool,
     socket: Option<Socket>,
     home_mode: String,
     launch_agent_written: bool,
     hosts: Vec<String>,
+    /// Whether this program updates itself, in fixed words. A release build in
+    /// an installed bundle asks the release feed, whatever the lane.
+    updater: &'static str,
+    /// Whether it runs as an app bundle, and which.
+    bundled: bool,
+    bundle_identifier: Option<String>,
+    /// Where the layout puts the Terminal: from the outer bundle, or the file
+    /// name beside this program.
+    terminal: String,
+    terminal_there: bool,
     second_launch: bool,
+    /// Seconds since the last input, as the approval wait reads it.
+    idle_seconds: Option<u64>,
+    /// Whether the search for `claude` found one. No path, and nothing runs.
+    claude_found: bool,
+    /// Sessions running.
+    sessions: Option<usize>,
+    notifications: Notifications,
     errors: Vec<&'static str>,
+}
+
+/// What the first process of a restart run leaves for the new one.
+#[derive(Serialize, Deserialize)]
+struct Before {
+    pid: u32,
+    /// The device and file number of its pipe socket.
+    socket: (u64, u64),
+}
+
+/// What the new process saw.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Restarted {
+    restarted: bool,
+    /// The old process was gone before this one built anything.
+    old_gone: bool,
+    /// The pipe socket is this process's own: it took the lock and bound.
+    socket_new: bool,
+    /// The argument that shows the Status view arrived. A smoke run shows none.
+    show_status_asked: bool,
+}
+
+/// What this run asked of the notification center. It asks nothing of the
+/// person and posts nothing.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Notifications {
+    delegate: bool,
+    /// Categories registered after start-up.
+    categories: usize,
+    asked: bool,
+    posted: u64,
+    /// What the person allowed, read and not asked. In a bundle only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    permission: Option<&'static str>,
+}
+
+fn notifications(errors: &mut Vec<&'static str>) -> Notifications {
+    let (asked, posted) = mac_desktop::asked_and_posted();
+    let state = mac_desktop::center_state();
+    if asked {
+        errors.push("the person was asked about notifications");
+    }
+    if posted > 0 {
+        errors.push("a notification was posted");
+    }
+    let mut out = Notifications {
+        delegate: false,
+        categories: 0,
+        asked,
+        posted,
+        permission: None,
+    };
+    if let Some((delegate, categories, permission)) = state {
+        if !delegate {
+            errors.push("no notification delegate");
+        }
+        if categories.is_none() {
+            errors.push("the categories could not be read");
+        }
+        out.delegate = delegate;
+        out.categories = categories.unwrap_or_default();
+        out.permission = Some(match permission {
+            Some(Permission::NotAsked) => "not determined",
+            Some(Permission::Allowed) => "allowed",
+            Some(Permission::Denied) => "denied",
+            None => "no answer",
+        });
+    }
+    out
 }
 
 /// Only a local lane goes on. Undecided and unknown are refused too.
@@ -146,6 +252,11 @@ pub fn begin() -> bool {
         stop(&out, "home");
     };
     let second = std::env::var_os(SECOND_VAR).as_deref() == Some(OsStr::new("1"));
+    let restart = std::env::var_os(RESTART_VAR).as_deref() == Some(OsStr::new("1"));
+    // The new process of a restart run: the script learns its id at once.
+    if restart && beside(&out, ".restarted").exists() {
+        let _ = files::write(&beside(&out, ".second"), std::process::id().to_string());
+    }
     let late = out.clone();
     std::thread::spawn(move || {
         std::thread::sleep(WAIT);
@@ -156,8 +267,28 @@ pub fn begin() -> bool {
         home,
         lane,
         second,
+        restart,
     })
     .is_ok()
+}
+
+fn beside(out: &Path, end: &str) -> PathBuf {
+    let mut name = out.as_os_str().to_owned();
+    name.push(end);
+    PathBuf::from(name)
+}
+
+fn socket_id(home: &Path) -> Option<(u64, u64)> {
+    let meta = std::fs::symlink_metadata(pipe_socket(home)).ok()?;
+    meta.file_type()
+        .is_socket()
+        .then(|| (meta.dev(), meta.ino()))
+}
+
+/// What the old process left, in the new one only.
+fn before(run: &Run) -> Option<Before> {
+    let text = std::fs::read(beside(&run.out, ".restarted")).ok()?;
+    serde_json::from_slice(&text).ok()
 }
 
 /// The ids of the menu the menu bar item was given, in order. A separator has
@@ -172,6 +303,16 @@ pub fn built_menu(menu: &Menu<Wry>) -> tauri::Result<()> {
         })
         .collect();
     *MENU.lock().unwrap_or_else(|e| e.into_inner()) = ids;
+    let mut words = LANE_WORDS.lock().unwrap_or_else(|e| e.into_inner());
+    for item in menu.items()? {
+        if let MenuItemKind::MenuItem(item) = item {
+            if item.id().0 == tray::LANE_STATE_ID {
+                words.0 = item.text()?;
+            } else if item.id().0 == tray::LANE_SWITCH_ID {
+                words.1 = item.text()?;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -207,6 +348,17 @@ fn mode(path: &Path) -> Option<u32> {
 
 fn words(mode: Option<u32>) -> String {
     mode.map(|m| format!("{m:04o}")).unwrap_or_default()
+}
+
+/// The Terminal's path as the layout gives it, and whether the file is there.
+/// The path is cut at the bundle, or at this program's folder, so the result
+/// names no one.
+fn terminal() -> Option<(String, bool)> {
+    let own = std::fs::canonicalize(std::env::current_exe().ok()?).ok()?;
+    let found = pipe::transport::sibling_exe("terminal.exe").ok()?;
+    let from = pipe::transport::outer_bundle(&own).unwrap_or(own.parent()?.to_owned());
+    let path = found.strip_prefix(from).ok()?.display().to_string();
+    Some((path, found.is_file()))
 }
 
 /// The hosts the lane lets this Agent contact.
@@ -259,6 +411,52 @@ fn report(app: &AppHandle, run: &Run) -> Report {
     if run.second && !second_launch {
         errors.push("the second launch did not hand over");
     }
+    let idle_seconds = mac_desktop::system_idle().map(|d| d.as_secs_f64().round() as u64);
+    if idle_seconds.is_none() {
+        errors.push("the idle time is not a number");
+    }
+    let sessions = app
+        .try_state::<std::sync::Arc<Sessions>>()
+        .map(|s| s.running());
+    if sessions != Some(0) {
+        errors.push("there is no session manager with no session");
+    }
+    let claude_found =
+        sessions_unix::find_claude_on_disk(profile, std::env::var_os("PATH").as_deref(), None)
+            .is_some();
+    let bundle_identifier = mac_desktop::running_identifier();
+    let (terminal, terminal_there) = terminal().unwrap_or_default();
+    if terminal.is_empty() {
+        errors.push("the layout names no Terminal");
+    }
+    let restart = run.restart.then(|| {
+        let old = before(run);
+        let new = socket_id(&run.home);
+        // SAFETY: getppid takes nothing and cannot fail.
+        let parent = unsafe { libc::getppid() };
+        Restarted {
+            restarted: old.is_some(),
+            old_gone: old
+                .as_ref()
+                .is_some_and(|o| u32::try_from(parent).is_ok_and(|p| p != o.pid)),
+            socket_new: old.is_some_and(|o| new.is_some_and(|n| n != o.socket)),
+            show_status_asked: std::env::args().any(|a| a == startup::SHOW_STATUS_ARG),
+        }
+    });
+    if let Some(r) = &restart {
+        if !(r.restarted && r.old_gone && r.socket_new && r.show_status_asked) {
+            errors.push("the restart did not hand over");
+        }
+    }
+    let (lane_state, lane_switch) = LANE_WORDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if lane_state.is_empty() || lane_switch.is_empty() {
+        errors.push("no lane items");
+    }
+    let notifications = notifications(&mut errors);
+    let updater = updater::state_here();
+    if updater != updater::State::DevBuild {
+        errors.push("a smoke run could update");
+    }
     Report {
         version: 1,
         ok: errors.is_empty(),
@@ -266,13 +464,26 @@ fn report(app: &AppHandle, run: &Run) -> Report {
         // What set-up asked for; the script asks the system what it got.
         activation_policy: "accessory",
         menu,
+        lane_state,
+        lane_switch,
+        pid: std::process::id(),
+        restart,
         // `tray.rs` sets the icon and the flag in one place on macOS.
         icon_template: true,
         socket,
         home_mode: words(home_mode),
         launch_agent_written,
         hosts,
+        updater: updater.word(),
+        bundled: bundle_identifier.is_some(),
+        bundle_identifier,
+        terminal,
+        terminal_there,
         second_launch,
+        idle_seconds,
+        claude_found,
+        sessions,
+        notifications,
         errors,
     }
 }
@@ -287,8 +498,29 @@ pub fn watch(app: AppHandle) {
         return;
     };
     std::thread::spawn(move || {
-        until(|| app.tray_by_id("main").is_some() && pipe_socket(&run.home).exists());
+        // After a restart the old socket's file is still there: wait for ours.
+        let old = before(run);
+        until(|| {
+            app.tray_by_id("main").is_some()
+                && socket_id(&run.home)
+                    .is_some_and(|new| old.as_ref().is_none_or(|o| o.socket != new))
+        });
         std::thread::sleep(SETTLE);
+        // The first process of a restart run: the real restart, once.
+        if run.restart && old.is_none() {
+            let left = socket_id(&run.home).map(|socket| Before {
+                pid: std::process::id(),
+                socket,
+            });
+            let Some(left) = left else {
+                stop(&run.out, "socket");
+            };
+            write(&beside(&run.out, ".restarted"), &left);
+            if wall::restart(&app).is_err() {
+                stop(&run.out, "restart");
+            }
+            return;
+        }
         if run.second {
             let mut waiting = run.out.clone().into_os_string();
             waiting.push(".waiting");
@@ -328,6 +560,9 @@ mod tests {
     fn a_local_lane_names_no_host() {
         assert!(hosts(Lane::Local).is_empty());
         assert!(hosts(Lane::Undecided).is_empty());
+        // The update check is the other thing that reaches a network, and the
+        // smoke run's build never makes it.
+        assert_eq!(updater::state_here().word(), "off: dev build");
     }
 
     #[test]

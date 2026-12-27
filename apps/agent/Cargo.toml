@@ -35,16 +35,30 @@ pipe = { path = "../../crates/pipe" }
 [dev-dependencies]
 tempfile = "3"
 
+# Real processes through the Unix session launcher. It has its own `main`,
+# because the test program is also the watcher. Empty on Windows.
+[[test]]
+name = "session_supervisor"
+harness = false
+
 [target.'cfg(unix)'.dependencies]
 # statfs for the local disk rule (policy.rs) and the open flag of files.rs.
 # The version the Terminal and the pipe already take.
 libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# The updater (updater.rs, main.rs). The same pin as on Windows.
+velopack = "=1.2.161"
 # The machine key and the phone seal keys, in the login Keychain.
 keyring = { version = "3", features = ["apple-native"] }
 # Only for the status code of a Keychain error. keyring already takes it.
 security-framework = "3"
+# The notifications of mac_desktop.rs. The versions are the ones Tauri
+# already takes, or their match for the locked objc2.
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSArray", "NSBundle", "NSDictionary", "NSError", "NSSet", "NSString"] }
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "block2", "UNNotification", "UNNotificationAction", "UNNotificationCategory", "UNNotificationContent", "UNNotificationResponse", "UNNotificationRequest", "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 
 [target.'cfg(windows)'.dependencies]
 # The machine key and the phone seal keys, in Credential Manager.

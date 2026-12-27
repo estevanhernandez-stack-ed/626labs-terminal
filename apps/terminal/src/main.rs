@@ -1,9 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agent_link;
+#[cfg(target_os = "macos")]
+mod agent_start;
 mod approval;
 mod attention;
 mod browse;
+mod connected;
 mod dll;
 mod doc;
 mod edit;
@@ -156,7 +159,7 @@ fn deliver(app: &tauri::AppHandle, item: Held) {
 }
 
 fn start_link_once(app: &tauri::AppHandle) {
-    if app.state::<UiGate>().claim_start() {
+    if connected::here() && app.state::<UiGate>().claim_start() {
         let state = app.state::<agent_link::LinkState>().inner().clone();
         agent_link::start(app.clone(), state);
     }
@@ -434,6 +437,11 @@ fn resumable(
         .unwrap_or_default()
 }
 
+#[cfg(windows)]
+const NO_SHELL: &str = "PowerShell was not found.";
+#[cfg(unix)]
+const NO_SHELL: &str = "No shell was found.";
+
 /// Resume: a new tab in the record's folder, and `claude --resume <id>`
 /// written into it. The window sends only the id; every other part comes
 /// from the record and is checked again here. See `resume.rs`.
@@ -444,28 +452,23 @@ fn tab_resume(
     resumes: State<'_, resume::Resumes>,
     id: String,
 ) -> Result<pty::Spawned, String> {
-    const GONE: &str = "That session cannot be resumed.";
     let record = resumes
         .with(|s| (s.claim(&id, &|t| sessions.is_open(t)), false))
         .flatten()
-        .ok_or(GONE)?;
+        .ok_or(resume::GONE)?;
     let started = (|| {
-        let command =
-            resume::resume_command(&record.id, record.mode.as_deref()).ok_or(GONE.to_owned())?;
-        let folder = folder::check_folder(&record.folder).map_err(|r| r.message().to_owned())?;
-        // PowerShell, as for an approved command.
-        let shell = pty::approval_shell_here().ok_or("PowerShell was not found.")?;
+        let (command, folder) = resume::prepare(&record)?;
+        // PowerShell, as for an approved command; zsh, else bash, on Unix.
+        let shell = pty::approval_shell_here().ok_or(NO_SHELL.to_owned())?;
         let spawned = sessions.spawn(
             app.clone(),
             Some(folder.to_string_lossy().into_owned()),
             Some(shell.to_owned()),
-            &[],
+            &pty::approval_args(shell),
             80,
             24,
         )?;
-        let mut line = command;
-        line.push('\r');
-        if sessions.write(spawned.id, line.as_bytes()).is_err() {
+        if agent_link::send_line(&sessions, spawned.id, &command).is_err() {
             sessions.kill(spawned.id);
             return Err("The resume command could not be sent to its tab.".to_owned());
         }
@@ -763,6 +766,11 @@ fn approval_decide_inner(
 fn main() {
     let _ = dll::limit();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // A restart after an update, or the first run after an install.
+    #[cfg(target_os = "macos")]
+    if agent_start::run(&args) {
+        return;
+    }
     let cwd = std::env::current_dir()
         .ok()
         .map(|p| p.to_string_lossy().into_owned());
@@ -795,7 +803,11 @@ fn main() {
         .manage(approval::Approvals::default())
         .manage(UiGate::default())
         .manage(edit::Closing::default())
-        .manage(resume::Resumes::open())
+        .manage(if connected::here() {
+            resume::Resumes::open()
+        } else {
+            resume::Resumes::none()
+        })
         .setup(|app| {
             // The link waits for `ui_ready`; this starts it anyway after 15 s.
             let handle = app.handle().clone();
@@ -803,7 +815,9 @@ fn main() {
                 std::thread::sleep(std::time::Duration::from_secs(15));
                 start_link_once(&handle);
             });
-            agent_link::start_ticker(app.handle().clone());
+            if connected::here() {
+                agent_link::start_ticker(app.handle().clone());
+            }
             #[cfg(debug_assertions)]
             smoke::watch(app.handle().clone());
             Ok(())
@@ -824,9 +838,21 @@ fn main() {
             #[cfg(all(debug_assertions, target_os = "macos"))]
             smoke_mac::smoke_bundle,
             #[cfg(all(debug_assertions, target_os = "macos"))]
+            smoke_mac::smoke_agent_path,
+            #[cfg(all(debug_assertions, target_os = "macos"))]
             smoke_mac::smoke_open,
             #[cfg(all(debug_assertions, target_os = "macos"))]
             smoke_mac::smoke_event,
+            #[cfg(all(debug_assertions, target_os = "macos"))]
+            smoke_mac::smoke_propose,
+            #[cfg(all(debug_assertions, target_os = "macos"))]
+            smoke_mac::smoke_result_tab,
+            #[cfg(all(debug_assertions, target_os = "macos"))]
+            smoke_mac::smoke_withdraw,
+            #[cfg(all(debug_assertions, target_os = "macos"))]
+            smoke_mac::smoke_request,
+            #[cfg(all(debug_assertions, target_os = "macos"))]
+            smoke_mac::smoke_closed_session,
             pty_kill,
             pty_shells,
             startup_info,
@@ -846,6 +872,7 @@ fn main() {
             doc_unsaved,
             ui_ready,
             agent_link_status,
+            connected::connected_terminal,
             smoke_scenario,
             #[cfg(debug_assertions)]
             smoke::smoke_report,
@@ -1210,6 +1237,21 @@ mod tests {
             assert_eq!(doc_source(path.clone()), Err(why.to_owned()), "{path}");
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// With the link down (and in a smoke run) a click sends nothing and the
+    /// proposal is not decided: nothing can run.
+    #[test]
+    fn an_answer_with_no_agent_decides_nothing() {
+        let approvals = approval::Approvals::default();
+        let link = agent_link::LinkState::default();
+        assert_eq!(
+            approval_decide_inner(&approvals, &link, "a", "once"),
+            Err("The Agent is not connected.".to_owned())
+        );
+        assert!(link
+            .send(&pipe::Message::Withdraw { id: "a".into() })
+            .is_err());
     }
 
     #[test]

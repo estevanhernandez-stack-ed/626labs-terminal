@@ -66,6 +66,10 @@ pub fn parse_id(raw: &str) -> Option<u64> {
 /// Writes the drop as `<id>-<ms>.json` in `inbox`. It writes a temp file
 /// first and renames it, so the Agent never reads half a file.
 pub fn write_drop(inbox: &Path, drop: &Drop, now_ms: u128) -> std::io::Result<PathBuf> {
+    #[cfg(unix)]
+    if is_link(inbox) {
+        return Err(std::io::Error::other("the inbox is a link"));
+    }
     crate::files::make_dir(inbox)?;
     let stem = format!("{}-{}", drop.id, now_ms);
     let tmp = inbox.join(format!("{stem}.tmp"));
@@ -107,6 +111,11 @@ impl Refusal {
 /// first, and deletes each one it reads, good or bad. Temp files are left
 /// for the hook to finish.
 pub fn take(inbox: &Path) -> Vec<Result<Drop, Refusal>> {
+    // A link would have this read and delete files somewhere else.
+    #[cfg(unix)]
+    if is_link(inbox) {
+        return Vec::new();
+    }
     let Ok(entries) = std::fs::read_dir(inbox) else {
         return Vec::new();
     };
@@ -128,6 +137,11 @@ pub fn take(inbox: &Path) -> Vec<Result<Drop, Refusal>> {
                 .ok_or(Refusal::BadFile)
         })
         .collect()
+}
+
+#[cfg(unix)]
+fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
 }
 
 /// The reply as report Markdown: cut to the report limit at a character
@@ -379,6 +393,36 @@ mod tests {
             .collect();
         assert_eq!(left, ["3-7.tmp"], "the unfinished temp file waits");
         assert!(take(&home.path().join("none")).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_neither_written_into_nor_read_through() {
+        use std::os::unix::fs::symlink;
+        let home = tempfile::tempdir().unwrap();
+        let elsewhere = home.path().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let drop = Drop {
+            id: 1,
+            token: "t".into(),
+            text: "a".into(),
+        };
+        let file = write_drop(&elsewhere, &drop, 5).unwrap();
+
+        // The inbox itself.
+        let inbox = home.path().join("inbox");
+        symlink(&elsewhere, &inbox).unwrap();
+        assert!(write_drop(&inbox, &drop, 6).is_err());
+        assert!(take(&inbox).is_empty());
+        assert!(file.exists());
+
+        // A drop in the inbox: the link goes, its target stays unread.
+        std::fs::remove_file(&inbox).unwrap();
+        std::fs::create_dir(&inbox).unwrap();
+        symlink(&file, inbox.join("1-7.json")).unwrap();
+        assert_eq!(take(&inbox), vec![Err(Refusal::BadFile)]);
+        assert!(file.exists());
+        assert_eq!(std::fs::read_dir(&inbox).unwrap().count(), 0);
     }
 
     #[test]
