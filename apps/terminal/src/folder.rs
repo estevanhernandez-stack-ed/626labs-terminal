@@ -116,8 +116,15 @@ pub fn check_folder_text(raw: &str) -> Result<PathBuf, Refusal> {
     Ok(PathBuf::from(unified))
 }
 
+/// Names at the top of a Mac's disk that are not folders: they tell the
+/// system how to look up what follows. `/.nofollow/Users/x` opens the same
+/// folder as `/Users/x`, and the disk gives the long form back as it is.
+#[cfg(unix)]
+const LOOKUP_PREFIXES: [&str; 4] = [".file", ".nofollow", ".resolve", ".vol"];
+
 /// The text-only checks of a Unix path. No filesystem access. `~` is never
-/// expanded here, so a path that starts with it is not a full path.
+/// expanded here, so a path that starts with it is not a full path. The
+/// Agent's `check_path_text` has the same rules.
 #[cfg(unix)]
 pub fn check_folder_text(raw: &str) -> Result<PathBuf, Refusal> {
     if raw.trim().is_empty() {
@@ -141,7 +148,12 @@ pub fn check_folder_text(raw: &str) -> Result<PathBuf, Refusal> {
     // The first real name, so `/./dev` is caught too. Without case, as the
     // usual Mac disk reads names.
     let top = raw.split('/').find(|p| !p.is_empty() && *p != ".");
-    if top.is_some_and(|t| t.eq_ignore_ascii_case("dev") || t.eq_ignore_ascii_case("proc")) {
+    if top.is_some_and(|t| {
+        ["dev", "proc"]
+            .iter()
+            .chain(&LOOKUP_PREFIXES)
+            .any(|name| t.eq_ignore_ascii_case(name))
+    }) {
         return Err(Refusal::DevicePath);
     }
     Ok(PathBuf::from(raw))
@@ -386,6 +398,35 @@ mod tests {
         }
         let longest = format!("/{}", "a".repeat(MAX_PATH_CHARS - 1));
         assert!(check_folder_text(&longest).is_ok());
+    }
+
+    /// The Agent's `check_path_text` runs the same table, so the two apps
+    /// cannot drift apart.
+    #[cfg(unix)]
+    #[test]
+    fn the_shared_unix_path_table_holds() {
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../../agent/tests/unix-path-cases.json")).unwrap();
+        assert!(rows.len() >= 40, "{}", rows.len());
+        for row in rows {
+            let mut raw = row["path"].as_str().unwrap().to_owned();
+            raw.push_str(&"a".repeat(row["pad"].as_u64().unwrap_or(0) as usize));
+            let word = match check_folder_text(&raw) {
+                Ok(path) => {
+                    assert_eq!(path.as_os_str(), raw.as_str(), "{raw:?}");
+                    "ok"
+                }
+                Err(Refusal::EmptyPath) => "empty",
+                Err(Refusal::PathTooLong) => "tooLong",
+                Err(Refusal::ControlCharacters) => "control",
+                Err(Refusal::NotAbsolute) => "notAbsolute",
+                Err(Refusal::NetworkPath) => "network",
+                Err(Refusal::ParentReference) => "parent",
+                Err(Refusal::DevicePath) => "device",
+                Err(other) => panic!("{raw:?}: {other:?}"),
+            };
+            assert_eq!(Some(word), row["want"].as_str(), "{raw:?}");
+        }
     }
 
     #[cfg(unix)]

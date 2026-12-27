@@ -44,7 +44,7 @@ const SCENARIO: &str = "v1";
 const WAIT: Duration = Duration::from_secs(60);
 
 const MAX_PATH_CHARS: usize = 1024;
-const MAX_STEPS: usize = 32;
+const MAX_STEPS: usize = 40;
 const MAX_ERRORS: usize = 20;
 const MAX_NAME_CHARS: usize = 40;
 const MAX_DETAIL_CHARS: usize = 1000;
@@ -355,6 +355,17 @@ pub fn smoke_close(window: tauri::WebviewWindow) -> Result<(), String> {
     window.close().map_err(|e| e.to_string())
 }
 
+/// Whether `.626labs/agent` is in this run's home folder. The script gives
+/// the run a temporary home, and only the Agent makes that folder.
+#[cfg(unix)]
+#[tauri::command]
+pub fn smoke_agent_folder() -> Result<bool, String> {
+    run().ok_or("This is not a smoke run.")?;
+    let home = std::env::var_os("HOME").ok_or("The run has no home folder.")?;
+    let folder = pipe::transport::folder_in(Path::new(&home));
+    Ok(std::fs::symlink_metadata(folder).is_ok())
+}
+
 /// Ends a smoke run whose window never sends a result.
 pub fn watch(app: AppHandle) {
     let Some(run) = run() else {
@@ -461,6 +472,45 @@ mod tests {
             "pubfnsmoke_key(window:tauri::WebviewWindow,key:String)->Result<(),String>{smoke::full_only()?;"
         ));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The run puts a request in a bar and takes it back. It has no way to
+    /// approve one, to run one or to write to a shell.
+    #[test]
+    fn no_smoke_command_approves_a_request() {
+        let mac: String = include_str!("smoke_mac.rs").split_whitespace().collect();
+        let code = &mac[..mac.find("modtests{").expect("the tests")];
+        for word in [
+            "approval_decide",
+            ".decide(",
+            "decide_and_send",
+            "on_run_approved",
+            "on_phone_decision",
+            "Message::RunApproved",
+            "Message::PhoneDecision",
+            "Message::Decision",
+            "send_line",
+            "sessions.write",
+            "Sessions>().write",
+            "pty_write",
+        ] {
+            assert!(!code.contains(word), "{word}");
+        }
+        // The two uses of the tabs: one reads a process number, one opens a
+        // result tab's shell and writes nothing to it.
+        assert_eq!(code.matches("Sessions>()").count(), 2);
+        assert!(code.contains("app.state::<Sessions>().smoke_pid(tab)"));
+        assert!(code.contains(
+            "letspawned=app.state::<Sessions>().spawn_with(app.clone(),\
+             Some(folder.to_string_lossy().into_owned()),Some(shell.to_owned()),&args,\
+             Some(init),80,24,)?;Ok(ResultTab{spawned,nonce})}"
+        ));
+        // The two messages it stands in with.
+        assert_eq!(code.matches("agent_link::smoke_deliver(").count(), 2);
+        assert_eq!(code.matches("pipe::Message::").count(), 2);
+        assert!(code.contains("pipe::Message::Propose{"));
+        assert!(code.contains("pipe::Message::Withdraw{"));
+        assert!(!include_str!("../ui/smoke.js").contains("approval_decide"));
     }
 
     #[test]
@@ -570,7 +620,7 @@ mod tests {
             (0..50).map(|i| i.to_string()).collect(),
             false,
         );
-        assert_eq!((long.steps.len(), long.errors.len()), (32, 20));
+        assert_eq!((long.steps.len(), long.errors.len()), (40, 20));
         assert_eq!(long.steps[0].name.len(), 40);
         let _ = std::fs::remove_dir_all(&dir);
     }

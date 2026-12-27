@@ -574,6 +574,215 @@
     return n === 1 ? passed("1") : failed(String(n));
   }
 
+  // ---- An approval tab (approval.rs). Rust stands in for the Agent with
+  // one request for a fixed line (smoke_mac.rs). No step approves it, and no
+  // command of the run can: what an approval writes is proven on a real pty.
+
+  var REQUEST_LINE = "printf 'approve-%s\\n' 626";
+  // The output of that line, and the start of the line itself: neither may
+  // show in its tab.
+  var NEVER = "approve-";
+  var asked = null; // the request's tab
+
+  function clean(tab) {
+    return rows(tab.term).join("\n").indexOf(NEVER) === -1;
+  }
+
+  // The bar is there with the line and the folder, the shell is at its prompt
+  // with nothing typed, and no button has the focus.
+  function approvalBarStep() {
+    if (!window.Keys.isMac()) return skipped("for macOS");
+    var before = page.tabs().slice();
+    return invoke("smoke_propose").then(function (folder) {
+      return newSince(before).then(function (tab) {
+        if (!tab || !tab.bar) return failed("no approval tab in 15 s");
+        asked = tab;
+        var term = tab.term;
+        return until(function () {
+          return rows(term).some(function (l) {
+            return l.indexOf("smoke$") === 0;
+          });
+        }, 10000)
+          .then(function (prompt) {
+            return prompt && pause(500).then(function () {
+              return true;
+            });
+          })
+          .then(function (prompt) {
+            if (!prompt) return failed("no prompt. Last lines: " + tail(term));
+            return invoke("smoke_request").then(function (request) {
+              var bar = tab.bar.el;
+              var line = bar.querySelector(".ap-cmd").textContent;
+              var where = bar.querySelector(".ap-where").textContent;
+              var buttons = tab.bar.buttons.map(function (b) {
+                return b.textContent;
+              });
+              if (line !== REQUEST_LINE) return failed("the bar shows " + JSON.stringify(line));
+              if (where !== "in " + folder) return failed("the bar names " + JSON.stringify(where));
+              if (buttons.join() !== "Approve once,Deny") return failed("buttons " + buttons);
+              if (request.state !== "proposed") return failed("state " + request.state);
+              if (request.shell !== "zsh" && request.shell !== "bash") return failed("shell " + request.shell);
+              if (!clean(tab)) return failed("the tab holds the line. Last lines: " + tail(term));
+              if (document.activeElement !== bar) return failed("the focus is not on the bar");
+              if (bar.querySelector("[autofocus]")) return failed("a button has autofocus");
+              return passed(
+                "bar shows " + line + " in the first tab's folder; shell " + request.shell +
+                  "; nothing of it in the tab; the focus is on the bar, not on a button"
+              );
+            });
+          });
+      });
+    });
+  }
+
+  // A script's click and keys on the bar. A trusted click would disable the
+  // buttons and say that no Agent is connected, so this sees a lost guard.
+  function approvalScriptedClickStep() {
+    if (!window.Keys.isMac()) return skipped("for macOS");
+    if (!asked) return failed("no approval tab");
+    var bar = asked.bar;
+    var approve = bar.buttons[0];
+    approve.click();
+    approve.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    ["Enter", " "].forEach(function (key) {
+      [bar.el, approve].forEach(function (on) {
+        on.dispatchEvent(new KeyboardEvent("keydown", { key: key, bubbles: true }));
+        on.dispatchEvent(new KeyboardEvent("keyup", { key: key, bubbles: true }));
+      });
+    });
+    return pause(500).then(function () {
+      return invoke("smoke_request").then(function (request) {
+        var off = bar.buttons.filter(function (b) {
+          return b.disabled;
+        }).length;
+        var status = bar.statusEl.textContent;
+        if (request.state !== "proposed" || off || status !== "") {
+          return failed("state " + request.state + ", " + off + " buttons off, status " + JSON.stringify(status));
+        }
+        if (!clean(asked)) return failed("the tab holds the line. Last lines: " + tail(asked.term));
+        return passed("click() and sent events did nothing: still proposed, buttons on, nothing in the tab");
+      });
+    });
+  }
+
+  // The Agent takes the request back: the bar ends and the tab closes by
+  // itself, as on Windows. The tab is read until then.
+  function approvalWithdrawStep() {
+    if (!window.Keys.isMac()) return skipped("for macOS");
+    if (!asked) return failed("no approval tab");
+    var tab = asked;
+    var bar = tab.bar;
+    var seen = false;
+    var last = "";
+    return invoke("smoke_withdraw").then(function () {
+      return until(function () {
+        return bar.state === "withdrawn";
+      }, 5000).then(function (ended) {
+        if (!ended) return failed("the bar did not end: " + bar.state);
+        var said = bar.statusEl.textContent;
+        var hidden = bar.buttonsEl.hidden;
+        return until(function () {
+          if (!tab.closed) {
+            seen = seen || !clean(tab);
+            last = bar.statusEl.textContent;
+          }
+          return tab.closed;
+        }, 12000).then(function (closed) {
+          return invoke("smoke_request").then(function (request) {
+            if (!closed) return failed("the tab did not close: " + last);
+            if (!hidden || request.state !== "withdrawn" || seen) {
+              return failed("buttons hidden " + hidden + ", state " + request.state + ", line seen " + seen);
+            }
+            return passed(
+              "bar said " + said + "; its buttons went; the tab closed by itself; nothing of the line was ever in it"
+            );
+          });
+        });
+      });
+    });
+  }
+
+  // ---- A result tab (shell_report/unix.rs). No request and no approval:
+  // the window types one harmless line itself and reads what the marks gave.
+  // The line prints a mark with no nonce and one with another nonce first.
+  var FORGED =
+    "printf '\\033]6262;D;;9\\007\\033]6262;D;%032d;9\\007' 0; printf 'result-%s\\n' 626\r";
+
+  function resultStep() {
+    if (!window.Keys.isMac()) return skipped("for macOS");
+    return invoke("smoke_result_tab").then(function (made) {
+      var tab = page.newTab(made.folder, { adopt: made.id, nonce: made.nonce, host: made.host });
+      var term = tab.term;
+      return until(function () {
+        return rows(term).some(function (l) {
+          return l.indexOf("smoke$") === 0;
+        });
+      }, 10000)
+        .then(function (prompt) {
+          if (!prompt) return null;
+          return invoke("pty_write", { id: tab.id, data: FORGED }).then(function () {
+            return until(function () {
+              return tab.result;
+            }, 10000);
+          });
+        })
+        .then(function (result) {
+          var last = tail(term);
+          page.closeTab(tab);
+          if (!result) return failed("no result. Last lines: " + last);
+          var output = result.output.trim();
+          if (result.exitCode !== 0 || output !== "result-626") {
+            return failed("exit " + result.exitCode + ", output " + JSON.stringify(output));
+          }
+          return passed("exit 0, output result-626; the forged marks did nothing");
+        });
+    });
+  }
+
+  // ---- A closed Claude tab (resume.rs). Rust puts one in the list in
+  // memory. No step resumes it: that takes a person's click.
+
+  function resumeListStep() {
+    if (!window.Keys.isMac()) return skipped("for macOS");
+    return invoke("smoke_closed_session").then(function (folder) {
+      var button = document.getElementById("closed-tabs");
+      var list = document.getElementById("closed-list");
+      function row() {
+        return list.querySelector(".closed-row");
+      }
+      page.refreshClosed();
+      return until(row, 5000).then(function (came) {
+        if (!came) return failed("no entry in the list");
+        button.click();
+        var name = row().querySelector(".closed-name").textContent;
+        var meta = row().querySelector(".closed-meta").textContent;
+        var resume = row().querySelector("button");
+        var said = row().textContent + button.textContent;
+        var folderName = lastPart(folder);
+        if (name !== "Smoke session" || meta.indexOf(folderName + " ") !== 0) {
+          return failed("the entry shows " + JSON.stringify(name) + ", " + JSON.stringify(meta));
+        }
+        if (said.indexOf("/") !== -1) return failed("the entry shows a path: " + said);
+        if (resume.textContent !== "Resume") return failed("the button says " + resume.textContent);
+        var tabs = page.tabs().length;
+        resume.click();
+        resume.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+        return pause(1500).then(function () {
+          var after = page.tabs().length;
+          var kept = !!row() && row().contains(resume) && !resume.disabled;
+          button.click();
+          // Takes the entry out again, for the steps that follow.
+          row().querySelector(".closed-forget").click();
+          if (after !== tabs) return failed("a scripted click opened a tab");
+          if (!kept) return failed("the entry went, or its button is off");
+          return passed(
+            "Smoke session in " + folderName + ", no path; a scripted click opened no tab and kept the entry"
+          );
+        });
+      });
+    });
+  }
+
   // ---- The window's keys (keys.js).
 
   // One row: the event's type, its modifiers (c Ctrl, s Shift, a Alt,
@@ -592,6 +801,7 @@
       "keydown as ArrowLeft -", "keydown ca ArrowLeft -", "keydown m t -", "keydown m c -",
       "keydown m v -", "keydown - Tab -", "keyup c v -", "keypress c c -",
       "mouseup c - open-path", "mouseup cs - open-path", "mouseup m - -", "mouseup - - -",
+      "keydown - Enter -", "keydown c Enter -", "keydown m Enter -",
     ],
     macos: [
       "keydown m t new", "keydown m w close", "keydown c Tab next", "keydown cs Tab prev",
@@ -603,6 +813,7 @@
       "keydown ma c -", "keydown mc c -", "keydown m k -", "keydown m f -", "keydown m q -",
       "keydown ms w -", "keydown ms c -", "keydown m Tab -", "keyup m v -",
       "mouseup m - open-path", "mouseup c - -", "mouseup - - -",
+      "keydown - Enter -", "keydown c Enter -", "keydown m Enter -",
     ],
   };
 
@@ -642,6 +853,59 @@
   function bundleStep() {
     if (!window.Keys.isMac()) return skipped("for macOS");
     return invoke("smoke_bundle").then(passed);
+  }
+
+  // Which Terminal this is (connected.rs), and whether the window agrees. A
+  // plain one holds no link, no list of closed tabs, and no word of the
+  // parts it does not have, in its text or in a tooltip.
+  var alone = false;
+  var WORDS = /\b(agents?|lab|approvals?|recipes?|enroll(ed)?|connect(ed)?)\b/i;
+  function aloneStep() {
+    return invoke("connected_terminal").then(function (yes) {
+      alone = yes === false;
+      function there(id) {
+        return document.getElementById(id) !== null;
+      }
+      return until(function () {
+        return alone ? !there("closed-tabs") : there("link");
+      }, 5000).then(function (ready) {
+        if (!alone) {
+          return ready && there("closed-tabs")
+            ? passed("connected; the link element is there")
+            : failed("connected, but the link element or the Resume control is missing");
+        }
+        var said = [document.body.innerText];
+        document.querySelectorAll("[title], [aria-label]").forEach(function (el) {
+          said.push(el.getAttribute("title") || "", el.getAttribute("aria-label") || "");
+        });
+        var hit = WORDS.exec(said.join("\n"));
+        if (there("link")) return failed("alone, but a link element is there");
+        if (there("closed-tabs") || there("closed-panel")) return failed("alone, but the Resume control is there");
+        if (hit) return failed("alone, but the window says " + JSON.stringify(hit[0]));
+        return passed("alone; no link element; no Resume control; none of the words in its text, titles or labels");
+      });
+    });
+  }
+  // A step of the parts that a plain terminal does not have.
+  function connectedOnly(part) {
+    return function () {
+      return alone ? skipped("alone") : part();
+    };
+  }
+
+  // The link to the Agent. No Agent runs in a smoke run, so the link is
+  // down, and the Terminal made no Agent folder.
+  function agentLinkStep() {
+    if (!window.Keys.isMac()) return skipped("for macOS");
+    return invoke("agent_link_status").then(function (up) {
+      if (up) return failed("the link to an Agent is up");
+      return invoke("smoke_agent_folder").then(function (there) {
+        if (there) return failed("an Agent folder is in the home folder");
+        return invoke("smoke_agent_path").then(function (where) {
+          return passed("link down; no Agent folder; " + where);
+        });
+      });
+    });
   }
 
   function cellStep(tab) {
@@ -918,6 +1182,9 @@
         return step("bundle", bundleStep);
       })
       .then(function () {
+        return step("alone", aloneStep);
+      })
+      .then(function () {
         return step("keys", keysStep);
       })
       .then(function () {
@@ -997,7 +1264,25 @@
         return step("quote", onFirst(unixDocs(quoteStep)));
       })
       .then(function () {
+        return step("agent-link", connectedOnly(agentLinkStep));
+      })
+      .then(function () {
         return step("second-tab", onFirst(secondTabStep));
+      })
+      .then(function () {
+        return step("approval-bar", connectedOnly(onFirst(approvalBarStep)));
+      })
+      .then(function () {
+        return step("approval-scripted-click", connectedOnly(onFirst(approvalScriptedClickStep)));
+      })
+      .then(function () {
+        return step("approval-withdraw", connectedOnly(onFirst(approvalWithdrawStep)));
+      })
+      .then(function () {
+        return step("result-marks", connectedOnly(onFirst(resultStep)));
+      })
+      .then(function () {
+        return step("resume-list", connectedOnly(onFirst(resumeListStep)));
       })
       .then(function () {
         return step("tab-count", onFirst(countStep));

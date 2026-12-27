@@ -317,10 +317,12 @@
   }
 
   // ---- The result of a recipe that sends it back. The shell of such a tab
-  // leaves two marks as its title for a moment (shell_report.rs): C when the
-  // command is about to run, D when the next prompt comes, each with the
-  // cursor's place. The text between them is read from the xterm buffer, so
-  // it is what a person sees. Rust decides whether anything is sent.
+  // leaves two marks: C when the command is about to run, D when the next
+  // prompt comes. The text between them is read from the xterm buffer, so it
+  // is what a person sees. Rust decides whether anything is sent. PowerShell
+  // leaves a mark as its title for a moment, with the cursor's place
+  // (shell_report.rs). zsh and bash on macOS send OSC 6262, which a Unix pty
+  // keeps in its place (shell_report/unix.rs).
   var MARK =
     /6262;(?:(C)|(D));([0-9a-f]{32})(?:;(-?\d{1,10}))?;(\d{1,5});(\d{1,5})$/;
 
@@ -373,7 +375,19 @@
       var inPlace =
         buf.cursorY === Number(m[5]) &&
         Math.min(buf.cursorX, term.cols - 1) === Number(m[6]);
-      if (m[1]) {
+      mark(m[1], m[3], m[4], inPlace);
+      return true;
+    }
+    // A mark with no nonce or another one is dropped here. An OSC that we do
+    // not know is never drawn.
+    function onOsc(data) {
+      var m = /^(?:(C)|(D));([0-9a-f]{32})(?:;(\d{1,3}))?$/.exec(data);
+      if (m && m[3] === nonce) mark(m[1], m[3], m[4], true);
+      return true;
+    }
+    function mark(began, sent, code, inPlace) {
+      var buf = term.buffer.active;
+      if (began) {
         // Only the first command in this tab is the approved one.
         if (start === null) {
           start = {
@@ -383,17 +397,22 @@
         }
       } else if (start !== null && !done) {
         done = true;
-        var text = inPlace && m[4] !== undefined ? finishedText(term, start) : null;
+        var text = inPlace && code !== undefined ? finishedText(term, start) : null;
         if (text !== null) {
+          // The smoke run reads this (smoke.js).
+          tab.result = { exitCode: Number(code), output: text };
           invoke("run_finished", {
             tab: tab.id,
-            nonce: m[3],
-            exitCode: Number(m[4]),
+            nonce: sent,
+            exitCode: Number(code),
             output: text,
           }).catch(function () {});
         }
       }
-      return true;
+    }
+    if (window.Keys.isMac()) {
+      term.parser.registerOscHandler(6262, onOsc);
+      return;
     }
     // 0 sets the title and the icon name, 2 the title alone.
     term.parser.registerOscHandler(0, onTitle);
@@ -991,16 +1010,6 @@
     listening.push(listen(name, fn));
   }
 
-  on("approval-open", function (event) {
-    var p = event.payload;
-    newTab(p.folder, { adopt: p.tab, bar: p.bar, nonce: p.nonce, host: p.host });
-  });
-
-  on("approval-state", function (event) {
-    var tab = tabForBar(event.payload.id);
-    if (tab) applyView(tab, event.payload);
-  });
-
   function markExited(tab) {
     tab.exited = true;
     showProgress(tab, null);
@@ -1032,22 +1041,6 @@
     if (tab !== active) activate(tab);
     window.DocPanel.open(tab, p.path, null);
   });
-
-  var link = document.getElementById("link");
-  var linkLabel = document.getElementById("link-label");
-  function setLink(connected) {
-    link.className = connected ? "link on" : "link";
-    var text = connected ? "Agent connected" : "Agent not connected";
-    link.setAttribute("title", text);
-    linkLabel.textContent = text;
-  }
-  setLink(false);
-  on("agent-link", function (event) {
-    setLink(!!event.payload.connected);
-  });
-  invoke("agent_link_status").then(setLink, function () {});
-  // Other Agent messages are ignored for now; proposals never reach here.
-  on("agent-message", function () {});
 
   on("terminal-notice", function (event) {
     showNotice(event.payload.message);
@@ -1121,7 +1114,9 @@
     forget.className = "closed-forget";
     forget.textContent = "Forget";
     forget.setAttribute("aria-label", "Forget " + name.textContent);
-    resume.addEventListener("click", function () {
+    // It writes a command with no approval bar: a person's click only.
+    resume.addEventListener("click", function (e) {
+      if (!e.isTrusted) return;
       resume.disabled = true;
       forget.disabled = true;
       invoke("tab_resume", { id: v.id }).then(
@@ -1148,6 +1143,7 @@
   }
 
   function refreshClosed() {
+    if (!isConnected) return;
     var seq = ++closedSeq;
     invoke("resumable").then(function (list) {
       if (seq !== closedSeq) return;
@@ -1161,6 +1157,54 @@
       });
     });
   }
+
+  // ---- What only a connected Terminal has: the link in the title bar, the
+  // approval bar and the list of closed tabs. Rust says which this is
+  // (connected.rs). A plain terminal listens for none of it and holds none
+  // of its elements.
+  var isConnected = false;
+  function connectedParts() {
+    isConnected = true;
+    var template = document.getElementById("link-template");
+    document.querySelector("header.bar").appendChild(template.content.cloneNode(true));
+    var link = document.getElementById("link");
+    var linkLabel = document.getElementById("link-label");
+    function setLink(connected) {
+      link.className = connected ? "link on" : "link";
+      var text = connected ? "Agent connected" : "Agent not connected";
+      link.setAttribute("title", text);
+      linkLabel.textContent = text;
+    }
+    setLink(false);
+    var heard = [
+      listen("approval-open", function (event) {
+        var p = event.payload;
+        newTab(p.folder, { adopt: p.tab, bar: p.bar, nonce: p.nonce, host: p.host });
+      }),
+      listen("approval-state", function (event) {
+        var tab = tabForBar(event.payload.id);
+        if (tab) applyView(tab, event.payload);
+      }),
+      listen("agent-link", function (event) {
+        setLink(!!event.payload.connected);
+      }),
+      // Other Agent messages are ignored for now; proposals never reach here.
+      listen("agent-message", function () {}),
+    ];
+    invoke("agent_link_status").then(setLink, function () {});
+    refreshClosed();
+    return Promise.all(heard);
+  }
+  function plainParts() {
+    closedBtn.remove();
+    closedPanel.remove();
+  }
+  listening.push(
+    invoke("connected_terminal").then(function (yes) {
+      if (yes === true) return connectedParts();
+      plainParts();
+    })
+  );
 
   closedBtn.addEventListener("click", function () {
     setClosedOpen(closedPanel.hidden);
@@ -1176,7 +1220,6 @@
       closedBtn.focus();
     }
   });
-  refreshClosed();
 
   window.DocPanel.init({
     invoke: invoke,
@@ -1346,10 +1389,12 @@
     tabs: function () {
       return tabs;
     },
-    newTab: function () {
-      return newTab(null);
+    // `opts` adopts a shell that Rust opened, as for an approval tab.
+    newTab: function (folder, opts) {
+      return newTab(folder || null, opts);
     },
     closeTab: closeTab,
+    refreshClosed: refreshClosed,
     faces: faces,
   });
 

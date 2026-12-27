@@ -113,8 +113,27 @@
     if (moved && v.state !== 'idle') el('ph-pair').scrollIntoView({ block: 'start' });
   }
 
+  var LOCAL = 'This machine is local only, so phone pairing is off: a phone answers through the Lab.';
+
+  // The lane holds for the life of the Agent, so nothing here comes back.
+  function showLocal() {
+    el('ph-local').textContent = LOCAL;
+    el('ph-local').hidden = false;
+    ['ph-add', 'ph-remove-all', 'ph-none', 'ph-damaged', 'ph-pair'].forEach(function (id) {
+      el(id).hidden = true;
+    });
+    el('ph-list').textContent = '';
+  }
+
   function refresh() {
     if (window.location.hash !== '#phones') { wipeQr(); return; }
+    invoke('lane_status').then(function (l) {
+      if (l.state !== 'lab') { showLocal(); return; }
+      showPhones();
+    }, function () {});
+  }
+
+  function showPhones() {
     invoke('phones_list').then(function (v) {
       var key = JSON.stringify(v);
       if (key === listKey) return;
