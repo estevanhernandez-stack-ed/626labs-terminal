@@ -28,7 +28,7 @@
 //! rename, never through a link. It is read only when it is a plain file of
 //! the user that nobody else may write, in a folder of the same kind.
 
-use super::{File, Record, Store, Word};
+use super::{File, Record, Store, Word, FLAGS};
 use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
@@ -36,13 +36,6 @@ use std::path::Path;
 /// What a shell acts on outside quotes. `#`, `~` and `^` are refused
 /// anywhere in a word: with `extendedglob` zsh reads each as a pattern.
 const ACTS: &[u8] = b";&|<>()$`\\{}*?[]!#~^";
-/// The options that are refused in any form but the two plain ones.
-const FLAGS: [&str; 4] = [
-    "--session-id",
-    "--permission-mode",
-    "--dangerously",
-    "--allow-dangerously",
-];
 /// The most bytes read. Twenty records are far under this.
 const MAX_FILE_BYTES: u64 = 256 * 1024;
 const TEMP_TRIES: u32 = 8;
