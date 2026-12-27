@@ -173,11 +173,13 @@ pub struct LaneMenu {
     pub on: bool,
 }
 
-/// The menu's words for each state. The Status view takes the same ones.
+/// The menu's words for each state. The Status view takes the same switch,
+/// and the same state line but for the local lane (`wall.rs`). The switch
+/// says only what it does: the state line and the question say the rest.
 pub fn lane_menu(shown: Shown) -> LaneMenu {
-    const DOWN: &str = "Take the wall down (connect to the Lab)…";
+    const DOWN: &str = "Take the wall down…";
     let (state, switch, on) = match shown {
-        Shown::Lab => ("Lab connection: on", "Put the wall up (local only)", true),
+        Shown::Lab => ("Lab connection: on", "Put the wall up", true),
         Shown::Local => ("Wall up: local only", DOWN, true),
         Shown::Ask => ("Not connected yet", "Choose in Status…", true),
         Shown::Damaged => ("Wall up: local only (lane file damaged)", DOWN, false),
@@ -227,7 +229,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let update = MenuItem::with_id(
         app,
         updater::UPDATE_ID,
-        updater::UP_TO_DATE,
+        updater::idle_label(),
         false,
         None::<&str>,
     )?;
@@ -376,14 +378,9 @@ mod tests {
 
     #[test]
     fn the_lane_items_say_each_of_the_four_states() {
-        let down = "Take the wall down (connect to the Lab)…";
+        let down = "Take the wall down…";
         for (shown, state, switch, on) in [
-            (
-                Shown::Lab,
-                "Lab connection: on",
-                "Put the wall up (local only)",
-                true,
-            ),
+            (Shown::Lab, "Lab connection: on", "Put the wall up", true),
             (Shown::Local, "Wall up: local only", down, true),
             (Shown::Ask, "Not connected yet", "Choose in Status…", true),
             (

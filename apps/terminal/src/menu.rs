@@ -14,7 +14,7 @@
 //! Agent", enabled while the link is down. It is a native item: no command
 //! of the window reaches it, and a smoke run refuses it.
 
-use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::menu::{IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Manager, Wry};
 
 const QUIT: &str = "quit";
@@ -46,32 +46,39 @@ fn smoke_run() -> bool {
 
 pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let name = app.package_info().name.clone();
-    let application = Submenu::with_items(
-        app,
-        &name,
-        true,
-        &[
-            &PredefinedMenuItem::about(app, None, None)?,
-            &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::hide(app, None)?,
-            &PredefinedMenuItem::hide_others(app, None)?,
-            &PredefinedMenuItem::show_all(app, None)?,
-            &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, QUIT, format!("Quit {name}"), true, Some("Cmd+Q"))?,
-        ],
-    )?;
-    if crate::connected::here() {
-        let start = MenuItem::with_id(
+    let about = PredefinedMenuItem::about(app, None, None)?;
+    let hide = PredefinedMenuItem::hide(app, None)?;
+    let hide_others = PredefinedMenuItem::hide_others(app, None)?;
+    let show_all = PredefinedMenuItem::show_all(app, None)?;
+    let quit = MenuItem::with_id(app, QUIT, format!("Quit {name}"), true, Some("Cmd+Q"))?;
+    let lines = [
+        PredefinedMenuItem::separator(app)?,
+        PredefinedMenuItem::separator(app)?,
+        PredefinedMenuItem::separator(app)?,
+    ];
+    let start = if crate::connected::here() {
+        Some(MenuItem::with_id(
             app,
             START_AGENT,
             "Start the Agent",
             crate::connected::start_item_enabled(false),
             None::<&str>,
-        )?;
-        // Above Quit, after the last separator.
-        let at = application.items()?.len() - 1;
-        application.insert(&start, at)?;
-        application.insert(&PredefinedMenuItem::separator(app)?, at + 1)?;
+        )?)
+    } else {
+        None
+    };
+    let mut items: Vec<&dyn IsMenuItem<Wry>> =
+        vec![&about, &lines[0], &hide, &hide_others, &show_all, &lines[1]];
+    // Above Quit, after the last separator. The item is in the list that
+    // makes the submenu: an item put into the submenu afterwards let a real
+    // open event bring a quiet smoke run to the front.
+    if let Some(start) = &start {
+        items.push(start);
+        items.push(&lines[2]);
+    }
+    items.push(&quit);
+    let application = Submenu::with_items(app, &name, true, &items)?;
+    if let Some(start) = start {
         app.manage(StartItem(start));
     }
     let edit = Submenu::with_items(

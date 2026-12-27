@@ -824,7 +824,7 @@ wait
         let helper = s
             ._dir
             .path()
-            .join("626 Labs Terminal.app/Contents/Helpers/626 Labs Agent.app/Contents/MacOS");
+            .join("Terminal 626.app/Contents/Helpers/626 Labs Agent.app/Contents/MacOS");
         fs::create_dir_all(&helper).unwrap();
         let hook = helper.join("agent");
         let me = std::env::current_exe().unwrap();

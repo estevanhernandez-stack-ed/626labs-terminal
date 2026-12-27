@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds "626 Labs Terminal.app" for this Mac's architecture and checks it.
+# Builds "Terminal 626.app" for this Mac's architecture and checks it.
 # The Agent is a helper app inside it:
 # Contents/Helpers/626 Labs Agent.app. The pipe's layout rule
 # (crates/pipe/src/unix.rs) looks for it there.
@@ -20,6 +20,10 @@
 # hoc, under the hardened runtime: it is for local use. Nothing is uploaded,
 # notarized or installed. The debug bundle is for the smoke run
 # (scripts/smoke-mac.sh --bundle).
+#
+# The release job alone signs with a certificate (scripts/release-mac.sh): it
+# sets SIGN_APP_IDENTITY to the name of a Developer ID Application identity,
+# and SIGN_KEYCHAIN to the keychain that holds it. A release build only.
 #
 # custom-protocol makes Tauri serve the ui/ files that are inside the program
 # (what the Tauri CLI turns on for a production build, and what
@@ -77,10 +81,10 @@ esac
 
 # Only this script's own bundle and iconset are removed. Each removal spells
 # out a fixed end of the path, and an empty part stops the script.
-app="${target:?}/${kind:?}/626 Labs Terminal.app"
+app="${target:?}/${kind:?}/Terminal 626.app"
 helper="$app/Contents/Helpers/626 Labs Agent.app"
 iconset="${target:?}/${kind:?}/bundle.iconset"
-rm -rf "${target:?}/${kind:?}/626 Labs Terminal.app" "${target:?}/${kind:?}/bundle.iconset"
+rm -rf "${target:?}/${kind:?}/Terminal 626.app" "${target:?}/${kind:?}/bundle.iconset"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
 bin="$app/Contents/MacOS/terminal"
@@ -117,13 +121,23 @@ if [ "$with_agent" = 1 ]; then
   make_icon apps/agent/icons/icon.png "$helper/Contents/Resources/agent.icns"
 fi
 
+# Who signs: "-" is ad hoc. A certificate also gets Apple's time stamp, which
+# the notary service asks for.
+identity="${SIGN_APP_IDENTITY:--}"
+sign_args=(--force --sign "$identity" --options runtime)
+if [ "$identity" != - ]; then
+  [ "$profile" = release ] || fail "a debug bundle is signed ad hoc: unset SIGN_APP_IDENTITY."
+  sign_args+=(--timestamp)
+  [ -z "${SIGN_KEYCHAIN:-}" ] || sign_args+=(--keychain "$SIGN_KEYCHAIN")
+fi
+
 # Inside out: the helper first, then the app that holds it. Never --deep for
 # signing: each gets its own entitlements.
 if [ "$with_agent" = 1 ]; then
-  codesign --force --sign - --options runtime \
+  codesign "${sign_args[@]}" \
     --entitlements packaging/mac/agent.entitlements "$helper"
 fi
-codesign --force --sign - --options runtime \
+codesign "${sign_args[@]}" \
   --entitlements packaging/mac/terminal.entitlements "$app"
 
 # The checks of the finished bundle. CI runs this script, so they run there.
@@ -217,6 +231,14 @@ check_signature() {
   echo "build-mac: entitlements in the signature: ${entitlements:-none}"
   if grep -q '<key>' <<<"$entitlements"; then
     fail "the signature holds an entitlement."
+  fi
+  # A certificate: the first authority is the identity that was asked for,
+  # and the signature has Apple's time stamp.
+  if [ "$identity" != - ]; then
+    signature="$(codesign -d -vv "$1" 2>&1)"
+    [ "$(sed -n 's/^Authority=//p' <<<"$signature" | head -1)" = "$identity" ] ||
+      fail "$1 is not signed by $identity."
+    grep -q '^Timestamp=' <<<"$signature" || fail "$1 has no time stamp from Apple."
   fi
 }
 programs=("$bin")

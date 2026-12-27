@@ -1,6 +1,8 @@
 # 626 Labs Agent
 
-A small always-on app for Windows (in the tray) and macOS (in the menu bar) that holds an outbound connection to the Lab and runs a few safe actions on the machine: show a notification, ask a question, show a report, open a file in an allowed folder, and open a terminal at a folder. With the 626 Labs Terminal, it also runs a command or a recipe, but only after you approve it at the machine or on your phone. It never listens on a network port. Built with Tauri 2.
+A small always-on app for Windows (in the tray) and macOS (in the menu bar) that holds an outbound connection to the Lab and runs a few safe actions on the machine: show a notification, ask a question, show a report, open a file in an allowed folder, and open a terminal at a folder. With Terminal 626, it also runs a command or a recipe, but only after you approve it at the machine or on your phone. It never listens on a network port. Built with Tauri 2.
+
+**Terminal 626** is the terminal window of this repo. It runs alone as a plain terminal. With the Agent installed, it is the connected one. Its name was 626 Labs Terminal up to version 0.16.0.
 
 On macOS, you build it from source. It is not yet signed or released.
 
@@ -40,7 +42,7 @@ bash scripts/build-mac.sh
 bash scripts/smoke-mac.sh
 ```
 
-`scripts/build-mac.sh` makes `626 Labs Terminal.app` in `target/package-mac/`. It does not open or install it. `scripts/smoke-mac.sh` builds the debug Terminal and shows its window for a few seconds with a temporary `HOME`. It does not come to the front, press a key or use the clipboard. Close a Terminal that is already open first. With `--full`, it takes the keyboard and the clipboard for a few seconds.
+`scripts/build-mac.sh` makes `Terminal 626.app` in `target/package-mac/`. It does not open or install it. `scripts/smoke-mac.sh` builds the debug Terminal and shows its window for a few seconds with a temporary `HOME`. It does not come to the front, press a key or use the clipboard. Close a Terminal that is already open first. With `--full`, it takes the keyboard and the clipboard for a few seconds.
 
 See `CLAUDE.md` for the ground rules.
 

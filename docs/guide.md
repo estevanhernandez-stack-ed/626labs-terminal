@@ -33,11 +33,11 @@ No command from the Lab runs without your approval: at the bar, on the phone, or
 
 **Status** then reads "Enrolled as" and the name.
 
-The Agent looks for an update 2 minutes after it starts, then every 6 hours. An update installs when the Agent next starts, or from the tray item **Restart to install**.
+The Agent looks for an update 2 minutes after it starts, then every 6 hours. An update installs when the Agent next starts, or from the tray item **Restart to install**. A copy that cannot update itself says **Updates: off for this copy** in that place: a build from source, or an app copied by hand without the package.
 
 ### On macOS
 
-No download is published yet: build the app from the source and install it by hand. The Agent is a helper app inside **626 Labs Terminal**.
+No download is published yet: build the app from the source and install it by hand. The Agent is a helper app inside **Terminal 626**.
 
 The macOS build was made on one Mac and is not complete as a product. No release build of it was run and nothing was installed from it. [mac-parity.md](mac-parity.md) says what is proven, what was not checked and how to check it.
 
@@ -49,10 +49,10 @@ The macOS build was made on one Mac and is not complete as a product. No release
 
 **Build and install:**
 
-1. On a work machine, set the work lane first (section 9).
+1. On a machine that you also use for an employer's work, set the work lane first (section 9).
 2. Run `bash scripts/build-mac.sh`. The app is in `target/package-mac/`, for this Mac's processor only.
-3. Copy **626 Labs Terminal.app** to `/Applications` or to `~/Applications`.
-4. Start the Agent once: `open "/Applications/626 Labs Terminal.app/Contents/Helpers/626 Labs Agent.app"`. It shows in the menu bar.
+3. Copy **Terminal 626.app** to `/Applications` or to `~/Applications`.
+4. Start the Agent once: `open "/Applications/Terminal 626.app/Contents/Helpers/626 Labs Agent.app"`. It shows in the menu bar.
 
 The Agent then starts at each login. It writes its login item only when it runs from one of those two folders. A copy built this way does not update itself.
 
@@ -63,7 +63,7 @@ For a plain terminal with no Agent, run `bash scripts/build-mac.sh --terminal-on
 #### First run
 
 - A Mac with no lane file and no machine record asks once in **Status**: **Keep this Mac local** or **Connect this Mac to the Lab**. Until you answer, the Mac is local.
-- Choose local on any machine that belongs to an employer.
+- Choose local on a machine where an employer's work is under way. You can take the wall down later (section 9).
 - A choice of the Lab starts with the next start of the Agent. Then enroll as on Windows.
 - A new Mac allows no folder. Add your folders in **Settings**.
 
@@ -98,7 +98,7 @@ macOS has no **Open in 626 Terminal** right-click entry. Use one of these:
 
 - Drop a folder or a Markdown file on the Terminal's Dock icon.
 - Choose **Open With** on the folder or the file.
-- Run `open -a "626 Labs Terminal" <folder or file>`.
+- Run `open -a "Terminal 626" <folder or file>`.
 
 A folder opens a tab there. A Markdown file opens a tab at its folder with the file in the panel. One action opens 8 items at most. A network folder is refused. The Terminal is never the default app for these.
 
@@ -132,7 +132,7 @@ No notification was posted while this was built. Check them by hand (the steps a
 **Remove it.** Do this before you move the app to the Trash.
 
 1. Choose **Quit** in the Agent's menu bar item.
-2. Run `"/Applications/626 Labs Terminal.app/Contents/Helpers/626 Labs Agent.app/Contents/MacOS/agent" --uninstall-cleanup`. It removes the login item.
+2. Run `"/Applications/Terminal 626.app/Contents/Helpers/626 Labs Agent.app/Contents/MacOS/agent" --uninstall-cleanup`. It removes the login item.
 3. Move the app to the Trash.
 
 `~/.626labs` and the machine key in the Keychain stay, so a new install resumes. If you skip step 2, the login item points at a program that is gone: macOS cannot start it, and nothing else happens. Delete `~/Library/LaunchAgents/dev.626labs.agent.plist` to remove it.
@@ -325,11 +325,11 @@ If the Lab is down, nothing arrives and nothing runs.
 
 ## 9. Work lane
 
-A work machine is local only. The Agent on it never enrolls and never calls the Lab. This is for any machine that belongs to an employer: do not connect one.
+In the work lane a machine is local only. The Agent on it does not enroll and does not call the Lab. Use it on a machine that you also use for an employer's work, for as long as that work is under way.
 
 **What works:** Sessions, Reports, Recipes, Settings, Missed, the link to the Terminal, start at login and the update check. The update check asks GitHub for a new release, not the Lab. A release build on macOS in an Applications folder, packed with its update helper, contacts `api.github.com`, `github.com` and GitHub's download hosts under `githubusercontent.com`; it contacts no other host in this lane. A dev build and a copy elsewhere contact none. On macOS start at login begins with the next login.
 
-**What is off:** enrollment, the connection to the Lab, commands from the Lab, phone pairing and phone approval, and late answers. **Status** reads "Local only", and so does the tray or menu bar tooltip.
+**What is off:** enrollment, the connection to the Lab, commands from the Lab, phone pairing and phone approval, and late answers. **Status** reads "Wall up. The Agent sends nothing to the Lab.", and the tray or menu bar tooltip says that the machine is local only.
 
 ### The wall
 
@@ -337,8 +337,8 @@ The wall is the switch between the two lanes. The tray or menu bar menu shows wh
 
 | The menu says | The action under it |
 |---|---|
-| Lab connection: on | Put the wall up (local only) |
-| Wall up: local only | Take the wall down (connect to the Lab)… |
+| Lab connection: on | Put the wall up |
+| Wall up: local only | Take the wall down… |
 | Not connected yet | Choose in Status… |
 | Wall up: local only (lane file damaged) | The action is off |
 
@@ -346,7 +346,7 @@ The wall is the switch between the two lanes. The tray or menu bar menu shows wh
 
 **Put the wall up.** Click the action. With no session running, the Agent restarts at once. With sessions running, **Status** asks first, because they stop. After the click that writes the file, the Agent sends nothing more to the Lab. If it cannot start again, it quits, and the next start is local.
 
-**Take the wall down.** Click the action, then answer the question in **Status**. Do not connect a machine that belongs to an employer. The Agent restarts in the Lab lane. An enrolled machine connects as before, and another one shows **Enroll**. If the Agent cannot start again, it stays local: quit it and start it again.
+**Take the wall down.** Click the action, then answer the question in **Status**. Do it only when no employer's work is under way on this machine. The Agent restarts in the Lab lane. An enrolled machine connects as before, and another one shows **Enroll**. If the Agent cannot start again, it stays local: quit it and start it again.
 
 **What stops:** running sessions, and the connection. **What stays:** the machine record and its key. The switch does not remove, read or change them.
 

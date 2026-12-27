@@ -683,8 +683,8 @@ fn the_other_program_beside_it_outside_any_app() {
 #[test]
 fn the_other_program_of_the_same_bundle() {
     for app in [
-        "/Applications/626 Labs Terminal.app",
-        "/Users/someone/My Apps é/626 Labs Terminal.app",
+        "/Applications/Terminal 626.app",
+        "/Users/someone/My Apps é/Terminal 626.app",
     ] {
         let terminal = format!("{app}/Contents/MacOS/terminal");
         let agent = format!("{app}/Contents/Helpers/626 Labs Agent.app/Contents/MacOS/agent");
@@ -771,7 +771,7 @@ fn each_layout_on_disk_names_the_other_program() {
         std::fs::write(&file, "").unwrap();
         file
     };
-    let app = "Applications/626 Labs Terminal.app/Contents";
+    let app = "Applications/Terminal 626.app/Contents";
     let terminal = make(&format!("{app}/MacOS/terminal"));
     let agent = make(&format!(
         "{app}/Helpers/626 Labs Agent.app/Contents/MacOS/agent"
@@ -792,7 +792,7 @@ fn each_layout_on_disk_names_the_other_program() {
         terminal
     );
     std::os::unix::fs::symlink(root.join("Applications"), root.join("apps")).unwrap();
-    let through = root.join("apps/626 Labs Terminal.app/Contents/MacOS/terminal");
+    let through = root.join("apps/Terminal 626.app/Contents/MacOS/terminal");
     assert_eq!(sibling_from(&through, Role::Agent).unwrap(), agent);
     // A link that leads out of the bundle takes the bundle's answer with it.
     let outside = make("elsewhere/agent");
@@ -819,8 +819,8 @@ fn installed_is_a_bundle_in_one_of_the_two_applications_folders() {
     let home = Some(Path::new("/Users/someone"));
     let helper = "Contents/Helpers/626 Labs Agent.app/Contents/MacOS/agent";
     for app in [
-        "/Applications/626 Labs Terminal.app",
-        "/Users/someone/Applications/626 Labs Terminal.app",
+        "/Applications/Terminal 626.app",
+        "/Users/someone/Applications/Terminal 626.app",
     ] {
         for own in [
             format!("{app}/{helper}"),
@@ -832,12 +832,12 @@ fn installed_is_a_bundle_in_one_of_the_two_applications_folders() {
         }
     }
     for app in [
-        "/Users/someone/repo/target/package-mac/626 Labs Terminal.app",
-        "/Users/someone/Downloads/626 Labs Terminal.app",
-        "/private/var/folders/ab/cd/T/AppTranslocation/12AB/d/626 Labs Terminal.app",
-        "/Users/another/Applications/626 Labs Terminal.app",
-        "/ApplicationsX/626 Labs Terminal.app",
-        "/Applications/Folder.app/626 Labs Terminal.app",
+        "/Users/someone/repo/target/package-mac/Terminal 626.app",
+        "/Users/someone/Downloads/Terminal 626.app",
+        "/private/var/folders/ab/cd/T/AppTranslocation/12AB/d/Terminal 626.app",
+        "/Users/another/Applications/Terminal 626.app",
+        "/ApplicationsX/Terminal 626.app",
+        "/Applications/Folder.app/Terminal 626.app",
     ] {
         let own = format!("{app}/{helper}");
         assert_eq!(installed_bundle(Path::new(&own), home), None, "{own}");
