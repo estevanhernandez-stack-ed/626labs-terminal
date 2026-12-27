@@ -4,10 +4,16 @@
 fn main() {
     // Velopack runs its install, update and uninstall hooks first and exits
     // when the process was started for one. It must run before anything else.
+    // It also installs a downloaded update, but not at a helper's start: an
+    // install stops the Agent, every Terminal window and every session.
     #[cfg(windows)]
-    velopack::VelopackApp::build()
-        .on_before_uninstall_fast_callback(|_version| agent_lib::startup::remove_all())
-        .run();
+    {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        velopack::VelopackApp::build()
+            .on_before_uninstall_fast_callback(|_version| agent_lib::startup::remove_all())
+            .set_auto_apply_on_startup(agent_lib::updater::may_apply_at_start(&args))
+            .run();
+    }
     // macOS has no install or uninstall hooks. This installs a downloaded
     // update and runs before anything else too, only where the Agent updates
     // itself: never in a dev build.
