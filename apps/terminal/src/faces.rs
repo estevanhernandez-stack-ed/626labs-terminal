@@ -20,7 +20,8 @@
 //!
 //! The face can join characters into one sign (a ligature). The window
 //! draws none: a tab cannot join them, and the approval bar and the address
-//! question must show each character as it is.
+//! question must show each character as it is. The one exception is the
+//! code of a rendered Markdown file, which is for reading.
 //!
 //! This module holds no code. `letters.rs` holds the tests of the second
 //! bundled face.
@@ -96,18 +97,40 @@ mod tests {
         ));
     }
 
-    /// No ligature anywhere in the window. The rule is on every element:
-    /// a text box does not inherit it. The editor's own sheet turns
-    /// ligatures on for a line, so that rule is overridden by name.
+    /// No ligature in the window, but for the code of a rendered Markdown
+    /// file. The rule is on every element: a text box does not inherit
+    /// it. The editor's own sheet turns ligatures on for a line, so that
+    /// rule is overridden by name.
     #[test]
-    fn the_window_draws_no_ligature() {
+    fn the_window_draws_no_ligature_outside_rendered_code() {
         let css = include_str!("../ui/style.css");
         assert!(css.contains("\n* { font-variant-ligatures: none; }"));
         assert!(css.contains(
             "\n.cm-s-626.CodeMirror pre.CodeMirror-line, .cm-s-626.CodeMirror pre.CodeMirror-line-like { font-variant-ligatures: none; }"
         ));
-        assert_eq!(css.matches("font-variant-ligatures").count(), 2);
+        assert_eq!(css.matches("font-variant-ligatures").count(), 3);
         assert!(!css.contains("font-feature-settings"));
+        // The one rule that turns them on, and the one selector it has. A
+        // wider selector would reach the address beside a link, a
+        // diagram's source, the approval bar or the address question.
+        assert_eq!(
+            css.lines()
+                .filter(|l| l.contains("font-variant-ligatures") && !l.contains(": none;"))
+                .collect::<Vec<_>>(),
+            [".md code { font-variant-ligatures: normal; }"]
+        );
+        // It comes after the rule for every element, and it names a class,
+        // so it wins.
+        let every = css.find("\n* { font-variant-ligatures: none; }").unwrap();
+        let code = css
+            .find("\n.md code { font-variant-ligatures: normal; }")
+            .unwrap();
+        assert!(every < code);
+        // The renderer puts nothing inside a code element, so no child
+        // falls back to the rule for every element.
+        let renderer = include_str!("../../../crates/mdrender/src/lib.rs");
+        assert_eq!(renderer.matches("<code").count(), 1);
+        assert!(renderer.contains("<pre data-line=\\\"{line}\\\"><code>"));
         // The reason for the second rule. If the editor's sheet drops its
         // own, this fails and the override can go.
         let editor = include_str!("../ui/vendor/codemirror.css");
