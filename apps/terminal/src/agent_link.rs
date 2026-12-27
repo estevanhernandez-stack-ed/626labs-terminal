@@ -591,5 +591,13 @@ mod tests {
         assert!(js.contains("if(tab.bar&&tab.bar.pending)tab.bar.el.focus();elsetab.term.focus();"));
         // What the bar shows is the machine's own command, as text.
         assert!(js.contains("cmd.textContent=view.command;"));
+        // The marks are the machine's runs, each set as text: no markup.
+        assert!(js.contains(
+            "varmark=document.createElement(\"span\");mark.className=\"ap-odd\";\
+             mark.textContent=p.text;cmd.appendChild(mark);"
+        ));
+        assert!(js.contains("cmd.appendChild(document.createTextNode(p.text));"));
+        assert!(js.contains("if(odd){el.appendChild(div(\"ap-odd-note\","));
+        assert!(!js.contains("innerHTML"));
     }
 }
