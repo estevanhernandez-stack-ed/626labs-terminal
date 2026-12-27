@@ -98,6 +98,7 @@
       el('set-machine').textContent = enrolled
         ? 'Enrolled as ' + v.name + '.'
         : v.state === 'localOnly' ? 'Local only. See the Status view.'
+        : v.state === 'keyUnread' ? 'Enrolled, but the machine key could not be read. See the Status view.'
         : 'Not enrolled. Enroll from the Status view.';
       el('set-reset').hidden = !enrolled;
       if (!enrolled) { el('set-connection').textContent = ''; return; }

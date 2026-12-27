@@ -198,6 +198,11 @@ pub fn save_machine(home: &Path, record: &MachineRecord) -> io::Result<()> {
 /// Wipes the key from the key store and the saved machine id.
 pub fn reset(store: &dyn KeyStore, home: &Path) -> Result<(), String> {
     store.delete()?;
+    forget_machine(home)
+}
+
+/// Removes the saved machine id. A missing file is not an error.
+pub fn forget_machine(home: &Path) -> Result<(), String> {
     match fs::remove_file(home.join(MACHINE_FILE)) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -209,8 +214,7 @@ pub fn reset(store: &dyn KeyStore, home: &Path) -> Result<(), String> {
 /// between start and finish never leaves a code tied to a lost key.
 pub fn fresh_key(store: &dyn KeyStore) -> Result<MachineKey, String> {
     // Never over a key that could not be read: the enrolled machine would be
-    // lost. Windows has not had this check, and does not change here.
-    #[cfg(not(windows))]
+    // lost. Only a read that says "there is none" lets a new key in.
     store.load()?;
     let key = MachineKey::generate()?;
     store.save(&key)?;

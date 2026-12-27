@@ -12,6 +12,7 @@
     var text = el('enroll-text'), code = el('enroll-code'), help = el('enroll-help');
     var start = el('enroll-start'), reset = el('enroll-reset');
     code.hidden = true; help.hidden = true; start.hidden = true; reset.hidden = true;
+    start.textContent = 'Enroll this machine';
     // The wall's card already says that this machine is local.
     text.hidden = v.state === 'localOnly';
     switch (v.state) {
@@ -38,6 +39,14 @@
         break;
       case 'failed':
         text.textContent = 'Enrollment failed: ' + v.reason + '.';
+        start.hidden = false; reset.hidden = false;
+        break;
+      // The key is not known to be gone. "Try again" reads it once more and
+      // writes nothing. Only a reset removes it.
+      case 'keyUnread':
+        text.textContent = 'This machine is enrolled, but ' + v.reason +
+          '. Try again first: a reset removes the key for good.';
+        start.textContent = 'Try again';
         start.hidden = false; reset.hidden = false;
         break;
       case 'localOnly':

@@ -156,7 +156,8 @@ fn connect(app: &AppHandle, home: &Path) {
         return;
     }
     let Some(transport) = app.try_state::<lane::Line>().and_then(|l| l.open()) else {
-        tray::set_status(app, "Not enrolled");
+        let view = app.try_state::<Arc<EnrollFlow>>().map(|f| f.view());
+        tray::set_status(app, enroll_flow::tray_words(view.as_ref()));
         return;
     };
     let executor = executor_for(app);
