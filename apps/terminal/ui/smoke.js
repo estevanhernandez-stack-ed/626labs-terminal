@@ -739,6 +739,50 @@
     });
   }
 
+  // ---- A closed Claude tab (resume.rs). Rust puts one in the list in
+  // memory. No step resumes it: that takes a person's click.
+
+  function resumeListStep() {
+    if (!window.Keys.isMac()) return skipped("for macOS");
+    return invoke("smoke_closed_session").then(function (folder) {
+      var button = document.getElementById("closed-tabs");
+      var list = document.getElementById("closed-list");
+      function row() {
+        return list.querySelector(".closed-row");
+      }
+      page.refreshClosed();
+      return until(row, 5000).then(function (came) {
+        if (!came) return failed("no entry in the list");
+        button.click();
+        var name = row().querySelector(".closed-name").textContent;
+        var meta = row().querySelector(".closed-meta").textContent;
+        var resume = row().querySelector("button");
+        var said = row().textContent + button.textContent;
+        var folderName = lastPart(folder);
+        if (name !== "Smoke session" || meta.indexOf(folderName + " ") !== 0) {
+          return failed("the entry shows " + JSON.stringify(name) + ", " + JSON.stringify(meta));
+        }
+        if (said.indexOf("/") !== -1) return failed("the entry shows a path: " + said);
+        if (resume.textContent !== "Resume") return failed("the button says " + resume.textContent);
+        var tabs = page.tabs().length;
+        resume.click();
+        resume.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+        return pause(1500).then(function () {
+          var after = page.tabs().length;
+          var kept = !!row() && row().contains(resume) && !resume.disabled;
+          button.click();
+          // Takes the entry out again, for the steps that follow.
+          row().querySelector(".closed-forget").click();
+          if (after !== tabs) return failed("a scripted click opened a tab");
+          if (!kept) return failed("the entry went, or its button is off");
+          return passed(
+            "Smoke session in " + folderName + ", no path; a scripted click opened no tab and kept the entry"
+          );
+        });
+      });
+    });
+  }
+
   // ---- The window's keys (keys.js).
 
   // One row: the event's type, its modifiers (c Ctrl, s Shift, a Alt,
@@ -811,6 +855,44 @@
     return invoke("smoke_bundle").then(passed);
   }
 
+  // Which Terminal this is (connected.rs), and whether the window agrees. A
+  // plain one holds no link, no list of closed tabs, and no word of the
+  // parts it does not have, in its text or in a tooltip.
+  var alone = false;
+  var WORDS = /\b(agents?|lab|approvals?|recipes?|enroll(ed)?|connect(ed)?)\b/i;
+  function aloneStep() {
+    return invoke("connected_terminal").then(function (yes) {
+      alone = yes === false;
+      function there(id) {
+        return document.getElementById(id) !== null;
+      }
+      return until(function () {
+        return alone ? !there("closed-tabs") : there("link");
+      }, 5000).then(function (ready) {
+        if (!alone) {
+          return ready && there("closed-tabs")
+            ? passed("connected; the link element is there")
+            : failed("connected, but the link element or the Resume control is missing");
+        }
+        var said = [document.body.innerText];
+        document.querySelectorAll("[title], [aria-label]").forEach(function (el) {
+          said.push(el.getAttribute("title") || "", el.getAttribute("aria-label") || "");
+        });
+        var hit = WORDS.exec(said.join("\n"));
+        if (there("link")) return failed("alone, but a link element is there");
+        if (there("closed-tabs") || there("closed-panel")) return failed("alone, but the Resume control is there");
+        if (hit) return failed("alone, but the window says " + JSON.stringify(hit[0]));
+        return passed("alone; no link element; no Resume control; none of the words in its text, titles or labels");
+      });
+    });
+  }
+  // A step of the parts that a plain terminal does not have.
+  function connectedOnly(part) {
+    return function () {
+      return alone ? skipped("alone") : part();
+    };
+  }
+
   // The link to the Agent. No Agent runs in a smoke run, so the link is
   // down, and the Terminal made no Agent folder.
   function agentLinkStep() {
@@ -818,7 +900,10 @@
     return invoke("agent_link_status").then(function (up) {
       if (up) return failed("the link to an Agent is up");
       return invoke("smoke_agent_folder").then(function (there) {
-        return there ? failed("an Agent folder is in the home folder") : passed("link down; no Agent folder");
+        if (there) return failed("an Agent folder is in the home folder");
+        return invoke("smoke_agent_path").then(function (where) {
+          return passed("link down; no Agent folder; " + where);
+        });
       });
     });
   }
@@ -1097,6 +1182,9 @@
         return step("bundle", bundleStep);
       })
       .then(function () {
+        return step("alone", aloneStep);
+      })
+      .then(function () {
         return step("keys", keysStep);
       })
       .then(function () {
@@ -1176,22 +1264,25 @@
         return step("quote", onFirst(unixDocs(quoteStep)));
       })
       .then(function () {
-        return step("agent-link", agentLinkStep);
+        return step("agent-link", connectedOnly(agentLinkStep));
       })
       .then(function () {
         return step("second-tab", onFirst(secondTabStep));
       })
       .then(function () {
-        return step("approval-bar", onFirst(approvalBarStep));
+        return step("approval-bar", connectedOnly(onFirst(approvalBarStep)));
       })
       .then(function () {
-        return step("approval-scripted-click", onFirst(approvalScriptedClickStep));
+        return step("approval-scripted-click", connectedOnly(onFirst(approvalScriptedClickStep)));
       })
       .then(function () {
-        return step("approval-withdraw", onFirst(approvalWithdrawStep));
+        return step("approval-withdraw", connectedOnly(onFirst(approvalWithdrawStep)));
       })
       .then(function () {
-        return step("result-marks", onFirst(resultStep));
+        return step("result-marks", connectedOnly(onFirst(resultStep)));
+      })
+      .then(function () {
+        return step("resume-list", connectedOnly(onFirst(resumeListStep)));
       })
       .then(function () {
         return step("tab-count", onFirst(countStep));
