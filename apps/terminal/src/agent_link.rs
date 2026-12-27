@@ -71,6 +71,8 @@ struct LinkEvent {
 fn set(app: &AppHandle, state: &LinkState, connected: bool) {
     state.up.store(connected, Ordering::SeqCst);
     let _ = app.emit("agent-link", LinkEvent { connected });
+    #[cfg(target_os = "macos")]
+    crate::menu::link_is(app, connected);
 }
 
 pub fn start(app: AppHandle, state: LinkState) {

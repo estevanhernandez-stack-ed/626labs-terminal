@@ -1,9 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agent_link;
+#[cfg(target_os = "macos")]
+mod agent_start;
 mod approval;
 mod attention;
 mod browse;
+mod connected;
 mod dll;
 mod doc;
 mod edit;
@@ -156,7 +159,7 @@ fn deliver(app: &tauri::AppHandle, item: Held) {
 }
 
 fn start_link_once(app: &tauri::AppHandle) {
-    if app.state::<UiGate>().claim_start() {
+    if connected::here() && app.state::<UiGate>().claim_start() {
         let state = app.state::<agent_link::LinkState>().inner().clone();
         agent_link::start(app.clone(), state);
     }
@@ -763,6 +766,11 @@ fn approval_decide_inner(
 fn main() {
     let _ = dll::limit();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // A restart after an update, or the first run after an install.
+    #[cfg(target_os = "macos")]
+    if agent_start::run(&args) {
+        return;
+    }
     let cwd = std::env::current_dir()
         .ok()
         .map(|p| p.to_string_lossy().into_owned());
@@ -795,7 +803,11 @@ fn main() {
         .manage(approval::Approvals::default())
         .manage(UiGate::default())
         .manage(edit::Closing::default())
-        .manage(resume::Resumes::open())
+        .manage(if connected::here() {
+            resume::Resumes::open()
+        } else {
+            resume::Resumes::none()
+        })
         .setup(|app| {
             // The link waits for `ui_ready`; this starts it anyway after 15 s.
             let handle = app.handle().clone();
@@ -803,7 +815,9 @@ fn main() {
                 std::thread::sleep(std::time::Duration::from_secs(15));
                 start_link_once(&handle);
             });
-            agent_link::start_ticker(app.handle().clone());
+            if connected::here() {
+                agent_link::start_ticker(app.handle().clone());
+            }
             #[cfg(debug_assertions)]
             smoke::watch(app.handle().clone());
             Ok(())
@@ -823,6 +837,8 @@ fn main() {
             smoke_mac::smoke_clipboard,
             #[cfg(all(debug_assertions, target_os = "macos"))]
             smoke_mac::smoke_bundle,
+            #[cfg(all(debug_assertions, target_os = "macos"))]
+            smoke_mac::smoke_agent_path,
             #[cfg(all(debug_assertions, target_os = "macos"))]
             smoke_mac::smoke_open,
             #[cfg(all(debug_assertions, target_os = "macos"))]
@@ -856,6 +872,7 @@ fn main() {
             doc_unsaved,
             ui_ready,
             agent_link_status,
+            connected::connected_terminal,
             smoke_scenario,
             #[cfg(debug_assertions)]
             smoke::smoke_report,
