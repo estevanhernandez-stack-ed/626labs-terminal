@@ -77,7 +77,7 @@ pub const MAX_COMMAND_CHARS: usize = 2000;
 const MAX_PARAM_VALUE_CHARS: usize = recipes::MAX_TEXT_VALUE_CHARS;
 
 const OUTSIDE_FOLDER: &str = "That folder is not an allowed folder on this machine.";
-const TERMINAL_DID_NOT_START: &str = "The 626 Labs Terminal did not start.";
+const TERMINAL_DID_NOT_START: &str = "Terminal 626 did not start.";
 
 /// What the command flow needs besides the policy and the desktop.
 pub struct Proposals {
@@ -1643,7 +1643,7 @@ mod tests {
         let r = rig_with(false, |_| {});
         let reply = run_cmd(&r, "c1", "npm test");
         assert_eq!(reply.outcome, Outcome::Failed);
-        assert_eq!(reply.response, "The 626 Labs Terminal did not start.");
+        assert_eq!(reply.response, "Terminal 626 did not start.");
         assert!(r.terminal.sent().is_empty());
         assert!(r.missed.list().is_empty());
     }
@@ -1658,7 +1658,7 @@ mod tests {
         r.terminal.starts.store(false, Ordering::SeqCst);
         let reply = run_cmd(&r, "c2", "npm test");
         assert_eq!(reply.outcome, Outcome::Failed);
-        assert_eq!(reply.response, "The 626 Labs Terminal did not start.");
+        assert_eq!(reply.response, "Terminal 626 did not start.");
         assert!(r.terminal.sent().is_empty());
     }
 
