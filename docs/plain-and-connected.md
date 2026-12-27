@@ -23,7 +23,7 @@ How to read the table:
 | Tab title from the folder and from the program | plain | yes | code | `dir`; `title::tests` | The folder is where the tab started. A `cd` does not change it. |
 | Tab mark, and the Dock bounce or taskbar flash | plain | yes (bounce needs eyes) | code | `attention::tests` | No sound and no system notification. |
 | Progress bar on a tab (OSC 9;4) | plain | yes | code | `progress::tests` | OSC 9;4 only. |
-| Bundled fonts, styled letters, emoji widths | plain | yes | code; widths depend on the console host | `faces`, `cell`; `faces::tests`, `letters::tests`, `width::tests` | One font, one size (14), no ligatures. |
+| Bundled fonts, styled letters, emoji widths | plain | yes | code; widths depend on the console host | `faces`, `cell`; `faces::tests`, `letters::tests`, `width::tests` | One mono font, one size (14). No ligatures in a tab; the code of a rendered Markdown file has them. |
 | GPU drawing, with a fallback | plain | yes | code | `renderer`; `gpu::tests` | None known. |
 | Pictures in a tab (Sixel, iTerm2 inline) | plain | yes | code, newer console host only | `pictures::tests` | No smoke step draws a picture. |
 | Markdown panel, file list, links | plain | yes | code | `md-open`, `md-link`; `browse::tests` | `.md`, `.markdown` and `.mmd` only. |
