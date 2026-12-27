@@ -1,13 +1,13 @@
 # Run Report: mac-port
 
-10 merged, 21 held, 4 parked, 1 stopped.
+10 merged, 25 held, 4 parked, 1 stopped.
 
-The macOS port is built to parity on branches. On 2026-12-25, on the owner's word, `cart/mac-port` and the 19 held branches were pushed, and PR #114 opened `cart/mac-port` into `main`. The owner said "merge" the same day: PR #114 is merged (`91daa6e`). The 21 held branches are not merged, and items 35 and 36 are local only. The 4 parked entries are a renumbering, not failures (see Parked). Read "What the run did on this Mac" before anything else if you only have two minutes.
+The macOS port is built to parity on branches. On 2026-12-25, on the owner's word, `cart/mac-port` and the 19 held branches were pushed, and PR #114 opened `cart/mac-port` into `main`. The owner said "merge" the same day: PR #114 is merged (`91daa6e`). The 25 held branches are not merged. Items 10 to 36 are on GitHub, and items 37 to 40 are local only. The 4 parked entries are a renumbering, not failures (see Parked). Read "What the run did on this Mac" before anything else if you only have two minutes.
 
 | State | Items | What it means |
 |---|---|---|
 | Merged | 1 to 9, 25 | The Terminal on macOS. In `main` since PR #114. |
-| Held | 10 to 21, 28 to 36 | The Agent, the pipe, the lanes, the wall, the package, the docs, and five items after your answers (32 to 36). One stack of branches. Each needs your review because it gates access or runs programs. |
+| Held | 10 to 21, 28 to 40 | The Agent, the pipe, the lanes, the wall, the package, the docs, five items after your answers (32 to 36), and four from the hand check (37 to 40). One stack of branches. Each needs your review because it gates access or runs programs. |
 | Parked | 22, 23, 26, 27 | Bookkeeping only. Filed again as 28, 31, 29, 30 and built there. |
 | Stopped | 24 | Signing, notarization, the release job. Written up below. Item 36 then built the job; it has not run signed. |
 
@@ -42,7 +42,7 @@ One note for this branch: its `scripts/smoke-mac.sh` has the older way to read t
 
 ## Waiting on you
 
-One stack. Each branch is built on the one above it, so they review and merge in this order. The tip, `cart/mac-port--36-mac-release-job`, holds all of it.
+One stack. Each branch is built on the one above it, so they review and merge in this order. The tip, `cart/mac-port--40-smoke-beside-an-install`, holds all of it.
 
 - **Item 10: the pipe on a Unix socket** (`cart/mac-port--10-pipe`, `653610e`)
   - Look at: `crates/pipe/src/unix.rs`, the peer check.
@@ -68,6 +68,9 @@ One stack. Each branch is built on the one above it, so they review and merge in
     - **Item 34: the quiet open event** (`--34-quiet-open-event`, `e98ce39`). Look at `menu.rs`. It fixes a fault from item 30 that a locked screen hid (D100, D101).
     - **Item 35: the caution says what rule 1 says** (`--35-rule-1-wording-in-docs`, `f091772`). The Status view, the guide and the hand check no longer tell a person not to connect an employer's machine. They say that the wall stays up during an employer's work (D102).
     - **Item 36: the signed macOS release job** (`--36-mac-release-job`, `bbc0647`). Look at `scripts/release-mac.sh` and `docs/mac-release.md` first. The job is off until you set the secrets and the variable `MAC_RELEASE`. No signed run has happened (D103).
+    - **Items 37 and 38: hand check results** (`--37-hand-check-first-run`, `3ce1de5`; `--38-hand-check-lanes`, `20cdb89`). Documents only. The owner did "Build and first run" steps 4 to 9 and "Lanes and the wall" steps 1, 2 and 5 by hand on 2026-12-26. All passed (D105).
+    - **Item 39: the wall's words** (`--39-wall-wording`, `5a23c70`). Look at `tray.rs` and `wall.rs`. Shorter switch labels, one state line in Status, and an update line that does not say "Up to date" for a copy with no updater. The labels change on Windows too (D106).
+    - **Item 40: the Agent smoke run beside an install** (`--40-smoke-beside-an-install`, `8e478d2`). The run compares the real Agent home and login item with their state at its start (D107).
 
 ### Your decisions, in order of weight
 
@@ -151,7 +154,7 @@ None of these is a failure. I started item 22 before item 21 existed. The run he
 
 ## Decisions to skim
 
-Full ledger: `decisions.md`, D1 to D104. Highest stakes:
+Full ledger: `decisions.md`, D1 to D107. Highest stakes:
 
 - D49: the pipe's peer check on macOS has a known gap for a process of the same user. Held, not fixed.
 - D56, D87: one build, two lanes, fixed for the life of a process. The wall switch writes the lane and restarts, and it fails closed.
@@ -223,7 +226,7 @@ The numbered walkthrough is in `docs/mac-parity.md` on the tip branch, under "No
 To start it (the wall stays up until you take it down yourself):
 ```bash
 git fetch origin            # after the branches are pushed
-git switch cart/mac-port--36-mac-release-job
+git switch --detach cart/mac-port--40-smoke-beside-an-install
 bash scripts/build-mac.sh --debug
 ```
 Nothing on this list was seen by a person. The tests and the quiet smoke runs prove the logic. A screen proves the rest.

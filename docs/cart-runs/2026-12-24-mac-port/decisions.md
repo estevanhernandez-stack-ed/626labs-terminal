@@ -729,3 +729,24 @@
 - **Alternative not taken:** Stacked pull requests for the held branches at the same time. They wait for the hand check.
 - **Item:** push step
 - **How to reverse:** Revert the merge commit on `main`.
+
+## D105
+- **Decision:** The hand check started on 2026-12-26, on the Mac of the run, by the owner. Results go into `docs/mac-parity.md`, one group in each commit. "Build and first run" steps 4 to 9 pass. "Lanes and the wall" steps 1, 2 and 5 pass. Steps 3 and 4 of that group wait for the owner's own click.
+- **Why:** These are the first results from a person's eyes. The release bundle opened from `/Applications` with no Gatekeeper message. The Agent stayed off until "Start the Agent". With the wall up, the running Agent had 0 network sockets in 30 looks over 60 seconds, no `machine.json` and no Keychain item. An agent read those from outside and changed nothing.
+- **Alternative not taken:** One commit at the end of the whole hand check.
+- **Item:** 37, 38
+- **How to reverse:** Revert `3ce1de5` and `20cdb89`.
+
+## D106
+- **Decision:** The wall's words changed after the owner's first look. The switch reads "Take the wall down…" and "Put the wall up". In the local lane, Status reads "Wall up. The Agent sends nothing to the Lab." and the enrollment part no longer repeats "Local only." A copy with no updater says "Updates: off for this copy".
+- **Why:** The owner called the first words "a little awkward" and approved new ones. "This Mac sends nothing" became "The Agent sends nothing": the wall covers the Agent only, and a Claude Code session with its own Lab connector is not behind it. The update library makes no updater in a bundle with no update helper, so "Up to date" was a guess there. The owner saw the new words and said they look good.
+- **Alternative not taken:** Keep one state line for the menu and for Status.
+- **Item:** 39
+- **How to reverse:** Revert `5a23c70`.
+
+## D107
+- **Decision:** The Agent smoke run notes the state of the real `~/.626labs` and the real login item at its start, and checks that nothing changed. It no longer needs both to be absent.
+- **Why:** After the owner's install the run failed 2 checks, though it had touched neither. A check that passes only on a clean machine stops being run once the product is in use. A real Agent that is running still takes the launch over, so the owner quits it first.
+- **Alternative not taken:** A flag to skip the two checks.
+- **Item:** 40
+- **How to reverse:** Revert `8e478d2`.

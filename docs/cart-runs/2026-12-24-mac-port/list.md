@@ -232,3 +232,7 @@ Item 22 was started before item 21, on which it depends. The run helper could no
 | 34 | A real open event no longer brings a quiet smoke run forward | `cart/mac-port--34-quiet-open-event` | held |
 | 35 | The caution in Status, the guide and the hand check says what ground rule 1 says | `cart/mac-port--35-rule-1-wording-in-docs` | held |
 | 36 | The signed macOS release job (item 24, built) | `cart/mac-port--36-mac-release-job` | held |
+| 37 | Hand check results: build and first run | `cart/mac-port--37-hand-check-first-run` | held |
+| 38 | Hand check results: lanes and the wall | `cart/mac-port--38-hand-check-lanes` | held |
+| 39 | The wall's words in Status and the menu, and the update line | `cart/mac-port--39-wall-wording` | held |
+| 40 | The Agent smoke run passes beside an installed Agent | `cart/mac-port--40-smoke-beside-an-install` | held |
