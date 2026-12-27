@@ -1,4 +1,4 @@
-//! The local pipe between the 626 Labs Agent and the 626 Labs Terminal.
+//! The local pipe between the 626 Labs Agent and Terminal 626.
 //!
 //! `protocol` is pure and cross-platform: length-prefixed JSON frames and the
 //! message set. `win` is the Windows transport: a named pipe for the current
