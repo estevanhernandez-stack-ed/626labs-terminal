@@ -579,6 +579,8 @@ pub fn now_ms() -> u64 {
 /// The Rust half of `approval_decide`: decide, then write the Decision frame.
 /// The state changes first; if the write fails the proposal stays Decided and
 /// ends as Expired when no RunApproved comes.
+// Windows only until item 10 of the macOS port list wires the pipe.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn decide_and_send<W: std::io::Write>(
     approvals: &Approvals,
     id: &str,

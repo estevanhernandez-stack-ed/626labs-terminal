@@ -824,6 +824,7 @@ mod tests {
         assert!(done(&s).is_empty());
     }
 
+    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn an_action_turned_off_in_policy_is_refused() {
         let s = setup_with(
@@ -919,6 +920,7 @@ mod tests {
         assert!(done(&s).is_empty());
     }
 
+    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn opens_a_document_in_the_default_app() {
         let s = setup();
@@ -935,6 +937,7 @@ mod tests {
         assert!(!d[0].contains(r"\\?\"));
     }
 
+    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn a_program_or_script_never_opens_in_the_default_app() {
         let s = setup();
@@ -949,6 +952,7 @@ mod tests {
         assert!(done(&s).is_empty());
     }
 
+    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn any_file_type_opens_in_vscode_when_asked() {
         let s = setup();
@@ -962,6 +966,7 @@ mod tests {
         assert!(done(&s)[0].ends_with("main.rs|Some(3)"));
     }
 
+    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn vscode_missing_is_a_failure_not_a_fallback() {
         let s = setup_with(
@@ -1007,6 +1012,7 @@ mod tests {
         assert!(done(&s).is_empty());
     }
 
+    #[cfg(windows)] // mac-port item 15: needs cmd mklink
     #[test]
     fn a_junction_out_of_the_allowed_folder_is_refused() {
         let s = setup();
@@ -1036,6 +1042,7 @@ mod tests {
         assert!(done(&s).is_empty());
     }
 
+    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn a_terminal_opens_at_an_allowed_folder_with_nothing_else() {
         let s = setup();
@@ -1212,6 +1219,7 @@ mod tests {
         assert!(missed_toasts(&s.desktop).is_empty());
     }
 
+    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn an_unanswered_approval_is_missed_with_the_repo_never_the_path() {
         let b = bar(None);
@@ -1260,6 +1268,7 @@ mod tests {
         assert!(m.list().is_empty());
     }
 
+    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn allow_once_opens_the_outside_file_and_saves_nothing() {
         let b = bar(Some("Allow once"));
@@ -1294,6 +1303,7 @@ mod tests {
         assert!(!text.contains("notes.md"), "{text}");
     }
 
+    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn always_allow_adds_the_folder_and_the_next_one_runs_with_no_prompt() {
         let b = bar(Some("Always allow"));
@@ -1309,6 +1319,7 @@ mod tests {
         assert_eq!(live, 2);
     }
 
+    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn an_action_turned_off_is_refused_with_no_prompt() {
         let b = bar_with(
@@ -1358,6 +1369,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn deny_and_no_answer_refuse_and_save_nothing() {
         for (answer, reply) in [
@@ -1418,6 +1430,7 @@ mod tests {
         assert!(asks(&b).is_empty());
     }
 
+    #[cfg(windows)] // mac-port item 15: needs cmd mklink
     #[test]
     fn a_junction_out_of_an_allowed_folder_never_opens_a_prompt() {
         let b = bar(Some("Always allow"));
@@ -1468,6 +1481,7 @@ mod tests {
         assert!(saved_policy(&b).is_none());
     }
 
+    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn a_fourth_prompt_in_a_minute_is_refused_without_asking() {
         let b = bar(Some("Deny"));
@@ -1484,6 +1498,7 @@ mod tests {
         assert_eq!(asks(&b).len(), 3);
     }
 
+    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn the_wait_is_80_s_when_the_person_is_away() {
         let b = bar_with(Some("Deny"), Policy::default_for, 600);
@@ -1495,6 +1510,7 @@ mod tests {
         assert_eq!(*b.desktop.waits.lock().unwrap(), vec![approval::WAIT_AWAY]);
     }
 
+    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn a_file_in_the_profile_itself_offers_no_always_allow() {
         let dir = tempfile::tempdir().unwrap();
@@ -1708,6 +1724,7 @@ mod tests {
         cmd("openTerminal", "agent", json!({ "path": p }))
     }
 
+    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn the_626_terminal_opens_a_tab_at_the_resolved_folder() {
         let mut b = bar(None);
@@ -1728,6 +1745,7 @@ mod tests {
         assert_eq!(terminal_calls(&b), 0);
     }
 
+    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn without_the_sibling_exe_wt_opens_as_before() {
         let mut b = bar(None);
@@ -1742,6 +1760,7 @@ mod tests {
         assert_eq!(*term.ensures.lock().unwrap(), 0);
     }
 
+    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn a_terminal_that_does_not_start_falls_back_to_wt() {
         let mut b = bar(None);
@@ -1759,6 +1778,7 @@ mod tests {
         assert!(term.sent().is_empty());
     }
 
+    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn a_failed_send_falls_back_to_wt() {
         let mut b = bar(None);
@@ -1817,6 +1837,7 @@ mod tests {
         assert_eq!(terminal_calls(&b), 0);
     }
 
+    #[cfg(windows)] // mac-port item 15: Windows path form
     #[test]
     fn an_approved_outside_folder_opens_a_tab_in_the_626_terminal() {
         let mut b = bar(Some("Allow once"));

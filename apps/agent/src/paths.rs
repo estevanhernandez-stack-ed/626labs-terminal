@@ -1,6 +1,7 @@
 //! Where the Agent keeps its files.
 //!
-//! Files live under `%USERPROFILE%\.626labs\agent\`, never AppData. A packaged
+//! Files live under `%USERPROFILE%\.626labs\agent\` (`~/.626labs/agent` on
+//! Unix), never AppData. A packaged
 //! (MSIX) app gets AppData writes redirected to a private virtual store, so the
 //! files would not be where the owner or the other tools look.
 
@@ -11,6 +12,13 @@ pub const LABS_DIR: &str = ".626labs";
 /// Folder under [`LABS_DIR`] that holds the Agent's files.
 pub const AGENT_DIR: &str = "agent";
 
+/// The environment variable that names the user's profile folder.
+#[cfg(windows)]
+pub const PROFILE_VAR: &str = "USERPROFILE";
+/// The environment variable that names the user's profile folder.
+#[cfg(not(windows))]
+pub const PROFILE_VAR: &str = "HOME";
+
 /// Returns `<user_profile>/.626labs/agent`.
 ///
 /// Pure: takes the profile path as a value so tests do not touch the environment.
@@ -18,9 +26,9 @@ pub fn agent_home_dir(user_profile: &Path) -> PathBuf {
     user_profile.join(LABS_DIR).join(AGENT_DIR)
 }
 
-/// Reads `USERPROFILE` and returns the Agent home folder, or `None` if unset or empty.
+/// Reads [`PROFILE_VAR`] and returns the Agent home folder, or `None` if unset or empty.
 pub fn agent_home_dir_from_env() -> Option<PathBuf> {
-    let profile = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty())?;
+    let profile = std::env::var_os(PROFILE_VAR).filter(|v| !v.is_empty())?;
     Some(agent_home_dir(Path::new(&profile)))
 }
 
@@ -47,6 +55,22 @@ mod tests {
         assert!(!lowered.contains("appdata"));
         assert!(!lowered.contains("roaming"));
         assert!(!lowered.contains("packages"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn on_unix_the_profile_is_the_home_folder() {
+        assert_eq!(PROFILE_VAR, "HOME");
+        assert_eq!(
+            agent_home_dir(Path::new("/Users/someone")),
+            Path::new("/Users/someone/.626labs/agent")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_the_profile_is_userprofile() {
+        assert_eq!(PROFILE_VAR, "USERPROFILE");
     }
 
     #[test]

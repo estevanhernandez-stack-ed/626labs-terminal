@@ -52,7 +52,7 @@ mod tests {
     fn a_tab_on_the_newer_host_counts_by_grapheme_before_its_first_output() {
         let js = packed(include_str!("../ui/main.js"));
         assert!(js.contains(
-            "if(host===\"new\"){try{term.loadAddon(newwindow.UnicodeGraphemesAddon.UnicodeGraphemesAddon());term.unicode.activeVersion=\"15-graphemes\";return;}catch(e){"
+            "if(host===\"new\"||host===\"unix\"){try{term.loadAddon(newwindow.UnicodeGraphemesAddon.UnicodeGraphemesAddon());term.unicode.activeVersion=\"15-graphemes\";return;}catch(e){"
         ));
         // One definition and two calls: a tab the page starts, and a tab
         // that Rust started.

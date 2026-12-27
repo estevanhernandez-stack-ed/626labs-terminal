@@ -21,8 +21,16 @@
 //!
 //! Limits: a rename gives the file the folder's own permissions, and a
 //! second hard link keeps the old text.
+//!
+//! On macOS the write is in `edit/unix.rs`. The new file gets the old
+//! file's permission bits before the rename. Extended attributes, ACLs and
+//! the owner are not kept, so a file that another user owns, or that its
+//! owner may not write, counts as read-only. A file with no line end counts
+//! as LF there.
 
+#[cfg(windows)]
 use std::io::Write;
+#[cfg(windows)]
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Instant;
@@ -31,6 +39,11 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::doc;
+
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+use unix::write_through;
 
 /// How often a new name is tried for the file beside the real one.
 const TEMP_TRIES: u64 = 16;
@@ -86,7 +99,7 @@ pub struct Shape {
     /// The file starts with a byte order mark.
     pub bom: bool,
     /// The kind of line end that most lines have. A file with no line end
-    /// counts as CRLF: the Terminal runs on Windows.
+    /// counts as the system's kind: CRLF on Windows, LF on macOS.
     pub ends: Ends,
     /// The file has more than one kind. A save writes them all as `ends`.
     pub mixed: bool,
@@ -111,7 +124,9 @@ pub fn shape(text: &str, bom: bool) -> Shape {
         }
         i += 1;
     }
-    let ends = if crlf >= lf && crlf >= cr {
+    let ends = if cfg!(unix) && crlf + lf + cr == 0 {
+        Ends::Lf
+    } else if crlf >= lf && crlf >= cr {
         Ends::Crlf
     } else if lf >= cr {
         Ends::Lf
@@ -253,6 +268,7 @@ fn temp_name(name: &str, salt: u64) -> String {
 
 /// Writes `bytes` to a new file beside `target`, then renames it over
 /// `target`. `target` is a real path: links are resolved already.
+#[cfg(windows)]
 fn write_through(target: &Path, bytes: &[u8], seed: u64) -> Result<(), Refusal> {
     let dir = target.parent().ok_or(Refusal::Failed)?;
     let name = target
@@ -411,3 +427,9 @@ impl Closing {
 
 #[cfg(all(test, windows))]
 mod tests;
+
+#[cfg(test)]
+mod pin_tests;
+
+#[cfg(all(test, unix))]
+mod unix_tests;

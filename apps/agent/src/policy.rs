@@ -481,6 +481,9 @@ pub fn save(home: &Path, policy: &Policy) -> io::Result<()> {
 }
 
 #[cfg(test)]
+// Off Windows the helpers of the Windows-only tests are unused until item 11
+// of the macOS port list.
+#[cfg_attr(not(windows), allow(dead_code, unused_imports))]
 mod tests {
     use super::*;
 
@@ -499,6 +502,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)] // mac-port item 11: Windows path form
     #[test]
     fn place_path_marks_outside_and_keeps_every_other_refusal() {
         let dir = temp("place");
@@ -537,6 +541,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(windows)] // mac-port item 11: needs cmd mklink
     #[test]
     fn a_link_from_outside_into_an_allowed_folder_is_inside() {
         let dir = temp("into");
@@ -561,6 +566,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(windows)] // mac-port item 11: Windows path form
     #[test]
     fn broad_folders_are_named_and_narrow_ones_pass() {
         let profile = Path::new(r"C:\Users\someone");
@@ -600,6 +606,7 @@ mod tests {
         assert!(broad_folder_reason(Path::new(r"\\?\C:\Users\someone"), profile).is_some());
     }
 
+    #[cfg(windows)] // mac-port item 11: Windows path form
     #[test]
     fn defaults_follow_the_scope_table() {
         let p = Policy::default_for(Path::new(r"C:\Users\someone"));
@@ -686,6 +693,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)] // mac-port item 11: Windows path form
     #[test]
     fn refuses_outside_the_allowed_folders_before_any_disk_access() {
         // Neither folder exists: a refusal here proves no disk lookup decided it.
@@ -708,6 +716,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)] // mac-port item 11: Windows path form
     #[test]
     fn accepts_a_real_file_and_folder_inside_and_checks_the_kind() {
         let root = temp("inside");

@@ -4,6 +4,11 @@
 //! (`ui/paths.js`). This module only reads text: it never touches the
 //! disk, and a path it finds is only a place to click. The open itself goes
 //! through `doc::open`, which runs every check.
+//!
+//! One form reads Windows paths and one reads Unix paths. On Unix the only
+//! slash is `/`, and there is no drive. `~/` stays in the text as it is:
+//! `doc` puts the home folder in. `~someone/` is not marked, and neither is
+//! any part of a web address.
 
 use serde::Serialize;
 
@@ -41,8 +46,14 @@ fn is_break(c: char) -> bool {
         )
 }
 
+#[cfg(windows)]
 fn is_slash(c: char) -> bool {
     c == '/' || c == '\\'
+}
+
+#[cfg(unix)]
+fn is_slash(c: char) -> bool {
+    c == '/'
 }
 
 fn ends_with_type(text: &[char]) -> bool {
@@ -81,6 +92,7 @@ fn tail_ok(tail: &[char], quoted: bool) -> bool {
 }
 
 /// A drive at `at`: a letter, a colon, a slash.
+#[cfg(windows)]
 fn drive_at(text: &[char], at: usize) -> bool {
     at + 2 < text.len()
         && text[at].is_ascii_alphabetic()
@@ -97,6 +109,7 @@ fn is_remote(piece: &[char]) -> bool {
 /// The path in one piece of a line, as the first and the end character of
 /// it. `quoted` is a piece that stood between quotes: it is a path as a
 /// whole or not at all, and it may hold spaces.
+#[cfg(windows)]
 fn path_in(piece: &[char], quoted: bool) -> Option<(usize, usize)> {
     // A web address is not a file.
     if piece.windows(3).any(|w| w == [':', '/', '/']) {
@@ -161,6 +174,79 @@ fn path_in(piece: &[char], quoted: bool) -> Option<(usize, usize)> {
     Some((start, end))
 }
 
+/// The Unix form of the rule above: the same, with no drive, and with no
+/// `~someone/`.
+#[cfg(unix)]
+fn path_in(piece: &[char], quoted: bool) -> Option<(usize, usize)> {
+    // A web address is not a file.
+    if piece.windows(3).any(|w| w == [':', '/', '/']) {
+        return None;
+    }
+    if quoted
+        && piece
+            .iter()
+            .any(|c| c.is_control() || matches!(c, '<' | '>' | '|' | '*' | '?'))
+    {
+        return None;
+    }
+    let end = (1..=piece.len())
+        .rev()
+        .find(|&e| ends_with_type(&piece[..e]) && tail_ok(&piece[e..], quoted))?;
+    let path = &piece[..end];
+
+    // Outside quotes, what stands before a colon or an equals sign is not the
+    // path (`error:docs/a.md`, `--file=docs/a.md`), and neither is one `@`.
+    // In quotes a colon means a sentence, which is read word by word.
+    let mut start = 0;
+    if quoted {
+        if path.contains(&':') || path[0].is_whitespace() || path[end - 1].is_whitespace() {
+            return None;
+        }
+    } else {
+        start = path
+            .iter()
+            .rposition(|c| matches!(c, ':' | '='))
+            .map_or(0, |i| i + 1);
+        if start < end && path[start] == '@' {
+            start += 1;
+        }
+    }
+    let path = &path[start..];
+    if path.is_empty() || path.len() > MAX_PATH || !ends_with_type(path) {
+        return None;
+    }
+    // A network form never opens: it is not marked.
+    if path.starts_with(&['/', '/']) {
+        return None;
+    }
+    // `~/` is the home folder. `~someone/` is not put in, so not marked.
+    if path[0] == '~' && path.contains(&'/') && path.get(1) != Some(&'/') {
+        return None;
+    }
+    Some((start, end))
+}
+
+/// True when `at` stands in a web address: from its scheme to the next space,
+/// double quote, backtick, angle bracket or bar. The words of a line break at
+/// marks that an address may hold (`?`, `(`, `,`), and no piece of one is a
+/// file.
+#[cfg(unix)]
+fn in_web_address(line: &[char], at: usize) -> bool {
+    let stops =
+        |c: char| c.is_whitespace() || c.is_control() || matches!(c, '"' | '`' | '<' | '>' | '|');
+    let scheme = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-');
+    line.windows(3)
+        .enumerate()
+        .filter(|(_, w)| *w == [':', '/', '/'])
+        .any(|(mark, _)| {
+            if at < mark {
+                line[at..mark].iter().all(|c| scheme(*c))
+            } else {
+                !line[mark..=at].iter().any(|c| stops(*c))
+            }
+        })
+}
+
 /// The paths to Markdown files in one line of text, in order.
 pub fn find(line: &str) -> Vec<Found> {
     let chars: Vec<char> = line.chars().collect();
@@ -177,6 +263,10 @@ pub fn find(line: &str) -> Vec<Found> {
 
     let mut out = Vec::new();
     let add = |from: usize, to: usize, out: &mut Vec<Found>| {
+        #[cfg(unix)]
+        if in_web_address(&chars, from) {
+            return;
+        }
         out.push(Found {
             start: units[from],
             end: units[to],
@@ -229,6 +319,97 @@ mod tests {
         find(line).into_iter().map(|f| f.text).collect()
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn unix_paths_of_the_three_types_are_found() {
+        assert_eq!(texts("wrote docs/plan.md"), ["docs/plan.md"]);
+        assert_eq!(
+            texts("/Users/someone/notes/Plan.MD"),
+            ["/Users/someone/notes/Plan.MD"]
+        );
+        assert_eq!(texts("./x.md ../up/a.md"), ["./x.md", "../up/a.md"]);
+        assert_eq!(texts("~/x.md and /abs/x.md"), ["~/x.md", "/abs/x.md"]);
+        assert_eq!(
+            texts("see README.markdown and flow.mmd now"),
+            ["README.markdown", "flow.mmd"]
+        );
+        // `~someone/` is not put in, so it is not marked.
+        assert_eq!(texts("~someone/x.md"), Vec::<String>::new());
+        assert_eq!(texts("'~someone/a b.md'"), ["b.md"]);
+        // A name alone may start with `~`.
+        assert_eq!(texts("~draft.md"), ["~draft.md"]);
+        assert_eq!(texts("docs/.md and .md"), Vec::<String>::new());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_stands_around_a_unix_path_is_not_part_of_it() {
+        for line in [
+            "(docs/plan.md)",
+            "[plan](docs/plan.md)",
+            "Read docs/plan.md.",
+            "docs/plan.md: done",
+            "docs/plan.md:12:3: warning",
+            "error:docs/plan.md",
+            "--file=docs/plan.md",
+            "@docs/plan.md",
+            "`docs/plan.md`",
+            "<docs/plan.md>",
+        ] {
+            assert_eq!(texts(line), ["docs/plan.md"], "{line}");
+        }
+        assert_eq!(texts("--file=~/a.md"), ["~/a.md"]);
+        assert_eq!(texts("a.md, b.md; c.md!"), ["a.md", "b.md", "c.md"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_unix_path_in_quotes_may_hold_spaces() {
+        assert_eq!(
+            texts(r#"open "/Users/someone/my docs/the plan.md" now"#),
+            ["/Users/someone/my docs/the plan.md"]
+        );
+        assert_eq!(texts("'~/notes (old)/a b.md'"), ["~/notes (old)/a b.md"]);
+        assert_eq!(texts(r#""docs/plan.md:12""#), ["docs/plan.md"]);
+        assert_eq!(texts(r#""see docs/plan.md for more""#), ["docs/plan.md"]);
+        assert_eq!(texts(r#""error: docs/plan.md""#), ["docs/plan.md"]);
+        assert_eq!(texts("don't open docs/a.md 'til later"), ["docs/a.md"]);
+        assert_eq!(texts(r#"" a.md""#), ["a.md"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_part_of_a_web_address_is_a_unix_path() {
+        for line in [
+            "https://host/x.md",
+            "see http://example.com/a.md.",
+            "file:///Users/someone/a.md",
+            "(https://host/x.md)",
+            "[x](https://host/x.md)",
+            "<https://host/x.md>",
+            "'https://host/x.md'",
+            "`https://host/x.md`",
+            r#""https://example.com/a b.md""#,
+            "url=https://host/x.md",
+            // Marks that break a line into words may stand in an address.
+            "https://host/wiki/A_(b)/x.md",
+            "https://host/p?file=docs/a.md",
+            "https://host/a,b/c.md",
+            "https://host/a;v=1/c.md",
+            "https://host/#[1]/c.md",
+            "//server/share/a.md",
+        ] {
+            assert_eq!(texts(line), Vec::<String>::new(), "{line}");
+        }
+        // What stands beside an address is still found.
+        assert_eq!(
+            texts("a.md https://host/x.md docs/b.md"),
+            ["a.md", "docs/b.md"]
+        );
+        assert_eq!(texts("[a.md](https://host/x)"), ["a.md"]);
+    }
+
+    #[cfg(windows)]
     #[test]
     fn paths_of_the_three_types_are_found() {
         assert_eq!(texts("wrote docs/plan.md"), ["docs/plan.md"]);
@@ -264,6 +445,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn what_stands_around_a_path_is_not_part_of_it() {
         assert_eq!(texts("(docs/plan.md)"), ["docs/plan.md"]);
@@ -282,6 +464,7 @@ mod tests {
         assert_eq!(texts("<docs/plan.md>"), ["docs/plan.md"]);
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_path_in_quotes_may_hold_spaces() {
         assert_eq!(
@@ -299,6 +482,7 @@ mod tests {
         assert_eq!(texts(r#""a*b.md""#), ["b.md"]);
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_web_address_or_a_network_path_is_not_marked() {
         for line in [

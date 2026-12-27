@@ -13,6 +13,9 @@
 //!
 //! The answer is what runs, not what is on disk: a child of this process
 //! named `OpenConsole.exe` whose file is in the program's own folder.
+//!
+//! On Unix there is no console host. A real pty passes every sequence on,
+//! so the page treats it as the newer host: grapheme widths and pictures.
 
 use serde::Serialize;
 
@@ -20,9 +23,14 @@ use serde::Serialize;
 #[serde(rename_all = "lowercase")]
 pub enum Host {
     /// The newer host from the program's folder.
+    #[cfg_attr(not(windows), allow(dead_code))]
     New,
     /// Windows's own host, or any other.
+    #[cfg_attr(not(windows), allow(dead_code))]
     Windows,
+    /// A Unix pty, with no console host.
+    #[cfg(not(windows))]
+    Unix,
 }
 
 /// The host of this process's consoles. Call it after a console opened.
@@ -48,7 +56,7 @@ pub fn seen() -> Host {
 
 #[cfg(not(windows))]
 pub fn seen() -> Host {
-    Host::Windows
+    Host::Unix
 }
 
 /// The path with links and short names resolved, or the path as it is.
@@ -147,6 +155,13 @@ mod tests {
             serde_json::to_string(&Host::Windows).unwrap(),
             "\"windows\""
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_unix_pty_has_its_own_word() {
+        assert_eq!(super::seen(), Host::Unix);
+        assert_eq!(serde_json::to_string(&Host::Unix).unwrap(), "\"unix\"");
     }
 
     /// The host is looked at after the console opened, and before the

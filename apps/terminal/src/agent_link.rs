@@ -10,10 +10,14 @@
 use crate::approval::{self, Approvals, ProposeIn, ProposeOutcome};
 use crate::pty::Sessions;
 use crate::shell_report;
-use pipe::{Backoff, Message};
+#[cfg(windows)]
+use pipe::Backoff;
+use pipe::Message;
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(windows)]
+use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
 
 /// Whether the pipe is up now (the window asks once at load and then follows
@@ -68,6 +72,8 @@ struct LinkEvent {
     connected: bool,
 }
 
+// Windows only until item 10 of the macOS port list wires the pipe.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn set(app: &AppHandle, state: &LinkState, connected: bool) {
     state.up.store(connected, Ordering::SeqCst);
     let _ = app.emit("agent-link", LinkEvent { connected });
@@ -241,6 +247,8 @@ fn run_in_tab(app: &AppHandle, tab: u32, command: &str) {
     }
 }
 
+// Windows only until item 10 of the macOS port list wires the pipe.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn handle(app: &AppHandle, link: &LinkState, msg: Message) {
     let now = approval::now_ms();
     match msg {

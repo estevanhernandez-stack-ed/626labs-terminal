@@ -16,7 +16,12 @@
 //! - **Every line starts with a bar.** A shell refuses a line that starts
 //!   with `|`. So if a program left paste mode on when it went away, and
 //!   the lines reach a shell prompt after all, the shell runs none of
-//!   them.
+//!   them. That holds for zsh and bash too (`quote/unix_tests.rs`).
+//! - **On macOS the first line of a paste starts with two bars, `| | `.**
+//!   bash 3.2, the bash of macOS, has no bracketed paste: the start mark
+//!   leaves `00~` in front of the first line. One bar would then make a
+//!   pipe, and the shell would run the first word of the file's path. Two
+//!   bars with a space are refused with anything in front of them.
 //!
 //! The person reads the text in the prompt and presses Enter, or not.
 
@@ -253,6 +258,9 @@ pub fn build(folder: Option<&str>, quotes: &[Quote], bracketed: bool) -> Result<
         }
     }
     if bracketed {
+        if cfg!(unix) {
+            rows[0].insert_str(0, "| ");
+        }
         let mut text = String::from(PASTE_START);
         for row in &rows {
             text.push_str(row);
@@ -318,6 +326,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_paste_holds_the_place_the_lines_and_the_comment() {
         let made = build(
@@ -338,6 +347,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn several_quotes_make_one_paste_with_a_bar_between_them() {
         let made = build(
@@ -589,3 +599,6 @@ mod tests {
         assert_eq!(serde_json::to_string(&Form::Line).unwrap(), "\"line\"");
     }
 }
+
+#[cfg(all(test, unix))]
+mod unix_tests;

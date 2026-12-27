@@ -853,6 +853,7 @@ mod tests {
         assert_eq!(MENU_TEXT, "Open in 626 Terminal");
     }
 
+    #[cfg(windows)] // Explorer extension, Windows only: backslash paths
     #[test]
     fn the_terminal_is_the_one_beside_the_dll() {
         let dll = Path::new(r"C:\Users\some one\AppData\Local\626Labs.Agent\current\shellext.dll");

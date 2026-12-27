@@ -11,7 +11,9 @@
 //! work is a session that is done.
 //!
 //! The window keeps one mark for each tab and asks this module for the next
-//! mark on each signal.
+//! mark on each signal. A new mark while the person is elsewhere flashes the
+//! taskbar button once on Windows and bounces the Dock icon once on macOS
+//! (`tab_attention` in `main.rs`). No sound.
 
 use serde::{Deserialize, Serialize};
 

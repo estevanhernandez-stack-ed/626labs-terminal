@@ -1,4 +1,4 @@
-// menu.js: the Terminal's own menu for a tab.
+// tabmenu.js: the Terminal's own menu for a tab.
 //
 // Shift + right click in a shell opens it (main.js decides when). It takes
 // the place of the web view's menu, which offered commands that do nothing

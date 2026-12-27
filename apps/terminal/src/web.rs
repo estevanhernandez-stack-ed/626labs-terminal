@@ -16,12 +16,16 @@
 //! the one thing to open: Windows gives it to the program that holds
 //! `http` or `https`. No command line is built here, and no other kind of
 //! text can reach that call.
+//!
+//! On macOS the start is `/usr/bin/open` with the address as its one
+//! argument. No shell is between, and an address starts with `http://` or
+//! `https://`, so it is never read as an option.
 
 use serde::Serialize;
 
 /// One sentence for an address that is refused.
 pub const REFUSED: &str = "This address does not open from here.";
-/// One sentence for a start that Windows refused.
+/// One sentence for a start that the system refused.
 pub const NOT_STARTED: &str = "The browser did not start.";
 
 /// What the confirm shows.
@@ -96,9 +100,33 @@ fn start(address: &[u16]) -> Result<(), &'static str> {
     }
 }
 
+/// The program that opens an address on macOS and its arguments, from the
+/// checked address as [`open_with`] gives it. No shell reads either.
+#[cfg(target_os = "macos")]
+fn opener(address: &[u16]) -> Option<(&'static str, [String; 1])> {
+    let text = address.strip_suffix(&[0])?;
+    Some(("/usr/bin/open", [String::from_utf16(text).ok()?]))
+}
+
 #[cfg(not(windows))]
-fn start(_address: &[u16]) -> Result<(), &'static str> {
-    Err(NOT_STARTED)
+fn start(address: &[u16]) -> Result<(), &'static str> {
+    #[cfg(target_os = "macos")]
+    {
+        let (program, arguments) = opener(address).ok_or(NOT_STARTED)?;
+        match std::process::Command::new(program)
+            .args(arguments)
+            .stdin(std::process::Stdio::null())
+            .status()
+        {
+            Ok(status) if status.success() => Ok(()),
+            _ => Err(NOT_STARTED),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = address;
+        Err(NOT_STARTED)
+    }
 }
 
 #[cfg(test)]
@@ -206,6 +234,41 @@ mod tests {
             );
             assert!(wide(&web.address).iter().filter(|&&u| u == 0).count() == 1);
         }
+    }
+
+    // No test runs the program: this asks only what would be run.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn on_macos_open_gets_the_address_as_its_one_argument() {
+        for address in [
+            "https://example.com/a?b=c&d=e",
+            "https://example.com/a%20b",
+            "https://example.com/a\"b",
+            "http://example.com/'x'$(y);z|w",
+        ] {
+            // What the parser writes out: a space or a quote is `%xx` there.
+            let plain = mdrender::web_target(address).unwrap().address;
+            let mut given = None;
+            open_with(&plain, |w| {
+                given = opener(w);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(given, Some(("/usr/bin/open", [plain.clone()])), "{address}");
+            assert!(plain.starts_with("http"), "{plain}");
+        }
+        // Nothing that `open` would read as an option or a file passes.
+        for address in [
+            "-a",
+            "-aCalculator",
+            "--args",
+            "-https://example.com/",
+            "/Applications/Calculator.app",
+            "file:///etc/hosts",
+        ] {
+            assert_eq!(tried(address), (Err(REFUSED), None), "{address}");
+        }
+        assert_eq!(opener(&[97, 98]), None, "no zero at the end");
     }
 
     #[test]
