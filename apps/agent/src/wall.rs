@@ -210,6 +210,10 @@ pub fn wait_for_old<S: AsRef<str>>(args: &[S]) {
     // SAFETY: getppid takes nothing and cannot fail.
     #[cfg(unix)]
     let old = unsafe { libc::getppid() };
+    // Opened before the read: this process then holds the old one itself, and
+    // not only its id, which the system may give to another process later.
+    #[cfg(windows)]
+    let old = old::find();
     // Nothing is written to it: it ends when the old process does.
     let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
     // The system closes a process's files one by one, the locks among them.
@@ -219,6 +223,119 @@ pub fn wait_for_old<S: AsRef<str>>(args: &[S]) {
     #[cfg(unix)]
     while old > 1 && unsafe { libc::getppid() } == old {
         std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // Windows closes them one by one too, the single-instance name and the
+    // Terminal's pipe among them, and signals the process after the last one.
+    #[cfg(windows)]
+    if let Some(old) = &old {
+        old::gone(old, old::CAP_MS);
+    }
+}
+
+/// The process that started this one, on Windows.
+///
+/// A restarted Agent that builds while the old one still holds its names goes
+/// wrong with no word to the person. The pipe's name is taken, and the Agent
+/// runs with no pipe for the Terminal. Or the single-instance plugin finds the
+/// old name: it ends the new process when the old window is still there, and
+/// else the new one runs with no guard against a second start. The system
+/// does not say in which order it closes what a process held, so the pipe on
+/// standard input alone does not tell that these are free.
+#[cfg(windows)]
+mod old {
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    };
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetCurrentProcessId, GetProcessTimes, OpenProcess, WaitForSingleObject,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    };
+
+    /// The longest wait for the end of the old process, in milliseconds. It
+    /// starts when the old process has closed the pipe, so only the system's
+    /// own last steps are left. After it the Agent starts as it did before.
+    pub const CAP_MS: u32 = 5_000;
+
+    /// An open handle. Closed when dropped.
+    pub struct Open(HANDLE);
+
+    impl Drop for Open {
+        fn drop(&mut self) {
+            // SAFETY: the handle is open and this is its only owner.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    /// The id of the process that started this one, as the system wrote it
+    /// down then. That process can be gone, and its id in use again.
+    pub fn parent_id() -> Option<u32> {
+        // SAFETY: the call takes nothing and cannot fail.
+        let me = unsafe { GetCurrentProcessId() };
+        // SAFETY: the call takes two numbers.
+        let list = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if list == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let list = Open(list);
+        // SAFETY: the struct is plain numbers and a name: all zero is valid.
+        let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        // SAFETY: the list is open and `entry` has its size set.
+        let mut more = unsafe { Process32FirstW(list.0, &mut entry) };
+        while more != 0 {
+            if entry.th32ProcessID == me {
+                let parent = entry.th32ParentProcessID;
+                return (parent != 0 && parent != me).then_some(parent);
+            }
+            // SAFETY: as above.
+            more = unsafe { Process32NextW(list.0, &mut entry) };
+        }
+        None
+    }
+
+    /// Opens a process to wait for it and to read when it started. Nothing
+    /// more can be done with this handle.
+    pub fn open(id: u32) -> Option<Open> {
+        let rights = PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
+        // SAFETY: the call takes three numbers.
+        let handle = unsafe { OpenProcess(rights, 0, id) };
+        (!handle.is_null()).then(|| Open(handle))
+    }
+
+    /// When a process started, in the system's own count.
+    fn started(handle: HANDLE) -> Option<u64> {
+        let zero = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut start, mut end, mut kernel, mut user) = (zero, zero, zero, zero);
+        // SAFETY: the handle is open and the four places are this function's.
+        let ok = unsafe { GetProcessTimes(handle, &mut start, &mut end, &mut kernel, &mut user) };
+        (ok != 0).then(|| u64::from(start.dwHighDateTime) << 32 | u64::from(start.dwLowDateTime))
+    }
+
+    /// Whether `process` started before this one. A process that got the id
+    /// of the old one started later, so it is never waited for.
+    pub fn older(process: &Open) -> bool {
+        // SAFETY: the call takes nothing and gives a handle that is not closed.
+        let me = unsafe { GetCurrentProcess() };
+        matches!((started(process.0), started(me)), (Some(theirs), Some(ours)) if theirs < ours)
+    }
+
+    /// The process that started this one, when it is still that process.
+    pub fn find() -> Option<Open> {
+        parent_id().and_then(open).filter(older)
+    }
+
+    /// Waits for the end of `process`, for `cap_ms` at most. True when it
+    /// ended: the system has then closed everything that it held.
+    pub fn gone(process: &Open, cap_ms: u32) -> bool {
+        // SAFETY: the handle is open and has the right to wait.
+        unsafe { WaitForSingleObject(process.0, cap_ms) == WAIT_OBJECT_0 }
     }
 }
 
@@ -309,6 +426,51 @@ mod tests {
         // No wait, and so no read of standard input, for any other start.
         wait_for_old(&["agent", "--autostart"]);
     }
+
+    /// This test program in list mode: it prints its test names and ends.
+    #[cfg(windows)]
+    fn short_lived() -> std::process::Child {
+        Command::new(std::env::current_exe().unwrap())
+            .arg("--list")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_process_finds_the_one_that_started_it() {
+        let parent = old::parent_id().expect("the test runner");
+        assert_ne!(parent, std::process::id());
+        // The runner started before this process and is still there.
+        assert!(old::find().is_some());
+    }
+
+    /// The system can give the id of the old process to a new one. A new one
+    /// started later, and a restarted Agent must not wait for it.
+    #[cfg(windows)]
+    #[test]
+    fn a_process_that_started_later_is_not_the_old_one() {
+        let mut child = short_lived();
+        let later = old::open(child.id()).expect("the child");
+        assert!(!old::older(&later));
+        let me = old::open(std::process::id()).expect("this process");
+        assert!(!old::older(&me));
+        child.wait().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_wait_ends_with_the_process_or_at_the_cap() {
+        let me = old::open(std::process::id()).expect("this process");
+        assert!(!old::gone(&me, 20));
+        let mut child = short_lived();
+        let ended = old::open(child.id()).expect("the child");
+        assert!(old::gone(&ended, 60_000));
+        child.wait().unwrap();
+    }
 }
 
 /// These read the source, so they run on every platform.
@@ -351,6 +513,19 @@ mod pin_tests {
         assert!(function(&code, "fn stop_sessions(").contains("s.stop_all();"));
         assert!(function(&code, "fn end_connection(").contains("state::<ConnectionSlot>().stop();"));
         assert!(function(&code, "fn quit(").contains("self.0.exit(0);"));
+    }
+
+    /// On Windows the pipe closes while the old process still holds other
+    /// things. The handle is taken before the read and waited for after it.
+    #[test]
+    fn a_restarted_agent_waits_for_the_old_process_itself() {
+        let code = source();
+        let wait = function(&code, "pub fn wait_for_old<");
+        let find = wait.find("let old = old::find();").expect("the handle");
+        let read = wait.find("io::copy(").expect("the read");
+        let gone = wait.find("old::gone(old, old::CAP_MS);").expect("the wait");
+        assert!(find < read && read < gone);
+        assert!(function(&code, "pub fn find(").contains(".filter(older)"));
     }
 
     /// The wait comes before the app, its single instance and its pipe.

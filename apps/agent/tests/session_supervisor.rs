@@ -7,10 +7,14 @@
 //! started, and no `claude` is: a shell script made here stands in, always by
 //! its full path in a temp folder. The only processes signalled are ones this
 //! started, through the launcher's one guarded function.
+//!
+//! On Windows it holds one test, of the restart alone (`mod windows`).
 
 fn main() {
     #[cfg(unix)]
     unix::main();
+    #[cfg(windows)]
+    windows::main();
 }
 
 #[cfg(unix)]
@@ -852,5 +856,195 @@ wait
         all_gone(&pids);
         assert!(flows.line.open().is_none());
         assert_eq!(spy.0.load(Ordering::SeqCst), 0);
+    }
+}
+
+/// A restart through `wall.rs` with real processes, on Windows. One program
+/// is the test, the old process and the new one. The Agent is never started:
+/// a pipe with a name made here stands in for the Terminal's pipe.
+#[cfg(windows)]
+mod windows {
+    use std::ffi::OsString;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    use agent_lib::wall;
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+    };
+
+    /// A stand-in Agent that restarts itself and ends.
+    const RESTARTING: &str = "--stand-in-restart";
+    /// The folder of the test, for both of its processes.
+    const RESTART_DIR: &str = "LABS_RESTART_TEST_DIR";
+    /// The id of the old process, for the new one. Only a number.
+    const OLD_ID: &str = "LABS_RESTART_TEST_OLD";
+    /// What the old process holds at its end. The system closes these one by
+    /// one, so its end comes a while after the first one is closed.
+    const HELD: usize = 200_000;
+
+    pub fn main() {
+        let args: Vec<OsString> = std::env::args_os().collect();
+        if args.get(1).is_some_and(|a| a == wall::AFTER_RESTART_ARG) {
+            restarted(&args);
+        }
+        if args.get(1).is_some_and(|a| a == RESTARTING) {
+            restarting();
+        }
+        run(&args);
+    }
+
+    fn run(args: &[OsString]) {
+        let tests: [(&str, fn()); 1] = [(
+            "wall::a_restarted_process_builds_only_when_the_old_one_has_ended",
+            restart_hands_over,
+        )];
+        let words: Vec<&str> = args.iter().skip(1).filter_map(|a| a.to_str()).collect();
+        if words.contains(&"--list") {
+            tests.iter().for_each(|(name, _)| println!("{name}: test"));
+            return;
+        }
+        // `--skip <part>` and one filter, as the other test programs read them.
+        let (mut skips, mut filter, mut i) = (Vec::<&str>::new(), "", 0);
+        while i < words.len() {
+            if words[i] == "--skip" {
+                skips.extend(words.get(i + 1).copied());
+                i += 1;
+            } else if !words[i].starts_with('-') && filter.is_empty() {
+                filter = words[i];
+            }
+            i += 1;
+        }
+        let (mut passed, mut failed) = (0, 0);
+        for (name, test) in tests
+            .iter()
+            .filter(|(n, _)| n.contains(filter) && !skips.iter().any(|s| n.contains(s)))
+        {
+            let ok = std::panic::catch_unwind(test).is_ok();
+            println!("test {name} ... {}", if ok { "ok" } else { "FAILED" });
+            if ok {
+                passed += 1;
+            } else {
+                failed += 1;
+            }
+        }
+        println!("\ntest result: {passed} passed; {failed} failed (restart processes)\n");
+        if failed > 0 {
+            std::process::exit(101);
+        }
+    }
+
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let end = Instant::now() + Duration::from_secs(30);
+        while !done() {
+            assert!(Instant::now() < end, "not in 30 s: {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// The pipe of one test run. The folder's name is random.
+    fn pipe_name(dir: &Path) -> String {
+        let run = dir.file_name().unwrap().to_string_lossy();
+        format!(r"\\.\pipe\626labs-restart-test-{run}")
+    }
+
+    /// Whether the process with this id has ended. The test holds the old
+    /// process open, so its id stays its own.
+    fn ended(id: u32, wait_ms: u32) -> bool {
+        // SAFETY: the call takes three numbers.
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, id) };
+        if handle.is_null() {
+            return true;
+        }
+        // SAFETY: the handle is open, with the right to wait, and closed here.
+        unsafe {
+            let ended = WaitForSingleObject(handle, wait_ms) == WAIT_OBJECT_0;
+            CloseHandle(handle);
+            ended
+        }
+    }
+
+    /// The old process: it restarts itself, holds much and the pipe's name,
+    /// and ends a while later.
+    fn restarting() -> ! {
+        let dir = PathBuf::from(std::env::var_os(RESTART_DIR).unwrap());
+        let me = std::env::current_exe().unwrap();
+        // Before any other thread exists.
+        std::env::set_var(OLD_ID, std::process::id().to_string());
+        wall::spawn_again(&me).unwrap();
+        for _ in 0..HELD {
+            // SAFETY: an event with no name and no owner. Never closed here:
+            // the system closes it when this process ends.
+            unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+        }
+        // Taken last, as the Agent takes a new one for each Terminal that
+        // connects. In every run here the system closed the pipe of the
+        // hand-over first and this one much later, so a new process that
+        // waits only for that pipe finds the name still taken.
+        let _server = pipe::transport::Server::bind(&pipe_name(&dir), &me).unwrap();
+        // Long enough that a new process which did not wait would be seen.
+        std::thread::sleep(Duration::from_millis(700));
+        fs::write(dir.join("old-ending"), "").unwrap();
+        std::process::exit(0);
+    }
+
+    /// The new process, started with the arguments of a restart. It writes
+    /// down what it found, then stays until the test says go.
+    fn restarted(args: &[OsString]) -> ! {
+        let dir = PathBuf::from(std::env::var_os(RESTART_DIR).unwrap());
+        let old: u32 = std::env::var(OLD_ID).unwrap().parse().unwrap();
+        let args: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        wall::wait_for_old(&args);
+        // First, with no wait: the old process has ended or it has not.
+        let old_ended = ended(old, 0);
+        let old_ending = dir.join("old-ending").exists();
+        // Once, with no second try: the name is free or it is not.
+        let me = std::env::current_exe().unwrap();
+        let bound = pipe::transport::Server::bind(&pipe_name(&dir), &me);
+        let found = format!(
+            "args {}\nold_ending {old_ending}\nold_ended {old_ended}\nbound {}\npid {}\n",
+            args[1..].join(" "),
+            bound.is_ok(),
+            std::process::id(),
+        );
+        fs::write(dir.join("new.part"), found).unwrap();
+        fs::rename(dir.join("new.part"), dir.join("new")).unwrap();
+        let end = Instant::now() + Duration::from_secs(40);
+        while !dir.join("go").exists() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::process::exit(0);
+    }
+
+    fn restart_hands_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let mut old = Command::new(std::env::current_exe().unwrap())
+            .arg(RESTARTING)
+            .env(RESTART_DIR, dir)
+            .spawn()
+            .unwrap();
+        until("the new process has looked", || dir.join("new").exists());
+        let found = fs::read_to_string(dir.join("new")).unwrap();
+        let (found, new) = found.trim_end().rsplit_once("\npid ").unwrap();
+        assert_eq!(
+            found.lines().collect::<Vec<_>>(),
+            [
+                "args --after-restart --autostart --show-status",
+                "old_ending true",
+                "old_ended true",
+                "bound true",
+            ]
+        );
+        assert!(old.wait().unwrap().success());
+        fs::write(dir.join("go"), "").unwrap();
+        let new: u32 = new.parse().unwrap();
+        assert!(ended(new, 30_000), "the new process did not end");
     }
 }
