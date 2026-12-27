@@ -11,25 +11,32 @@
 //!
 //! With `LABS_AGENT_SMOKE_SECOND` exactly `1` it also writes `<out>.waiting`
 //! and waits for a second start to hand over (the single instance).
+//!
+//! With `LABS_AGENT_SMOKE_RESTART` exactly `1` the Agent calls the real restart
+//! of the lane switch once (`wall.rs`), with the lane unchanged: nothing here
+//! writes it. The first process writes `<out>.restarted` (its id and its pipe
+//! socket) and no result. The new process passes the lane check above like any
+//! start, writes its id to `<out>.second` and writes the result.
 
 use std::ffi::OsStr;
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItemKind};
 use tauri::{AppHandle, Manager, Wry};
 
 use crate::lane::{self, Lane};
 use crate::mac_desktop::Permission;
 use crate::sessions::Sessions;
-use crate::{enrollment, files, mac_desktop, paths, sessions_unix, startup, updater};
+use crate::{enrollment, files, mac_desktop, paths, sessions_unix, startup, tray, updater, wall};
 
 const OUT_VAR: &str = "LABS_AGENT_SMOKE_OUT";
 const SECOND_VAR: &str = "LABS_AGENT_SMOKE_SECOND";
+const RESTART_VAR: &str = "LABS_AGENT_SMOKE_RESTART";
 const MAX_PATH_CHARS: usize = 1024;
 /// A run that is not done after this long is taken for dead.
 const WAIT: Duration = Duration::from_secs(25);
@@ -44,10 +51,13 @@ struct Run {
     home: PathBuf,
     lane: Lane,
     second: bool,
+    restart: bool,
 }
 
 static RUN: OnceLock<Run> = OnceLock::new();
 static MENU: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// The texts of the lane line and of the switch, as the menu was given them.
+static LANE_WORDS: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
 static SECOND_SEEN: AtomicBool = AtomicBool::new(false);
 static EXIT: OnceLock<i32> = OnceLock::new();
 
@@ -73,6 +83,12 @@ struct Report {
     lane: &'static str,
     activation_policy: &'static str,
     menu: Vec<String>,
+    lane_state: String,
+    lane_switch: String,
+    pid: u32,
+    /// In a restart run only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    restart: Option<Restarted>,
     icon_template: bool,
     socket: Option<Socket>,
     home_mode: String,
@@ -97,6 +113,27 @@ struct Report {
     sessions: Option<usize>,
     notifications: Notifications,
     errors: Vec<&'static str>,
+}
+
+/// What the first process of a restart run leaves for the new one.
+#[derive(Serialize, Deserialize)]
+struct Before {
+    pid: u32,
+    /// The device and file number of its pipe socket.
+    socket: (u64, u64),
+}
+
+/// What the new process saw.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Restarted {
+    restarted: bool,
+    /// The old process was gone before this one built anything.
+    old_gone: bool,
+    /// The pipe socket is this process's own: it took the lock and bound.
+    socket_new: bool,
+    /// The argument that shows the Status view arrived. A smoke run shows none.
+    show_status_asked: bool,
 }
 
 /// What this run asked of the notification center. It asks nothing of the
@@ -215,6 +252,11 @@ pub fn begin() -> bool {
         stop(&out, "home");
     };
     let second = std::env::var_os(SECOND_VAR).as_deref() == Some(OsStr::new("1"));
+    let restart = std::env::var_os(RESTART_VAR).as_deref() == Some(OsStr::new("1"));
+    // The new process of a restart run: the script learns its id at once.
+    if restart && beside(&out, ".restarted").exists() {
+        let _ = files::write(&beside(&out, ".second"), std::process::id().to_string());
+    }
     let late = out.clone();
     std::thread::spawn(move || {
         std::thread::sleep(WAIT);
@@ -225,8 +267,28 @@ pub fn begin() -> bool {
         home,
         lane,
         second,
+        restart,
     })
     .is_ok()
+}
+
+fn beside(out: &Path, end: &str) -> PathBuf {
+    let mut name = out.as_os_str().to_owned();
+    name.push(end);
+    PathBuf::from(name)
+}
+
+fn socket_id(home: &Path) -> Option<(u64, u64)> {
+    let meta = std::fs::symlink_metadata(pipe_socket(home)).ok()?;
+    meta.file_type()
+        .is_socket()
+        .then(|| (meta.dev(), meta.ino()))
+}
+
+/// What the old process left, in the new one only.
+fn before(run: &Run) -> Option<Before> {
+    let text = std::fs::read(beside(&run.out, ".restarted")).ok()?;
+    serde_json::from_slice(&text).ok()
 }
 
 /// The ids of the menu the menu bar item was given, in order. A separator has
@@ -241,6 +303,16 @@ pub fn built_menu(menu: &Menu<Wry>) -> tauri::Result<()> {
         })
         .collect();
     *MENU.lock().unwrap_or_else(|e| e.into_inner()) = ids;
+    let mut words = LANE_WORDS.lock().unwrap_or_else(|e| e.into_inner());
+    for item in menu.items()? {
+        if let MenuItemKind::MenuItem(item) = item {
+            if item.id().0 == tray::LANE_STATE_ID {
+                words.0 = item.text()?;
+            } else if item.id().0 == tray::LANE_SWITCH_ID {
+                words.1 = item.text()?;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -357,6 +429,29 @@ fn report(app: &AppHandle, run: &Run) -> Report {
     if terminal.is_empty() {
         errors.push("the layout names no Terminal");
     }
+    let restart = run.restart.then(|| {
+        let old = before(run);
+        let new = socket_id(&run.home);
+        // SAFETY: getppid takes nothing and cannot fail.
+        let parent = unsafe { libc::getppid() };
+        Restarted {
+            restarted: old.is_some(),
+            old_gone: old
+                .as_ref()
+                .is_some_and(|o| u32::try_from(parent).is_ok_and(|p| p != o.pid)),
+            socket_new: old.is_some_and(|o| new.is_some_and(|n| n != o.socket)),
+            show_status_asked: std::env::args().any(|a| a == startup::SHOW_STATUS_ARG),
+        }
+    });
+    if let Some(r) = &restart {
+        if !(r.restarted && r.old_gone && r.socket_new && r.show_status_asked) {
+            errors.push("the restart did not hand over");
+        }
+    }
+    let (lane_state, lane_switch) = LANE_WORDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if lane_state.is_empty() || lane_switch.is_empty() {
+        errors.push("no lane items");
+    }
     let notifications = notifications(&mut errors);
     let updater = updater::state_here();
     if updater != updater::State::DevBuild {
@@ -369,6 +464,10 @@ fn report(app: &AppHandle, run: &Run) -> Report {
         // What set-up asked for; the script asks the system what it got.
         activation_policy: "accessory",
         menu,
+        lane_state,
+        lane_switch,
+        pid: std::process::id(),
+        restart,
         // `tray.rs` sets the icon and the flag in one place on macOS.
         icon_template: true,
         socket,
@@ -399,8 +498,29 @@ pub fn watch(app: AppHandle) {
         return;
     };
     std::thread::spawn(move || {
-        until(|| app.tray_by_id("main").is_some() && pipe_socket(&run.home).exists());
+        // After a restart the old socket's file is still there: wait for ours.
+        let old = before(run);
+        until(|| {
+            app.tray_by_id("main").is_some()
+                && socket_id(&run.home)
+                    .is_some_and(|new| old.as_ref().is_none_or(|o| o.socket != new))
+        });
         std::thread::sleep(SETTLE);
+        // The first process of a restart run: the real restart, once.
+        if run.restart && old.is_none() {
+            let left = socket_id(&run.home).map(|socket| Before {
+                pid: std::process::id(),
+                socket,
+            });
+            let Some(left) = left else {
+                stop(&run.out, "socket");
+            };
+            write(&beside(&run.out, ".restarted"), &left);
+            if wall::restart(&app).is_err() {
+                stop(&run.out, "restart");
+            }
+            return;
+        }
         if run.second {
             let mut waiting = run.out.clone().into_os_string();
             waiting.push(".waiting");

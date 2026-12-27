@@ -1,0 +1,73 @@
+# A dry run of the signed macOS release, started by hand from main.
+#
+# It does every step of the release-mac job in release.yml but the last: it
+# builds, signs, notarizes, staples and checks, then keeps the files as an
+# artifact of this run for 7 days. It makes no tag and no GitHub Release.
+#
+# It runs in the "release" environment, so only main may use it, and it reads
+# the Apple secrets there (docs/mac-release.md). No pull request can start it.
+# GitHub-hosted runners only. This repo is public: never use self-hosted runners.
+
+name: Release (macOS dry run)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dry-run:
+    runs-on: macos-latest
+    environment: release
+    timeout-minutes: 60
+    env:
+      VPK_VERSION: 1.2.161   # same as the velopack crate in apps/agent/Cargo.toml
+      DOTNET_ROLL_FORWARD: Major
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Install vpk
+        run: |
+          dotnet tool install -g vpk --version "$VPK_VERSION"
+          echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+
+      - name: Fetch prior macOS release (for deltas)
+        # Before the first release there is none: tolerated.
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p dist/release
+          vpk download github --repoUrl "https://github.com/$GITHUB_REPOSITORY" --token "$GITHUB_TOKEN" --channel osx --outputDir dist/release
+
+      - name: Build, sign, notarize and check
+        env:
+          APPLE_APP_CERT_P12_BASE64: ${{ secrets.APPLE_APP_CERT_P12_BASE64 }}
+          APPLE_INSTALLER_CERT_P12_BASE64: ${{ secrets.APPLE_INSTALLER_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_NOTARY_KEY_P8_BASE64: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        run: bash scripts/release-mac.sh dist/release
+
+      - name: Remove the signing keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/release-mac.keychain-db" || true
+
+      - name: Keep the files of this run
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-release-dry-run
+          path: dist/release
+          retention-days: 7
+          if-no-files-found: error
