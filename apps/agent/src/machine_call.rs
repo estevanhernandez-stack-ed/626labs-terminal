@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 
 use crate::enrollment::now_ms;
 use crate::identity::MachineKey;
+use crate::lane::{Lane, LOCAL_ONLY};
 
 /// The route prefix the Lab serves machine calls on.
 pub const CALL_PREFIX: &str = "/machines/call/";
@@ -70,6 +71,7 @@ pub trait MachineTransport: Send + Sync {
 
 /// HTTPS to the Lab through `ureq`. Outbound only.
 pub struct HttpsMachine {
+    lane: Lane,
     base: String,
     machine_id: String,
     key: MachineKey,
@@ -77,8 +79,9 @@ pub struct HttpsMachine {
 }
 
 impl HttpsMachine {
-    pub fn new(base: &str, machine_id: String, key: MachineKey) -> Self {
+    pub fn new(lane: Lane, base: &str, machine_id: String, key: MachineKey) -> Self {
         Self {
+            lane,
             base: base.trim_end_matches('/').to_owned(),
             machine_id,
             key,
@@ -91,6 +94,9 @@ impl HttpsMachine {
 
 impl MachineTransport for HttpsMachine {
     fn call(&self, tool: &str, body: &Value) -> Result<(u16, Value), String> {
+        if !self.lane.may_call_lab() {
+            return Err(LOCAL_ONLY.to_owned());
+        }
         let path = format!("{CALL_PREFIX}{tool}");
         // Serialized once: these exact bytes are hashed and sent.
         let text = serde_json::to_string(body).map_err(|e| e.to_string())?;

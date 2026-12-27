@@ -1,14 +1,14 @@
 //! Enrollment with the Lab (build plan B4, server side A1).
 //!
-//! 1. Make a key pair; the private key goes to Credential Manager.
+//! 1. Make a key pair; the private key goes to the key store.
 //! 2. `POST /machines/enroll/start` with the public key, signed. The Lab
 //!    answers with a short code that lasts 10 minutes.
 //! 3. The owner approves the code in the dashboard and names the machine.
 //! 4. `POST /machines/enroll/finish`, signed, until the Lab says approved
 //!    (or expired). Save the machine id in `machine.json`.
 //!
-//! The machine id and name are not secret; the key never leaves Credential
-//! Manager. Reset removes both.
+//! The machine id and name are not secret; the key never leaves the key
+//! store. Reset removes both.
 
 use std::fs;
 use std::io;
@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::identity::{KeyStore, MachineKey};
+use crate::lane::{Lane, LOCAL_ONLY};
 
 /// The Lab's `mcp` function. `/machines/**` routes live under it.
 pub const LAB_BASE_URL: &str = "https://us-central1-project-626labs.cloudfunctions.net/mcp";
@@ -43,13 +44,15 @@ pub trait LabTransport: Send + Sync {
 
 /// HTTPS to the Lab through `ureq`. Outbound only.
 pub struct HttpsLab {
+    lane: Lane,
     base: String,
     agent: ureq::Agent,
 }
 
 impl HttpsLab {
-    pub fn new(base: &str) -> Self {
+    pub fn new(lane: Lane, base: &str) -> Self {
         Self {
+            lane,
             base: base.trim_end_matches('/').to_owned(),
             agent: ureq::AgentBuilder::new()
                 .timeout(std::time::Duration::from_secs(20))
@@ -60,6 +63,9 @@ impl HttpsLab {
 
 impl LabTransport for HttpsLab {
     fn post_json(&self, path: &str, body: &Value) -> Result<(u16, Value), String> {
+        if !self.lane.may_call_lab() {
+            return Err(LOCAL_ONLY.to_owned());
+        }
         let url = format!("{}{path}", self.base);
         let result = self.agent.post(&url).send_json(body.clone());
         let response = match result {
@@ -189,7 +195,7 @@ pub fn save_machine(home: &Path, record: &MachineRecord) -> io::Result<()> {
     fs::rename(&tmp, home.join(MACHINE_FILE))
 }
 
-/// Wipes the key from Credential Manager and the saved machine id.
+/// Wipes the key from the key store and the saved machine id.
 pub fn reset(store: &dyn KeyStore, home: &Path) -> Result<(), String> {
     store.delete()?;
     match fs::remove_file(home.join(MACHINE_FILE)) {
@@ -202,6 +208,10 @@ pub fn reset(store: &dyn KeyStore, home: &Path) -> Result<(), String> {
 /// The key to enroll with: a fresh one, saved before it is used, so a crash
 /// between start and finish never leaves a code tied to a lost key.
 pub fn fresh_key(store: &dyn KeyStore) -> Result<MachineKey, String> {
+    // Never over a key that could not be read: the enrolled machine would be
+    // lost. Windows has not had this check, and does not change here.
+    #[cfg(not(windows))]
+    store.load()?;
     let key = MachineKey::generate()?;
     store.save(&key)?;
     Ok(key)

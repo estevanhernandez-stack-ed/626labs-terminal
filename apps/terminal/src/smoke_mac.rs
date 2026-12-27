@@ -9,11 +9,20 @@
 //! function that an open event calls, and the window says when it waits for
 //! a real one.
 //!
+//! It stands in for the Agent too: one request to run a fixed harmless line
+//! goes to the handler of the pipe's messages (`agent_link.rs`), and so does
+//! its end. There is no command that approves a request, on purpose: a way to
+//! approve with no person, also in a debug build, would be a way around the
+//! gate that the run is to look at. The tests on a real pty prove what an
+//! approval writes (`pty/unix_tests.rs`).
+//!
 //! The person's clipboard text is kept and put back. With anything on it
 //! that is more than text nothing is touched. What the person copies during
 //! the run stays: the old text goes back only over what the run put there.
 
-use crate::smoke;
+use crate::approval::{self, Approvals};
+use crate::pty::Sessions;
+use crate::{agent_link, smoke};
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
     NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSPasteboard, NSPasteboardTypePNG,
@@ -22,6 +31,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSBundle, NSData, NSPoint, NSString};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use tauri::Manager;
 
 /// The types that a copy of plain text leaves.
 const PLAIN: [&str; 5] = [
@@ -117,6 +127,39 @@ fn bundle_words(identifier: Option<&str>, version: Option<&str>, dev: bool) -> S
     format!("bundle {identifier} {version}, {form} form")
 }
 
+/// What the bundle step says of the Agent's helper app, from its
+/// `Info.plist` as `scripts/build-mac.sh` writes it.
+fn helper_words(plist: Option<&str>) -> String {
+    let Some(plist) = plist else {
+        return "no helper".to_owned();
+    };
+    let plist: String = plist.split_whitespace().collect();
+    let identifier = plist
+        .split_once("<key>CFBundleIdentifier</key><string>")
+        .and_then(|(_, rest)| rest.split_once("</string>"))
+        .map_or("with no identifier", |(value, _)| value);
+    let menu_bar = plist.contains("<key>LSUIElement</key><true/>");
+    format!("helper {identifier}, LSUIElement {menu_bar}")
+}
+
+/// Where this program's layout puts the Agent, and in a bundle whether it is
+/// there. The path is cut at the bundle, so it names no one.
+#[tauri::command]
+pub fn smoke_agent_path() -> Result<String, String> {
+    let own = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .map_err(|_| "this program's path is not known")?;
+    let agent = pipe::transport::sibling_exe("agent.exe").map_err(|e| e.to_string())?;
+    let Some(app) = pipe::transport::outer_bundle(&own) else {
+        return Ok("agent beside this program".to_owned());
+    };
+    let inside = agent
+        .strip_prefix(&app)
+        .map_err(|_| "the Agent is outside the bundle")?;
+    let there = if agent.is_file() { "there" } else { "missing" };
+    Ok(format!("agent {}, {there}", inside.display()))
+}
+
 /// The main bundle as macOS sees it in this process, and whether Tauri was
 /// built in its development form.
 #[tauri::command]
@@ -127,7 +170,14 @@ pub fn smoke_bundle() -> String {
         .objectForInfoDictionaryKey(&NSString::from_str("CFBundleShortVersionString"))
         .and_then(|v| v.downcast::<NSString>().ok())
         .map(|s| s.to_string());
-    bundle_words(identifier.as_deref(), version.as_deref(), tauri::is_dev())
+    let words = bundle_words(identifier.as_deref(), version.as_deref(), tauri::is_dev());
+    if identifier.is_none() {
+        return words;
+    }
+    let plist = Path::new(&bundle.bundlePath().to_string())
+        .join("Contents/Helpers/626 Labs Agent.app/Contents/Info.plist");
+    let plist = std::fs::read_to_string(plist).ok();
+    format!("{words}; {}", helper_words(plist.as_deref()))
 }
 
 /// A folder that the script made beside the first tab's folder, or none
@@ -188,6 +238,182 @@ pub fn smoke_event(startup: tauri::State<'_, crate::Startup>) -> Result<bool, St
         .open(mark)
         .map_err(|e| e.kind().to_string())?;
     Ok(true)
+}
+
+/// WebKit stops a page that nobody sees after some seconds, and its timers
+/// with it. A default run keeps its window out of sight, and the bar closes
+/// its tab 8 s after the request ends. A script that does nothing, sent once
+/// a second for half a minute, keeps the run's page awake.
+fn keep_page_running(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    std::thread::spawn(move || {
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            if window.eval("void 0").is_err() {
+                break;
+            }
+        }
+    });
+}
+
+/// The id of the run's one request, and the line it asks to run.
+const REQUEST: &str = "smoke-approval";
+const REQUEST_LINE: &str = "printf 'approve-%s\\n' 626";
+
+/// The Agent's Propose for the fixed line in the first tab's folder, which is
+/// the answer. No Decision can leave: no Agent is connected.
+#[tauri::command(async)]
+pub fn smoke_propose(
+    app: tauri::AppHandle,
+    startup: tauri::State<'_, crate::Startup>,
+) -> Result<String, String> {
+    let folder = smoke::first_folder(&startup)?
+        .to_string_lossy()
+        .into_owned();
+    keep_page_running(&app);
+    agent_link::smoke_deliver(
+        &app,
+        pipe::Message::Propose {
+            id: REQUEST.to_owned(),
+            sender_name: "Smoke run".to_owned(),
+            sender_kind: "agent".to_owned(),
+            folder: folder.clone(),
+            command: REQUEST_LINE.to_owned(),
+            recipe: None,
+            choices: vec!["once".to_owned()],
+            expires_at_ms: approval::now_ms() + 60_000,
+            return_result: false,
+        },
+    );
+    Ok(folder)
+}
+
+/// The Agent's Withdraw of that request.
+#[tauri::command(async)]
+pub fn smoke_withdraw(
+    app: tauri::AppHandle,
+    startup: tauri::State<'_, crate::Startup>,
+) -> Result<(), String> {
+    smoke::first_folder(&startup)?;
+    agent_link::smoke_deliver(
+        &app,
+        pipe::Message::Withdraw {
+            id: REQUEST.to_owned(),
+        },
+    );
+    Ok(())
+}
+
+/// How the request stands, and the program of its tab's shell.
+#[derive(serde::Serialize)]
+pub struct Request {
+    state: String,
+    shell: String,
+}
+
+/// The program of a process, as the system names it.
+fn program_of(pid: u32) -> Option<String> {
+    let mut buf = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: the call writes at most the length it is given into `buf`.
+    let n = unsafe {
+        libc::proc_pidpath(
+            i32::try_from(pid).ok()?,
+            buf.as_mut_ptr().cast(),
+            buf.len() as u32,
+        )
+    };
+    let n = usize::try_from(n).ok().filter(|n| *n > 0)?;
+    let path = std::str::from_utf8(buf.get(..n)?).ok()?;
+    Path::new(path)
+        .file_name()
+        .map(|f| f.to_string_lossy().into_owned())
+}
+
+/// A shell that starts as a result tab's does, with a nonce of its own.
+#[derive(serde::Serialize)]
+pub struct ResultTab {
+    #[serde(flatten)]
+    spawned: crate::pty::Spawned,
+    nonce: String,
+}
+
+/// Opens a result tab's shell in the first tab's folder, for the page to
+/// adopt. No request is behind it, so what the page reports for it goes
+/// nowhere, and nothing is written to it here.
+#[tauri::command(async)]
+pub fn smoke_result_tab(
+    app: tauri::AppHandle,
+    startup: tauri::State<'_, crate::Startup>,
+) -> Result<ResultTab, String> {
+    let folder = smoke::first_folder(&startup)?;
+    let shell = crate::pty::approval_shell_here().ok_or("No shell.")?;
+    let nonce = crate::shell_report::new_nonce().ok_or("No randomness.")?;
+    let zdotdir = std::env::var_os("ZDOTDIR");
+    let init = crate::shell_report::unix::start(shell, &nonce, &std::env::temp_dir(), zdotdir)
+        .map_err(|e| e.kind().to_string())?;
+    let args = init.args.clone();
+    keep_page_running(&app);
+    let spawned = app.state::<Sessions>().spawn_with(
+        app.clone(),
+        Some(folder.to_string_lossy().into_owned()),
+        Some(shell.to_owned()),
+        &args,
+        Some(init),
+        80,
+        24,
+    )?;
+    Ok(ResultTab { spawned, nonce })
+}
+
+/// The id of the run's one closed session.
+const CLOSED_ID: &str = "00000000-0000-4000-8000-000000000626";
+
+/// Puts one closed Claude session in the list, in memory, for the first
+/// tab's folder, and answers with that folder. It goes in as an approved
+/// line does, under a tab number that no tab has. Nothing is written to a
+/// file or to a shell.
+#[tauri::command]
+pub fn smoke_closed_session(
+    startup: tauri::State<'_, crate::Startup>,
+    resumes: tauri::State<'_, crate::resume::Resumes>,
+) -> Result<String, String> {
+    let folder = smoke::first_folder(&startup)?
+        .to_string_lossy()
+        .into_owned();
+    let line =
+        format!("claude --session-id {CLOSED_ID} --permission-mode plan 'it'\\''s the smoke task'");
+    let kept = resumes.with(|s| {
+        let kept = s.on_started(u32::MAX, &folder, &line, approval::now_ms());
+        s.on_named(u32::MAX, "Smoke session");
+        (kept, false)
+    });
+    match kept {
+        Some(true) => Ok(folder),
+        _ => Err("The session was not kept.".to_owned()),
+    }
+}
+
+/// Reads the request. It changes nothing.
+#[tauri::command]
+pub fn smoke_request(app: tauri::AppHandle) -> Result<Request, String> {
+    let view = app
+        .state::<Approvals>()
+        .0
+        .lock()
+        .map_err(|_| "approvals are unavailable")?
+        .view(REQUEST)
+        .ok_or("There is no request.")?;
+    let shell = view
+        .tab
+        .and_then(|tab| app.state::<Sessions>().smoke_pid(tab))
+        .and_then(program_of)
+        .unwrap_or_default();
+    Ok(Request {
+        state: view.state,
+        shell,
+    })
 }
 
 /// `keep`, `read`, `text` (with `value`), `image` or `restore`. All but
@@ -264,6 +490,12 @@ mod tests {
     #[test]
     fn the_bundle_step_names_the_bundle_or_says_there_is_none() {
         assert_eq!(bundle_words(None, Some("1.2.3"), true), "no bundle");
+        let plist = include_str!("../../../packaging/mac/Agent.Info.plist");
+        assert_eq!(
+            helper_words(Some(plist)),
+            "helper dev.626labs.agent, LSUIElement true"
+        );
+        assert_eq!(helper_words(None), "no helper");
         assert_eq!(
             bundle_words(Some("com.example.app"), Some("1.2.3"), false),
             "bundle com.example.app 1.2.3, production form"

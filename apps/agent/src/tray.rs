@@ -1,9 +1,14 @@
 //! The tray icon: Status, Missed (with the open count), Sessions (with the
 //! running count), Stop all
-//! sessions, Reports, Recipes, Settings, the update item and Quit.
+//! sessions, Reports, Recipes, Settings, the lane and its switch, the update
+//! item and Quit.
 //!
 //! Status and Settings open the one main window at that view. Closing the
 //! window hides it; the Agent keeps running in the tray until Quit.
+//!
+//! On macOS this is the menu bar item, with the same menu. Its icon is a
+//! template (black with alpha), so the system tints it for the bar. A left
+//! click opens the menu on both.
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -14,6 +19,7 @@ use crate::updater;
 use std::sync::Arc;
 
 use crate::activity_log::{ActivityLog, Event};
+use crate::lane::{self, Shown};
 
 /// Menu item ids.
 pub const STATUS_ID: &str = "status";
@@ -26,6 +32,10 @@ pub const PHONES_ID: &str = "phones";
 pub const MISSED_ID: &str = "missed";
 pub const STOP_SESSIONS_ID: &str = "stop-sessions";
 pub const QUIT_ID: &str = "quit";
+/// The line that says the lane. It is never clickable.
+pub const LANE_STATE_ID: &str = "lane-state";
+/// The switch: a person's click is one of the two ways to it (`wall.rs`).
+pub const LANE_SWITCH_ID: &str = "lane-switch";
 
 /// The views of the main window, selected by the URL hash.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +81,8 @@ pub enum TrayAction {
     /// Apply a downloaded update and restart.
     Update,
     StopSessions,
+    /// Put the wall up, or ask about taking it down.
+    LaneSwitch,
     Quit,
     Ignore,
 }
@@ -87,6 +99,7 @@ pub fn action_for(menu_id: &str) -> TrayAction {
         MISSED_ID => TrayAction::Show(View::Missed),
         STOP_SESSIONS_ID => TrayAction::StopSessions,
         updater::UPDATE_ID => TrayAction::Update,
+        LANE_SWITCH_ID => TrayAction::LaneSwitch,
         QUIT_ID => TrayAction::Quit,
         _ => TrayAction::Ignore,
     }
@@ -97,6 +110,9 @@ pub fn show_view<R: Runtime>(app: &AppHandle<R>, view: View) {
     if let Some(window) = app.get_webview_window("main") {
         // The hash is one of two fixed words, never outside input.
         let _ = window.eval(format!("window.location.hash = '{}';", view.hash()));
+        // A hidden app (Cmd+H) shows no window until the app is shown.
+        #[cfg(target_os = "macos")]
+        let _ = app.show();
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -149,6 +165,43 @@ pub fn set_sessions<R: Runtime>(app: &AppHandle<R>, running: usize) {
     }
 }
 
+/// The two lane items: their texts and whether the switch can be clicked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LaneMenu {
+    pub state: &'static str,
+    pub switch: &'static str,
+    pub on: bool,
+}
+
+/// The menu's words for each state. The Status view takes the same switch,
+/// and the same state line but for the local lane (`wall.rs`). The switch
+/// says only what it does: the state line and the question say the rest.
+pub fn lane_menu(shown: Shown) -> LaneMenu {
+    const DOWN: &str = "Take the wall down…";
+    let (state, switch, on) = match shown {
+        Shown::Lab => ("Lab connection: on", "Put the wall up", true),
+        Shown::Local => ("Wall up: local only", DOWN, true),
+        Shown::Ask => ("Not connected yet", "Choose in Status…", true),
+        Shown::Damaged => ("Wall up: local only (lane file damaged)", DOWN, false),
+    };
+    LaneMenu { state, switch, on }
+}
+
+/// The tray's lane items, so they follow the first-run choice.
+pub struct LaneItems {
+    state: MenuItem<tauri::Wry>,
+    switch: MenuItem<tauri::Wry>,
+}
+
+pub fn set_lane<R: Runtime>(app: &AppHandle<R>, shown: Shown) {
+    if let Some(items) = app.try_state::<LaneItems>() {
+        let words = lane_menu(shown);
+        let _ = items.state.set_text(words.state);
+        let _ = items.switch.set_text(words.switch);
+        let _ = items.switch.set_enabled(words.on);
+    }
+}
+
 pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, STATUS_ID, "Status", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, SETTINGS_ID, "Settings", true, None::<&str>)?;
@@ -165,11 +218,18 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         false,
         None::<&str>,
     )?;
+    // With no Agent home there is no switch, and a click does nothing.
+    let shown = app
+        .try_state::<Arc<lane::Switch>>()
+        .map_or(Shown::Ask, |s| s.shown(app.state::<lane::Chooser>().view()));
+    let words = lane_menu(shown);
+    let lane_state = MenuItem::with_id(app, LANE_STATE_ID, words.state, false, None::<&str>)?;
+    let lane_switch = MenuItem::with_id(app, LANE_SWITCH_ID, words.switch, words.on, None::<&str>)?;
     // Disabled until an update is downloaded (updater.rs).
     let update = MenuItem::with_id(
         app,
         updater::UPDATE_ID,
-        updater::UP_TO_DATE,
+        updater::idle_label(),
         false,
         None::<&str>,
     )?;
@@ -187,13 +247,21 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
             &timed,
             &phones,
             &settings,
+            &lane_state,
+            &lane_switch,
             &update,
             &separator,
             &quit,
         ],
     )?;
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    crate::smoke::built_menu(&menu)?;
     app.manage(updater::UpdateItem(update));
     app.manage(MissedItem(missed));
+    app.manage(LaneItems {
+        state: lane_state,
+        switch: lane_switch,
+    });
     app.manage(SessionItems {
         view: sessions,
         stop: stop_sessions,
@@ -206,6 +274,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match action_for(event.id.as_ref()) {
             TrayAction::Show(view) => show_view(app, view),
             TrayAction::Update => updater::restart_to_install(app),
+            // A click in the native menu, so a person's.
+            TrayAction::LaneSwitch => crate::wall::press(app, lane::Click::Switch),
             TrayAction::StopSessions => {
                 if let Some(s) = app.try_state::<Arc<crate::sessions::Sessions>>() {
                     s.stop_all();
@@ -224,8 +294,16 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
             }
             TrayAction::Ignore => {}
         });
+    #[cfg(not(target_os = "macos"))]
     if let Some(icon) = app.default_window_icon() {
         tray = tray.icon(icon.clone());
+    }
+    // 36 px for the bar's 18 points.
+    #[cfg(target_os = "macos")]
+    {
+        tray = tray
+            .icon(tauri::include_image!("icons/tray-template@2x.png"))
+            .icon_as_template(true);
     }
     tray.build(app)?;
     Ok(())
@@ -247,6 +325,9 @@ mod tests {
         assert_eq!(action_for("stop-sessions"), TrayAction::StopSessions);
         assert_eq!(action_for("quit"), TrayAction::Quit);
         assert_eq!(action_for("update"), TrayAction::Update);
+        assert_eq!(action_for("lane-switch"), TrayAction::LaneSwitch);
+        // The lane line is never an action.
+        assert_eq!(action_for("lane-state"), TrayAction::Ignore);
         assert_eq!(action_for("anything else"), TrayAction::Ignore);
     }
 
@@ -260,6 +341,80 @@ mod tests {
     fn the_sessions_item_shows_the_running_count() {
         assert_eq!(sessions_label(0), "Sessions");
         assert_eq!(sessions_label(2), "Sessions (2 running)");
+    }
+
+    /// Both platforms build their menu from this one list, in this order.
+    #[test]
+    fn the_menu_is_one_list_for_every_platform() {
+        let src = include_str!("tray.rs").replace("\r\n", "\n");
+        let code = &src[..src.find("\nmod tests {").unwrap()];
+        assert_eq!(code.matches("Menu::with_items(").count(), 1);
+        let start = code.find("Menu::with_items(").unwrap();
+        let list = &code[start..start + code[start..].find("\n    )?;").unwrap()];
+        let names: Vec<&str> = list
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix('&')?.strip_suffix(','))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "status",
+                "missed",
+                "sessions",
+                "stop_sessions",
+                "reports",
+                "recipes",
+                "timed",
+                "phones",
+                "settings",
+                "lane_state",
+                "lane_switch",
+                "update",
+                "separator",
+                "quit",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_lane_items_say_each_of_the_four_states() {
+        let down = "Take the wall down…";
+        for (shown, state, switch, on) in [
+            (Shown::Lab, "Lab connection: on", "Put the wall up", true),
+            (Shown::Local, "Wall up: local only", down, true),
+            (Shown::Ask, "Not connected yet", "Choose in Status…", true),
+            (
+                Shown::Damaged,
+                "Wall up: local only (lane file damaged)",
+                down,
+                false,
+            ),
+        ] {
+            assert_eq!(lane_menu(shown), LaneMenu { state, switch, on });
+        }
+        assert_eq!(
+            (LANE_STATE_ID, LANE_SWITCH_ID),
+            ("lane-state", "lane-switch")
+        );
+        // The line is built disabled.
+        let src = include_str!("tray.rs").replace("\r\n", "\n");
+        assert!(src.contains("MenuItem::with_id(app, LANE_STATE_ID, words.state, false,"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_menu_bar_icons_are_black_with_alpha() {
+        for (icon, side) in [
+            (tauri::include_image!("icons/tray-template.png"), 18),
+            (tauri::include_image!("icons/tray-template@2x.png"), 36),
+        ] {
+            assert_eq!((icon.width(), icon.height()), (side, side));
+            let pixels: Vec<&[u8]> = icon.rgba().chunks(4).collect();
+            assert!(pixels.iter().all(|p| p[..3] == [0, 0, 0]));
+            // Clear in the corner and solid in the middle: a dot, not a square.
+            assert_eq!(pixels[0][3], 0);
+            assert_eq!(pixels[(side * (side / 2) + side / 2) as usize][3], 255);
+        }
     }
 
     #[test]

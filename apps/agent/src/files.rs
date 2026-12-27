@@ -59,6 +59,40 @@ pub fn write(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     file.write_all(contents.as_ref())
 }
 
+/// Writes a file that is not there yet. A file or a link of that name is an
+/// error and stays as it is.
+#[cfg(windows)]
+pub fn write_new(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
+    use std::io::Write;
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    file.write_all(contents.as_ref())
+}
+
+/// Writes a file that is not there yet, with mode 0600. A file or a link of
+/// that name is an error and stays as it is.
+#[cfg(unix)]
+pub fn write_new(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
+    use std::io::Write;
+    let mut file = open(OpenOptions::new().write(true).create_new(true), path)?;
+    file.write_all(contents.as_ref())
+}
+
+/// Puts a new file in the place of the one at `path`. It is written beside it
+/// (create-new, so mode 0600 on Unix) and then renamed over it, so a reader
+/// finds the old text or the new one and never a part. A link at `path` is
+/// replaced, never followed.
+pub fn replace(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".new");
+    let beside = std::path::PathBuf::from(name);
+    // One that a stopped Agent left.
+    let _ = fs::remove_file(&beside);
+    write_new(&beside, contents)?;
+    fs::rename(&beside, path).inspect_err(|_| {
+        let _ = fs::remove_file(&beside);
+    })
+}
+
 /// Opens a file to add to its end, making it when it is missing.
 #[cfg(windows)]
 pub fn append(path: &Path) -> io::Result<File> {

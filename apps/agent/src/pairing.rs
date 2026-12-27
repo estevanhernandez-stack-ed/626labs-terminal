@@ -16,6 +16,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::enrollment::now_ms;
+use crate::lane::{Lane, LOCAL_ONLY};
 use crate::machine_call::MachineTransport;
 use crate::phone_crypto::{Offer, PairSecrets};
 use crate::phones::{call_lab, Phone, Phones};
@@ -83,6 +84,7 @@ struct Inner {
 pub type LabLine = Box<dyn Fn() -> Option<Arc<dyn MachineTransport>> + Send + Sync>;
 
 pub struct PairFlow {
+    lane: Lane,
     phones: Arc<Phones>,
     lab: LabLine,
     secrets: fn() -> Result<PairSecrets, String>,
@@ -111,8 +113,9 @@ fn failed(why: &str) -> PairView {
 }
 
 impl PairFlow {
-    pub fn new(phones: Arc<Phones>, lab: LabLine) -> Arc<Self> {
+    pub fn new(lane: Lane, phones: Arc<Phones>, lab: LabLine) -> Arc<Self> {
         Arc::new(Self {
+            lane,
             phones,
             lab,
             secrets: PairSecrets::generate,
@@ -165,6 +168,9 @@ impl PairFlow {
 
     /// Starts a pairing. A running one ends: its QR code no longer works.
     pub fn start(self: &Arc<Self>) -> PairView {
+        if !self.lane.may_call_lab() {
+            return failed(LOCAL_ONLY);
+        }
         let token = self.restart(PairView::Opening);
         let me = Arc::clone(self);
         std::thread::spawn(move || {
@@ -184,6 +190,9 @@ impl PairFlow {
 
     /// Tells the Lab to forget the pairing. Best effort, off this thread.
     fn close(&self) {
+        if !self.lane.may_call_lab() {
+            return;
+        }
         if let Some(lab) = (self.lab)() {
             std::thread::spawn(move || {
                 let _ = call_lab(lab.as_ref(), "phone_pair_close", &json!({}));
@@ -192,6 +201,9 @@ impl PairFlow {
     }
 
     fn run(&self, token: u64) -> Result<(), PairView> {
+        if !self.lane.may_call_lab() {
+            return Err(failed(LOCAL_ONLY));
+        }
         let machine_id = self.phones.machine_id();
         let lab = (self.lab)()
             .filter(|_| !machine_id.is_empty())
@@ -398,6 +410,7 @@ mod tests {
         let lab = Arc::new(Lab::default());
         let line = Arc::clone(&lab);
         let mut flow = PairFlow::new(
+            Lane::Lab,
             phones.clone(),
             Box::new(move || Some(line.clone() as Arc<dyn MachineTransport>)),
         );

@@ -1,7 +1,7 @@
 //! 626 Labs Agent: a small always-on tray app.
 //!
 //! B5: the connection loop (signed polls, heartbeat, backoff, finished ids).
-//! B4: enrollment (key in Credential Manager, code, approval). B3: the local
+//! B4: enrollment (key in the key store, code, approval). B3: the local
 //! policy (policy.json). B2: a tray icon (Status, Settings, Quit), start at
 //! login through the per-user Run key, and a rotating activity log of command
 //! kinds and ids. B6: the four actions (actions.rs checks, desktop.rs acts).
@@ -18,6 +18,14 @@ pub mod enroll_flow;
 pub mod enrollment;
 pub mod files;
 pub mod identity;
+pub mod keystore;
+pub mod lane;
+#[cfg(target_os = "macos")]
+pub mod mac_desktop;
+#[cfg(target_os = "macos")]
+pub mod mac_menu;
+#[cfg(target_os = "macos")]
+pub mod mac_notify;
 pub mod machine_call;
 pub mod menu_package;
 pub mod missed;
@@ -33,18 +41,25 @@ pub mod question;
 #[cfg(windows)]
 pub mod question_toast;
 pub mod recipes;
+#[cfg(unix)]
+pub mod recipes_unix;
 pub mod report;
 #[cfg(windows)]
 pub mod report_toast;
 pub mod run_result;
 pub mod session_inbox;
 pub mod sessions;
+#[cfg(unix)]
+pub mod sessions_unix;
 pub mod settings;
 pub mod shell_menu;
+#[cfg(all(debug_assertions, target_os = "macos"))]
+pub mod smoke;
 pub mod startup;
 pub mod timed;
 pub mod tray;
 pub mod updater;
+pub mod wall;
 
 use activity_log::{ActivityLog, Event, DEFAULT_KEEP, DEFAULT_MAX_BYTES};
 use std::path::{Path, PathBuf};
@@ -52,7 +67,6 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use connection::{Connection, ConnectionView, Executor, Finished, RefuseAll, Timing};
 use enroll_flow::{EnrollFlow, EnrollView};
-use identity::KeyStore;
 use question::{PendingQuestion, QuestionBox};
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
@@ -101,6 +115,9 @@ fn open_report_window(app: &AppHandle, id: &str) {
         if let Some(w) = window {
             // The page asks for the current report again on this event.
             let _ = w.eval("window.dispatchEvent(new Event('report-changed'));");
+            // A hidden app (Cmd+H) shows no window until the app is shown.
+            #[cfg(target_os = "macos")]
+            let _ = handle.show();
             let _ = w.show();
             let _ = w.unminimize();
             let _ = w.set_focus();
@@ -133,24 +150,22 @@ impl ConnectionSlot {
 fn connect(app: &AppHandle, home: &Path) {
     let slot = app.state::<ConnectionSlot>();
     slot.stop();
-    let (Some(machine), Ok(Some(key))) = (
-        enrollment::load_machine(home),
-        identity::CredentialManager.load(),
-    ) else {
+    let lane = *app.state::<lane::Lane>();
+    if !lane.may_call_lab() {
+        tray::set_status(app, lane::TRAY_LOCAL);
+        return;
+    }
+    let Some(transport) = app.try_state::<lane::Line>().and_then(|l| l.open()) else {
         tray::set_status(app, "Not enrolled");
         return;
     };
-    let transport = Arc::new(machine_call::HttpsMachine::new(
-        enrollment::LAB_BASE_URL,
-        machine.machine_id,
-        key,
-    ));
     let executor = executor_for(app);
     let log = app
         .try_state::<Arc<ActivityLog>>()
         .map(|l| Arc::clone(l.inner()));
     let handle = app.clone();
     let c = Connection::new(
+        lane,
         transport,
         executor,
         log,
@@ -176,25 +191,23 @@ fn connect(app: &AppHandle, home: &Path) {
     *slot.0.lock().unwrap() = Some(c);
 }
 
-/// A signed line to the Lab, when both the machine id and the key are here.
-fn machine_line(home: &Path) -> Option<Arc<dyn machine_call::MachineTransport>> {
-    let machine = enrollment::load_machine(home)?;
-    let key = identity::CredentialManager.load().ok()??;
-    Some(Arc::new(machine_call::HttpsMachine::new(
-        enrollment::LAB_BASE_URL,
-        machine.machine_id,
-        key,
-    )))
-}
-
 /// The four actions when the policy loaded; otherwise refuse everything.
 fn executor_for(app: &AppHandle) -> Arc<dyn Executor> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if let Some(policy) = app.try_state::<Arc<RwLock<policy::Loaded>>>() {
         let questions = Arc::clone(app.state::<Arc<QuestionBox>>().inner());
         let handle = app.clone();
+        #[cfg(windows)]
         let report_handle = app.clone();
+        #[cfg(windows)]
         let missed_handle = app.clone();
+        #[cfg(target_os = "macos")]
+        let desktop = mac_desktop::MacDesktop::system(
+            questions,
+            Box::new(move || tray::show_view(&handle, tray::View::Question)),
+        )
+        .with_waiting(Arc::clone(app.state::<Arc<mac_notify::Waiting>>().inner()));
+        #[cfg(windows)]
         let desktop = desktop::WindowsDesktop::new(
             startup::TOAST_APP_ID,
             questions,
@@ -228,18 +241,20 @@ fn executor_for(app: &AppHandle) -> Arc<dyn Executor> {
                     Arc::clone(hub.inner()) as Arc<dyn pipe_hub::Terminal>,
                     pipe_hub::terminal_exe_beside,
                 ));
-                let mut proposals = propose::Proposals::new(
-                    home,
-                    Arc::clone(hub.inner()) as Arc<dyn pipe_hub::Terminal>,
-                    log,
-                );
-                if let Some(r) = app.try_state::<Arc<run_result::RunResults>>() {
-                    proposals = proposals.with_results(Arc::clone(r.inner()));
+                {
+                    let mut proposals = propose::Proposals::new(
+                        home,
+                        Arc::clone(hub.inner()) as Arc<dyn pipe_hub::Terminal>,
+                        log,
+                    );
+                    if let Some(r) = app.try_state::<Arc<run_result::RunResults>>() {
+                        proposals = proposals.with_results(Arc::clone(r.inner()));
+                    }
+                    if let Some(p) = app.try_state::<Arc<phone_answer::PhoneAnswers>>() {
+                        proposals = proposals.with_phones(Arc::clone(p.inner()));
+                    }
+                    actions = actions.with_proposals(proposals);
                 }
-                if let Some(p) = app.try_state::<Arc<phone_answer::PhoneAnswers>>() {
-                    proposals = proposals.with_phones(Arc::clone(p.inner()));
-                }
-                actions = actions.with_proposals(proposals);
             }
         }
         return Arc::new(actions);
@@ -356,14 +371,24 @@ fn phones_list(phones: State<'_, Arc<phones::Phones>>) -> phones::PhonesView {
 #[tauri::command]
 fn phones_remove(
     id: String,
+    lane: State<'_, lane::Lane>,
     phones: State<'_, Arc<phones::Phones>>,
 ) -> Result<phones::PhonesView, String> {
+    if !lane.may_call_lab() {
+        return Err(lane::LOCAL_ONLY.into());
+    }
     phones.remove(&id)?;
     Ok(phones.view())
 }
 
 #[tauri::command]
-fn phones_remove_all(phones: State<'_, Arc<phones::Phones>>) -> Result<phones::PhonesView, String> {
+fn phones_remove_all(
+    lane: State<'_, lane::Lane>,
+    phones: State<'_, Arc<phones::Phones>>,
+) -> Result<phones::PhonesView, String> {
+    if !lane.may_call_lab() {
+        return Err(lane::LOCAL_ONLY.into());
+    }
     phones.remove_all()?;
     Ok(phones.view())
 }
@@ -425,20 +450,19 @@ fn send_late_answer(command_id: String, text: String, app: AppHandle) -> Result<
         return Err("Missed is not available.".into());
     };
     let m = Arc::clone(m.inner());
+    let lane = *app.state::<lane::Lane>();
+    if !lane.may_call_lab() {
+        return Err(lane::LOCAL_ONLY.into());
+    }
     let clean = m
         .check_late(&command_id, &text, missed::now_ms())
         .map_err(|r| r.words().to_owned())?;
-    let home = app.state::<AgentHome>().0.clone();
-    let (Some(machine), Ok(Some(key))) = (
-        enrollment::load_machine(&home),
-        identity::CredentialManager.load(),
-    ) else {
+    let Some(lab) = app.try_state::<lane::Line>().and_then(|l| l.open()) else {
         return Err("This machine is not enrolled.".into());
     };
-    let lab = machine_call::HttpsMachine::new(enrollment::LAB_BASE_URL, machine.machine_id, key);
     let log = app.try_state::<Arc<ActivityLog>>();
     let id = activity_log::CommandId::new(&command_id);
-    match missed::send_late(&lab, &command_id, &clean) {
+    match missed::send_late(lab.as_ref(), &command_id, &clean) {
         Ok(()) => {
             m.set_state(&command_id, missed::ANSWERED);
             tray::set_missed(&app, m.open_count());
@@ -570,7 +594,16 @@ fn start_session(
         .ok_or("sessions are not available on this machine")?;
     let profile = std::env::var_os(paths::PROFILE_VAR)
         .ok_or_else(|| format!("{} is not set", paths::PROFILE_VAR))?;
+    #[cfg(windows)]
     let claude = sessions::find_claude(Path::new(&profile), std::env::var_os("PATH"));
+    #[cfg(unix)]
+    let log = app.try_state::<Arc<ActivityLog>>();
+    #[cfg(unix)]
+    let claude = sessions_unix::find_claude_on_disk(
+        Some(Path::new(&profile)),
+        std::env::var_os("PATH").as_deref(),
+        log.as_ref().map(|l| l.inner().as_ref()),
+    );
     // The Stop hook runs this same exe in hook mode.
     let hook = if reports {
         Some(std::env::current_exe().map_err(|_| "this Agent's path is not known")?)
@@ -678,6 +711,42 @@ fn watch_inbox(app: AppHandle) {
     });
 }
 
+/// The macOS form of the pass above (`sessions_unix::take_reports`). A click
+/// on the notification opens the report (`mac_notify.rs`).
+#[cfg(target_os = "macos")]
+fn watch_inbox(app: AppHandle) {
+    let Some(home) = app.try_state::<AgentHome>().map(|h| h.0.clone()) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let notices = mac_desktop::Notices::system();
+        let gate = session_inbox::ToastGate::default();
+        // Replies left from the last run have no session to check against.
+        let _ = std::fs::remove_dir_all(home.join(session_inbox::INBOX_DIR));
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let Some(sessions) = app.try_state::<Arc<sessions::Sessions>>() else {
+                continue;
+            };
+            let log = app.try_state::<Arc<ActivityLog>>();
+            let log = log.as_ref().map(|l| l.inner().as_ref());
+            let now = approval_history::now_ms();
+            for reply in sessions_unix::take_reports(&sessions, &home, log, now) {
+                if gate.allow(reply.session, u128::from(now)) {
+                    let _ = notices.post(&mac_desktop::Note {
+                        about: mac_notify::About::Report(reply.report.clone()),
+                        id: reply.report,
+                        title: format!("New reply: {}", reply.name),
+                        body: "From a session on this machine. Click to read it.".to_owned(),
+                        sound: true,
+                        category: None,
+                    });
+                }
+            }
+        }
+    });
+}
+
 /// Every 5 s: notice sessions that ended on their own (logged, saved) and
 /// keep the tray's count true.
 /// Sets "Open in 626 Terminal" in Explorer's menu, off the main thread:
@@ -722,10 +791,15 @@ fn start_enrollment(flow: State<'_, Arc<EnrollFlow>>) -> EnrollView {
 
 #[tauri::command]
 fn reset_enrollment(
+    lane: State<'_, lane::Lane>,
     flow: State<'_, Arc<EnrollFlow>>,
     slot: State<'_, ConnectionSlot>,
     app: AppHandle,
 ) -> EnrollView {
+    // A local machine's key and phones are not touched.
+    if !lane.may_call_lab() {
+        return flow.view();
+    }
     // Stop using the key before it is wiped.
     slot.stop();
     // The phones were paired with the old machine id.
@@ -733,6 +807,149 @@ fn reset_enrollment(
     let _ = app.state::<Arc<phones::Phones>>().remove_all();
     tray::set_status(&app, "Not enrolled");
     flow.reset()
+}
+
+/// What the Status view says about the lane.
+#[tauri::command]
+fn lane_status(chooser: State<'_, lane::Chooser>) -> lane::LaneView {
+    chooser.view()
+}
+
+/// The click on the first-run question. Only the main window may ask, and the
+/// chooser takes it only while this process has no lane.
+#[tauri::command]
+fn choose_lane(
+    choice: lane::Choice,
+    window: tauri::WebviewWindow,
+    chooser: State<'_, lane::Chooser>,
+    app: AppHandle,
+) -> Result<lane::LaneView, String> {
+    if window.label() != "main" {
+        return Err("Only the Status view can choose the lane.".into());
+    }
+    let view = chooser.record_choice(choice).map_err(str::to_owned)?;
+    if let Some(switch) = app.try_state::<Arc<lane::Switch>>() {
+        tray::set_lane(&app, switch.shown(view));
+    }
+    Ok(view)
+}
+
+/// What the Status view shows of the wall, and its question.
+#[tauri::command]
+fn wall_status(app: AppHandle) -> Option<wall::WallView> {
+    wall::status(&app)
+}
+
+/// A click on the lane switch or on its question in the Status view. Only the
+/// main window may ask, and the page asks only for a person's click
+/// (`ui/lane.js`).
+#[tauri::command]
+fn switch_lane(
+    click: lane::Click,
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Only the Status view can switch the lane.".into());
+    }
+    wall::press(&app, click);
+    Ok(())
+}
+
+/// The real key store and the real Lab transports, made for the Lab lane
+/// only. This is the one place that makes them, and start-up calls it once.
+fn start_parts(lane: lane::Lane) -> lane::Parts {
+    lane::wire(lane, || lane::Parts {
+        secrets: keystore::system_store(),
+        lab: Arc::new(enrollment::HttpsLab::new(lane, enrollment::LAB_BASE_URL)),
+        dial: Arc::new(move |machine_id, key| {
+            Arc::new(machine_call::HttpsMachine::new(
+                lane,
+                enrollment::LAB_BASE_URL,
+                machine_id,
+                key,
+            ))
+        }),
+    })
+}
+
+/// True when this launch is a smoke run (`smoke.rs`), which starts as a
+/// login start does. Only a debug build has one: a release build does not
+/// read the variable.
+#[cfg(target_os = "macos")]
+fn smoke_start() -> bool {
+    #[cfg(debug_assertions)]
+    {
+        smoke::begin()
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        false
+    }
+}
+
+/// Runs the Agent on macOS, as a menu bar app: no Dock icon.
+#[cfg(target_os = "macos")]
+fn run_menu_bar(builder: tauri::Builder<tauri::Wry>, at_login: bool) {
+    let mut app = builder
+        .menu(mac_menu::build)
+        .build(tauri::generate_context!())
+        .expect("error while building the 626 Labs Agent");
+    // The framework activates the app at launch. A login start must not come
+    // to the front, so until the launch is over it is an app that cannot be
+    // activated; set-up then makes it an accessory, as a normal start is from
+    // the first.
+    app.set_activation_policy(if at_login {
+        tauri::ActivationPolicy::Prohibited
+    } else {
+        tauri::ActivationPolicy::Accessory
+    });
+    app.run(|handle, event| match event {
+        // A second open of the app's bundle comes here, not as a new process.
+        tauri::RunEvent::Reopen { .. } => tray::show_view(handle, tray::View::Status),
+        // The framework drops the code that `exit` was given.
+        #[cfg(debug_assertions)]
+        tauri::RunEvent::Exit => {
+            if let Some(code) = smoke::exit_code() {
+                handle.cleanup_before_exit();
+                std::process::exit(code);
+            }
+        }
+        _ => {}
+    });
+}
+
+/// What clicks on notifications do (`mac_notify.rs`). The click comes on a
+/// system queue, so it is handled on the main thread.
+#[cfg(target_os = "macos")]
+fn start_notifications(app: &AppHandle) {
+    let waiting = Arc::clone(app.state::<Arc<mac_notify::Waiting>>().inner());
+    let handle = app.clone();
+    mac_notify::start(
+        waiting,
+        Box::new(move |response| {
+            let app = handle.clone();
+            let _ = handle.run_on_main_thread(move || on_notification(&app, &response));
+        }),
+    );
+}
+
+#[cfg(target_os = "macos")]
+fn on_notification(app: &AppHandle, response: &mac_notify::Response) {
+    let home = app.try_state::<AgentHome>().map(|h| h.0.clone());
+    let exists = |id: &str| {
+        home.as_deref()
+            .is_some_and(|h| report::open(h, id).is_some())
+    };
+    let waiting = app.state::<Arc<mac_notify::Waiting>>();
+    let questions = app.state::<Arc<QuestionBox>>();
+    match mac_notify::respond(response, &waiting, &questions, &exists) {
+        mac_notify::Route::ShowQuestion => tray::show_view(app, tray::View::Question),
+        mac_notify::Route::ShowReport(id) => open_report_window(app, &id),
+        mac_notify::Route::ShowMissed => tray::show_view(app, tray::View::Missed),
+        // `respond` has done the answer.
+        mac_notify::Route::Answer { .. } | mac_notify::Route::Nothing => {}
+    }
 }
 
 /// Starts the Agent.
@@ -750,17 +967,37 @@ fn start_pipe(app: &tauri::App) {
 }
 
 pub fn run() {
-    let at_login = startup::launched_at_login(std::env::args());
+    let args: Vec<String> = std::env::args().collect();
+    let show = startup::shows_window(&args);
+    #[cfg(target_os = "macos")]
+    let at_login = startup::launched_at_login(&args);
+    // Before anything is built: a smoke run stops here unless the lane is local.
+    // It starts as a login start does and shows no window.
+    #[cfg(target_os = "macos")]
+    let (at_login, show) = if smoke_start() {
+        (true, false)
+    } else {
+        (at_login, show)
+    };
+    // A restart of the Agent: the old process is gone before anything is built.
+    wall::wait_for_old(&args);
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         // A second launch exits and brings the first instance forward.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            // A smoke run notes the second launch and shows no window.
+            #[cfg(all(debug_assertions, target_os = "macos"))]
+            if smoke::second_launch() {
+                return;
+            }
             tray::show_view(app, tray::View::Status);
         }))
         .setup(move |app| {
             app.manage(ConnectionSlot::default());
             app.manage(CurrentReport::default());
             app.manage(Arc::new(QuestionBox::default()));
+            #[cfg(target_os = "macos")]
+            app.manage(Arc::new(mac_notify::Waiting::default()));
             let mut connect_home: Option<PathBuf> = None;
             if let Some(home) = paths::agent_home_dir_from_env() {
                 // Before anything writes in it: the pipe takes only a folder
@@ -784,34 +1021,29 @@ pub fn run() {
                         .with_log(Arc::clone(&log));
                     app.manage(Arc::new(s));
                 }
-                let id_home = home.clone();
-                let phones = phones::Phones::new(
-                    home.clone(),
-                    Arc::new(phones::CredentialSealKeys),
-                    Box::new(move || {
-                        enrollment::load_machine(&id_home)
-                            .map(|m| m.machine_id)
-                            .unwrap_or_default()
-                    }),
-                    Some(Arc::clone(&log)),
-                );
-                let lab_home = home.clone();
-                app.manage(pairing::PairFlow::new(
-                    Arc::clone(&phones),
-                    Box::new(move || machine_line(&lab_home)),
-                ));
-                let (answer_home, name_home) = (home.clone(), home.clone());
-                app.manage(phone_answer::PhoneAnswers::new(
-                    Arc::clone(&phones),
-                    Box::new(move || machine_line(&answer_home)),
-                    Box::new(move || {
-                        enrollment::load_machine(&name_home)
-                            .map(|m| m.name)
-                            .unwrap_or_default()
-                    }),
-                    Some(Arc::clone(&log)),
-                ));
-                app.manage(phones);
+                // On macOS there is no job: each session has a watcher, this
+                // same program, that ends it when the Agent is gone.
+                #[cfg(unix)]
+                if let Ok(me) = std::env::current_exe() {
+                    let launcher = sessions_unix::UnixLauncher::new(me);
+                    let s = sessions::Sessions::new(home.clone(), Box::new(launcher))
+                        .with_log(Arc::clone(&log));
+                    app.manage(Arc::new(s));
+                }
+                // Read once. Nothing changes it while the Agent runs.
+                let lane = lane::at_start(&home);
+                app.manage(lane);
+                app.manage(lane::Chooser::new(lane, home.clone()));
+                // Shut when the person puts the wall up: from then on nothing
+                // in this process reaches the Lab.
+                let shut = lane::Wall::default();
+                app.manage(Arc::new(lane::Switch::new(home.clone(), shut.clone())));
+                let parts = start_parts(lane).behind(&shut);
+                let flows = lane::flows(lane, &home, parts, Some(Arc::clone(&log)));
+                app.manage(flows.line);
+                app.manage(flows.pair);
+                app.manage(flows.answers);
+                app.manage(flows.phones);
                 app.manage(log);
                 app.manage(Arc::new(missed::Missed::new(home.clone())));
                 app.manage(AgentHome(home.clone()));
@@ -820,11 +1052,7 @@ pub fn run() {
                     let loaded = policy::load_or_create(&home, std::path::Path::new(&profile));
                     app.manage(Arc::new(RwLock::new(loaded)));
                 }
-                let flow = EnrollFlow::new(
-                    home.clone(),
-                    Arc::new(identity::CredentialManager),
-                    Arc::new(enrollment::HttpsLab::new(enrollment::LAB_BASE_URL)),
-                );
+                let flow = flows.enroll;
                 let (handle, hook_home) = (app.handle().clone(), home.clone());
                 flow.set_on_enrolled(Box::new(move || connect(&handle, &hook_home)));
                 app.manage(flow);
@@ -847,18 +1075,26 @@ pub fn run() {
             }
             app.manage(updater::Pending::default());
             start_pipe(app);
+            // A menu bar app: no Dock icon (see run_menu_bar).
+            #[cfg(target_os = "macos")]
+            app.handle()
+                .set_activation_policy(tauri::ActivationPolicy::Accessory)?;
             tray::build(app.handle())?;
             watch_sessions(app.handle().clone());
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             watch_inbox(app.handle().clone());
             updater::spawn(app.handle());
+            #[cfg(target_os = "macos")]
+            start_notifications(app.handle());
             match connect_home {
                 Some(home) => connect(app.handle(), &home),
                 None => tray::set_status(app.handle(), "Not enrolled"),
             }
-            if !at_login {
+            if show {
                 tray::show_view(app.handle(), tray::View::Status);
             }
+            #[cfg(all(debug_assertions, target_os = "macos"))]
+            smoke::watch(app.handle().clone());
             Ok(())
         })
         // Closing the window hides it; Quit in the tray ends the Agent.
@@ -900,20 +1136,111 @@ pub fn run() {
             pair_status,
             pair_start,
             pair_cancel,
-            pair_confirm
+            pair_confirm,
+            lane_status,
+            choose_lane,
+            wall_status,
+            switch_lane
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
             }
-        })
+        });
+    #[cfg(not(target_os = "macos"))]
+    builder
         .run(tauri::generate_context!())
         .expect("error while running the 626 Labs Agent");
+    #[cfg(target_os = "macos")]
+    run_menu_bar(builder, at_login);
 }
 
 #[cfg(test)]
 mod tests {
+    /// A release build has no smoke run, with the variable set or not. This
+    /// test is in a release build of the tests only:
+    /// `cargo test -p agent --release smoke`.
+    #[cfg(all(not(debug_assertions), target_os = "macos"))]
+    #[test]
+    fn smoke_mode_is_off_in_a_release_build() {
+        let out = std::env::temp_dir().join(format!("smoke-off-{}.json", std::process::id()));
+        std::env::set_var("LABS_AGENT_SMOKE_OUT", &out);
+        let answer = super::smoke_start();
+        std::env::remove_var("LABS_AGENT_SMOKE_OUT");
+        assert!(!answer);
+        assert!(!out.exists());
+    }
+
+    /// The macOS menu has no Quit, neither the system's item nor the key
+    /// (see `mac_menu.rs`).
+    #[test]
+    fn the_macos_menu_has_no_quit() {
+        let src = include_str!("mac_menu.rs").replace("\r\n", "\n");
+        assert!(src.contains("PredefinedMenuItem::close_window(app, None)?"));
+        for line in src.lines().filter(|l| !l.trim_start().starts_with("//")) {
+            assert!(!line.contains("::quit("), "{line}");
+            assert!(!line.contains("Cmd+Q"), "{line}");
+        }
+    }
+
+    /// The Mac desktop starts one program, in one place, and never a shell.
+    #[test]
+    fn the_mac_desktop_starts_one_program_and_no_shell() {
+        let src = include_str!("mac_desktop.rs").replace("\r\n", "\n");
+        let code = &src[..src.find("\n#[cfg(test)]\n").unwrap()];
+        assert_eq!(code.matches("Command::new").count(), 1);
+        let runner = &code[code.find("impl Runner for Spawn {").unwrap()..];
+        let runner = &runner[..runner.find("\n}\n").unwrap()];
+        assert!(runner.contains("Command::new(call.program)"), "{runner}");
+        assert!(code.contains("pub const OPEN: &str = \"/usr/bin/open\";"));
+        assert_eq!(code.matches("program: OPEN,").count(), 1);
+        assert_eq!(
+            code.matches("program: ").count(),
+            2,
+            "the field and one use"
+        );
+        // The list of refused types names the shells; nothing else may.
+        let list = code.find("pub const NEVER_TYPES").unwrap();
+        let end = list + code[list..].find("];").unwrap();
+        let rest = [&code[..list], &code[end..]].concat();
+        for word in [
+            "\"sh\"",
+            "\"bash\"",
+            "\"zsh\"",
+            "osascript",
+            "/bin/sh",
+            "/bin/bash",
+            "/bin/zsh",
+            "\"-c\"",
+        ] {
+            assert!(!rest.contains(word), "{word}");
+        }
+    }
+
+    /// An approval prompt comes to the front on macOS while the person may be
+    /// typing elsewhere, so no button has the focus there.
+    #[test]
+    fn no_answer_button_is_focused_on_a_mac() {
+        let src = include_str!("../ui/question.js").replace("\r\n", "\n");
+        let guarded =
+            "if (box.firstChild && !/^Mac/.test(navigator.platform)) box.firstChild.focus();";
+        assert_eq!(src.matches(guarded).count(), 1);
+        assert_eq!(src.matches("firstChild.focus()").count(), 1);
+    }
+
+    /// The lane is checked before the app, its tray, its pipe or its store
+    /// exist.
+    #[test]
+    fn the_smoke_run_is_asked_for_before_anything_is_built() {
+        let src = include_str!("lib.rs").replace("\r\n", "\n");
+        let code = &src[..src.find("\nmod tests {").unwrap()];
+        let run = &code[code.find("\npub fn run()").unwrap()..];
+        let asked = run.find("smoke_start()").expect("the question");
+        let built = run.find("tauri::Builder::default()").expect("the app");
+        assert!(asked < built, "{run}");
+    }
+
     /// A webview built from the main thread comes up blank on Windows (0.3.0
     /// shipped that way). The report window must be built off it.
     #[test]
@@ -965,5 +1292,30 @@ mod tests {
         assert_eq!(code.matches(&guarded).count(), 1);
         // The one call, and the definition.
         assert_eq!(code.matches("sync_explorer_menu()").count(), 2);
+    }
+
+    /// `proposeCommand` and `runRecipe` reach the approval bar on Windows and
+    /// on macOS: nothing stands between the terminal route and the proposals,
+    /// so no platform gate can take one of them away.
+    #[test]
+    fn both_platforms_give_the_executor_the_route_to_the_approval_bar() {
+        let src = include_str!("lib.rs").replace("\r\n", "\n");
+        let code: String = src[..src.find("\nmod tests {").unwrap()]
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .flat_map(str::split_whitespace)
+            .collect();
+        assert_eq!(code.matches("propose::Proposals::new(").count(), 1);
+        assert_eq!(code.matches("with_proposals(").count(), 1);
+        assert!(code.contains(r#"#[cfg(any(windows,target_os="macos"))]ifletSome(policy)="#));
+        let route = [
+            "actions=actions.with_terminal_route(actions::TerminalRoute::new(",
+            "Arc::clone(hub.inner())asArc<dynpipe_hub::Terminal>,",
+            "pipe_hub::terminal_exe_beside,",
+            "));",
+            "{letmutproposals=propose::Proposals::new(",
+        ]
+        .concat();
+        assert!(code.contains(&route));
     }
 }

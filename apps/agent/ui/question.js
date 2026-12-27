@@ -44,7 +44,9 @@
       });
       box.appendChild(b);
     });
-    if (box.firstChild) box.firstChild.focus();
+    // Not on a Mac: the window comes to the front by itself there, and an
+    // Enter meant for another app must never press a button.
+    if (box.firstChild && !/^Mac/.test(navigator.platform)) box.firstChild.focus();
   }
 
   function countdown(q) {

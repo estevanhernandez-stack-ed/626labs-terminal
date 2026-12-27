@@ -25,6 +25,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+#[cfg(all(test, unix))]
+use pipe::text::MAX_UNIX_LINE_BYTES;
+
 const MAX_COMMAND_CHARS: usize = 4096;
 const MAX_LABEL_CHARS: usize = 200;
 /// Proposals waiting for an answer at one time. More are denied unseen.
@@ -145,6 +148,11 @@ pub fn check_command(command: &str) -> Result<(), Reason> {
         || command.chars().any(|c| c.is_control() && c != '\t')
         || pipe::text::has_hidden(command)
     {
+        return Err(Reason::BadCommand);
+    }
+    // What zsh or bash would change in a typed line: see the shared rule.
+    #[cfg(unix)]
+    if pipe::text::runs_as_shown(command).is_err() {
         return Err(Reason::BadCommand);
     }
     Ok(())
@@ -1070,6 +1078,118 @@ mod tests {
     }
 
     #[test]
+    fn a_control_character_is_refused_at_every_way_in() {
+        for c in ['\n', '\r', '\u{1b}', '\u{3}', '\0', '\u{7f}', '\u{85}'] {
+            let bad = format!("npm test{c}npm publish");
+            assert_eq!(check_command(&bad), Err(Reason::BadCommand), "{c:?}");
+            let mut m = Machine::default();
+            let mut p = pin("a");
+            p.command = bad.clone();
+            assert_eq!(m.on_propose(p), ProposeOutcome::Refused(Reason::BadCommand));
+            // Nothing of it can be approved or run.
+            m.bind_tab("a", 7);
+            assert_eq!(m.decide("a", "once", NOW), Err(DecideError::WrongState));
+            assert_eq!(m.on_run_approved("a", &tmp(), &bad, NOW, false), None);
+            assert!(m.on_timed_run("t", &tmp(), &bad, "x", false).is_none());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_that_a_unix_shell_would_change_is_refused() {
+        let long = "a".repeat(MAX_UNIX_LINE_BYTES);
+        // Two bytes each: the limit counts bytes, as the terminal does.
+        let wide = "\u{e9}".repeat(512);
+        for bad in [
+            "ls appro\t",
+            "!!",
+            "echo !!",
+            "echo !$",
+            "true !rm",
+            "echo '!ls'",
+            "echo \"done!\"",
+            "git commit -m 'feat!: x'",
+            "echo !?abc",
+            "echo !-1",
+            "^ls^rm",
+            "echo '\u{65e5} \u{2014}'",
+            "echo a\u{a0}b",
+            "  ^ls^rm",
+            &format!("{long}a"),
+            &wide,
+        ] {
+            assert_eq!(check_command(bad), Err(Reason::BadCommand), "{bad:?}");
+            let mut m = Machine::default();
+            let mut p = pin("a");
+            p.command = bad.to_owned();
+            assert_eq!(m.on_propose(p), ProposeOutcome::Refused(Reason::BadCommand));
+            assert!(m.on_timed_run("t", &tmp(), bad, "x", false).is_none());
+        }
+        for good in [
+            "! grep -q x file",
+            "[ ! -f x ] && touch x",
+            "test a != b",
+            "echo done !",
+            "echo $!",
+            "ls !(a)",
+            "grep '^ab' file",
+            "printf 'approve-%s\\n' 626",
+            &long,
+        ] {
+            assert_eq!(check_command(good), Ok(()), "{good:?}");
+        }
+    }
+
+    /// One table with the Agent, which asks the same rule before it proposes.
+    #[cfg(unix)]
+    #[test]
+    fn the_shared_table_of_lines_that_a_shell_would_change() {
+        #[derive(serde::Deserialize)]
+        struct Line {
+            unit: String,
+            times: usize,
+            refused: Option<String>,
+        }
+        let table: Vec<Line> =
+            serde_json::from_str(include_str!("../../agent/tests/unix-line-cases.json")).unwrap();
+        assert!(table.len() > 20);
+        for case in table {
+            let line = case.unit.repeat(case.times);
+            let want = match case.refused {
+                Some(_) => Err(Reason::BadCommand),
+                None => Ok(()),
+            };
+            assert_eq!(check_command(&line), want, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn the_bar_shows_the_very_text_that_is_handed_out() {
+        #[cfg(windows)]
+        let odd = "echo \u{e9}\u{a0}\u{430} \u{1F600}";
+        // A Unix build types ASCII only.
+        #[cfg(unix)]
+        let odd = "echo '~^{}' \\ `x` $y";
+        for text in [
+            "  git   status  ",
+            odd,
+            &format!("echo {}", "x".repeat(900)),
+        ] {
+            let mut m = Machine::default();
+            let mut p = pin("a");
+            p.command = text.to_owned();
+            m.on_propose(p);
+            m.bind_tab("a", 7);
+            assert_eq!(m.view("a").unwrap().command, text);
+            m.decide("a", "once", NOW).unwrap();
+            assert_eq!(
+                m.on_run_approved("a", &tmp(), text, NOW, false),
+                Some((7, text.to_owned()))
+            );
+        }
+    }
+
+    #[test]
     fn a_duplicate_id_is_ignored() {
         let mut m = Machine::default();
         proposed(&mut m, "a");
@@ -1192,6 +1312,79 @@ mod tests {
         let mut out2: Vec<u8> = Vec::new();
         assert!(decide_and_send(&a, "a", "once", NOW, &mut out2).is_err());
         assert!(out2.is_empty());
+    }
+
+    /// The same over the Unix transport.
+    #[cfg(unix)]
+    mod over_the_unix_pipe {
+        use super::*;
+        use pipe::unix::{connect_client, OnConnected, OnRefused, Server};
+        use pipe::{read_frame, write_frame};
+        use std::sync::{mpsc, Arc};
+        use std::time::Duration;
+
+        #[test]
+        fn a_propose_comes_back_as_the_decision() {
+            // The folder is what Windows calls the pipe's name.
+            let dir = std::env::temp_dir().join(format!("ap{}", std::process::id()));
+            let name = dir.to_str().unwrap().to_owned();
+            let me = std::env::current_exe().unwrap();
+            let server = Server::bind(&name, &me).unwrap();
+            let (tx, rx) = mpsc::channel();
+            let propose = Message::Propose {
+                id: "p1".into(),
+                sender_name: "Lab".into(),
+                sender_kind: "agent".into(),
+                folder: tmp(),
+                command: "npm test".into(),
+                recipe: None,
+                choices: vec!["once".into(), "deny".into()],
+                expires_at_ms: u64::MAX,
+                return_result: false,
+            };
+            let on_connected: OnConnected = Arc::new(move |stream| {
+                let tx = tx.clone();
+                let sent = propose.clone();
+                std::thread::spawn(move || {
+                    write_frame(&mut &*stream, &sent).unwrap();
+                    let _ = tx.send(read_frame(&mut &*stream));
+                });
+            });
+            let on_refused: OnRefused = Arc::new(|_| {});
+            std::thread::spawn(move || server.serve(on_connected, on_refused));
+
+            let client = connect_client(&name, &me).unwrap();
+            let approvals = Approvals::default();
+            let Message::Propose {
+                id,
+                folder,
+                command,
+                choices,
+                expires_at_ms,
+                ..
+            } = read_frame(&mut &*client).unwrap()
+            else {
+                panic!("expected a propose");
+            };
+            {
+                let mut m = approvals.0.lock().unwrap();
+                let mut p = pin(&id);
+                (p.folder, p.command) = (folder, command);
+                (p.choices, p.expires_at_ms) = (choices, expires_at_ms);
+                assert!(matches!(m.on_propose(p), ProposeOutcome::Accepted { .. }));
+                m.bind_tab(&id, 1);
+            }
+            decide_and_send(&approvals, &id, "once", NOW, &mut &*client).unwrap();
+            let got = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+            assert_eq!(
+                got,
+                Message::Decision {
+                    id: "p1".into(),
+                    choice: "once".into()
+                }
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[cfg(windows)]

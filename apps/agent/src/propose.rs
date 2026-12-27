@@ -77,7 +77,7 @@ pub const MAX_COMMAND_CHARS: usize = 2000;
 const MAX_PARAM_VALUE_CHARS: usize = recipes::MAX_TEXT_VALUE_CHARS;
 
 const OUTSIDE_FOLDER: &str = "That folder is not an allowed folder on this machine.";
-const TERMINAL_DID_NOT_START: &str = "The 626 Labs Terminal did not start.";
+const TERMINAL_DID_NOT_START: &str = "Terminal 626 did not start.";
 
 /// What the command flow needs besides the policy and the desktop.
 pub struct Proposals {
@@ -205,6 +205,10 @@ fn command_text_ok(command: &str) -> Result<(), &'static str> {
     if pipe::text::has_hidden(command) {
         return Err("the command has an invisible or text-direction character");
     }
+    // The Terminal refuses such a line with a bare deny. Here the sender
+    // learns why.
+    #[cfg(unix)]
+    pipe::text::runs_as_shown(command).map_err(pipe::text::ShellChange::words)?;
     Ok(())
 }
 
@@ -567,9 +571,6 @@ fn grant_note(e: GrantError) -> &'static str {
 }
 
 #[cfg(test)]
-// Off Windows the helpers of the Windows-only tests are unused until item 16
-// of the macOS port list.
-#[cfg_attr(not(windows), allow(dead_code, unused_imports))]
 mod tests {
     use super::*;
     use crate::actions::Desktop;
@@ -892,7 +893,6 @@ mod tests {
             .collect()
     }
 
-    #[cfg(windows)] // mac-port item 16: Windows path form
     #[test]
     fn a_recipe_sends_its_result_only_when_it_opts_in() {
         let (r, results, lab) = rig_with_results();
@@ -927,7 +927,6 @@ mod tests {
         assert_eq!(sent_for("c4", &results, &lab), 0);
     }
 
-    #[cfg(windows)] // mac-port item 16: Windows path form
     #[test]
     fn a_propose_command_never_sends_a_result() {
         let (r, results, lab) = rig_with_results();
@@ -954,7 +953,6 @@ mod tests {
         }
     }
 
-    #[cfg(windows)] // mac-port item 16: Windows path form
     #[test]
     fn a_denied_recipe_sends_no_result() {
         let (r, results, lab) = rig_with_results();
@@ -989,7 +987,6 @@ mod tests {
         (r, lab)
     }
 
-    #[cfg(windows)] // mac-port item 16: Windows path form
     #[test]
     fn a_phone_can_approve_once_and_the_bar_hears_it_before_the_run() {
         let (r, lab) = phone_rig("once");
@@ -1025,7 +1022,6 @@ mod tests {
         lab.wait_for_end();
     }
 
-    #[cfg(windows)] // mac-port item 16: Windows path form
     #[test]
     fn a_phone_can_deny() {
         let (r, _lab) = phone_rig("deny");
@@ -1038,7 +1034,6 @@ mod tests {
         assert!(matches!(&sent[1], Message::PhoneDecision { choice, .. } if choice == "deny"));
     }
 
-    #[cfg(windows)] // mac-port item 16: Windows path form
     #[test]
     fn an_answer_at_the_bar_ends_the_phones_wait() {
         let (r, lab) = phone_rig("30d");
@@ -1048,7 +1043,6 @@ mod tests {
         assert_eq!(*r.terminal.by_phone.lock().unwrap(), None);
     }
 
-    #[cfg(windows)] // mac-port item 16: Windows path form
     #[test]
     fn admin_commands_and_flagged_recipes_never_reach_a_phone() {
         let (r, lab) = phone_rig("once");
@@ -1071,7 +1065,6 @@ mod tests {
         assert_eq!(copy["recipeTitle"], "Build it");
     }
 
-    #[cfg(windows)] // mac-port item 16: Windows path form
     #[test]
     fn approve_once_runs_with_the_exact_strings_of_the_propose() {
         let r = rig();
@@ -1123,7 +1116,6 @@ mod tests {
         assert!(timed::load(&r.home, timed::now_ms()).entries.is_empty());
     }
 
-    #[cfg(windows)] // mac-port item 16: Windows path form
     #[test]
     fn approve_7d_then_the_same_proposal_runs_with_no_prompt() {
         let r = rig();
@@ -1161,7 +1153,6 @@ mod tests {
         assert_eq!(r.desktop.notes.lock().unwrap().len(), 1);
     }
 
-    #[cfg(windows)] // mac-port item 16: Windows path form
     #[test]
     fn one_changed_character_or_sender_prompts_again() {
         let r = rig();
@@ -1188,7 +1179,6 @@ mod tests {
         assert!(matches!(r.terminal.sent()[0], Message::Propose { .. }));
     }
 
-    #[cfg(windows)] // mac-port item 16: Windows path form
     #[test]
     fn deny_answers_rejected_and_runs_nothing() {
         let r = rig();
@@ -1201,7 +1191,6 @@ mod tests {
         assert!(matches!(sent[0], Message::Propose { .. }));
     }
 
-    #[cfg(windows)] // mac-port item 16: Windows path form
     #[test]
     fn no_answer_withdraws_and_leaves_a_missed_entry() {
         let r = rig();
@@ -1228,7 +1217,6 @@ mod tests {
         );
     }
 
-    #[cfg(windows)] // mac-port item 16: Windows path form
     #[test]
     fn a_late_decision_is_ignored() {
         let r = rig();
@@ -1243,7 +1231,6 @@ mod tests {
         assert!(timed::load(&r.home, timed::now_ms()).entries.is_empty());
     }
 
-    #[cfg(windows)] // mac-port item 16: Windows path form
     #[test]
     fn an_unoffered_choice_counts_as_deny() {
         let r = rig();
@@ -1263,7 +1250,6 @@ mod tests {
         );
     }
 
-    #[cfg(windows)] // mac-port item 16: Windows path form
     #[test]
     fn a_folder_outside_the_allowed_folders_is_refused_with_no_prompt() {
         let r = rig();
@@ -1297,7 +1283,7 @@ mod tests {
         assert!(r.terminal.sent().is_empty());
     }
 
-    #[cfg(windows)] // mac-port item 16: Windows path form
+    #[cfg(windows)]
     #[test]
     fn a_bad_command_is_refused_before_the_terminal_is_touched() {
         let r = rig();
@@ -1328,6 +1314,52 @@ mod tests {
         );
     }
 
+    /// The test above for a Mac: a command is typed into zsh or bash, so it
+    /// is 1023 bytes at most and holds nothing that the shell would change.
+    /// The sender reads the cause.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_that_a_mac_shell_would_change_is_refused_with_the_cause() {
+        let r = rig();
+        let long = "a".repeat(2001);
+        let over = "a".repeat(1024);
+        let wide = "\u{e9}".repeat(512);
+        for (bad, why) in [
+            ("a\nb", "one line"),
+            ("a\r", "one line"),
+            ("tab\there", "one line"),
+            ("nul\u{0}x", "one line"),
+            ("line\u{2028}sep", "one line"),
+            ("git status # \u{202E}x\u{202C}", "text-direction"),
+            ("git\u{200B} status", "invisible"),
+            ("", "needs args.command"),
+            ("   ", "needs args.command"),
+            (long.as_str(), "over 2000 characters"),
+            (over.as_str(), "over 1023 bytes"),
+            (wide.as_str(), "over 1023 bytes"),
+            ("echo !!", "from history"),
+            ("echo 'wow!x'", "from history"),
+            ("^ls^rm", "starts with a `^`"),
+            ("echo 'caf\u{e9}'", "outside ASCII"),
+            (
+                "./dump 'x\u{a0}\u{a0}\u{a0}touch CANARY #'",
+                "outside ASCII",
+            ),
+        ] {
+            let reply = run_cmd(&r, "c1", bad);
+            assert_eq!(reply.outcome, Outcome::Refused, "{bad:?}");
+            assert!(reply.response.contains(why), "{}", reply.response);
+        }
+        assert!(r.terminal.sent().is_empty());
+        assert_eq!(*r.terminal.ensures.lock().unwrap(), 0);
+        // Exactly 1023 passes the check.
+        r.terminal.then(Script::Choice("deny"));
+        assert_eq!(
+            run_cmd(&r, "c2", &"a".repeat(1023)).response,
+            "Denied on the machine."
+        );
+    }
+
     #[test]
     fn the_args_must_be_exactly_path_and_command() {
         let r = rig();
@@ -1350,7 +1382,6 @@ mod tests {
         assert!(r.terminal.sent().is_empty());
     }
 
-    #[cfg(windows)] // mac-port item 16: Windows path form
     #[test]
     fn an_unknown_recipe_and_bad_params_are_refused() {
         let r = rig();
@@ -1395,7 +1426,6 @@ mod tests {
         assert!(reply.response.contains("damaged"), "{}", reply.response);
     }
 
-    #[cfg(windows)] // mac-port item 16: Windows path form
     #[test]
     fn a_recipe_runs_from_its_own_folder_and_a_timed_grant_follows_its_params() {
         let r = rig();
@@ -1449,7 +1479,7 @@ mod tests {
         assert_eq!(other.response, "Denied on the machine.");
     }
 
-    #[cfg(windows)] // mac-port item 16: Windows path form
+    #[cfg(windows)]
     #[test]
     fn a_recipe_with_a_text_param_offers_once_only() {
         let r = rig();
@@ -1472,7 +1502,84 @@ mod tests {
         assert!(timed::load(&r.home, timed::now_ms()).entries.is_empty());
     }
 
-    #[cfg(windows)] // mac-port item 16: Windows path form
+    /// The test above with the literal of zsh and bash.
+    #[cfg(unix)]
+    #[test]
+    fn a_mac_recipe_with_a_text_param_offers_once_only() {
+        let r = rig();
+        save_recipe(
+            &r,
+            recipe(&r, "git commit -m {msg}", vec![text_param("msg")]),
+        );
+        r.terminal.then(Script::Choice("1d"));
+        let reply = run_recipe_cmd(
+            &r,
+            "c1",
+            json!({ "name": "build", "params": { "msg": "it's fine" } }),
+        );
+        // 1d was not offered, so it counts as deny.
+        assert_eq!(reply.response, "Denied on the machine.");
+        let sent = r.terminal.sent();
+        let (_, command, choices, _, _) = propose_of(&sent[0]);
+        assert_eq!(choices, &["once"]);
+        assert_eq!(command, r"git commit -m 'it'\''s fine'");
+        assert!(timed::load(&r.home, timed::now_ms()).entries.is_empty());
+    }
+
+    /// A value that the Terminal would answer with a bare deny is refused
+    /// here, with the cause.
+    #[cfg(unix)]
+    #[test]
+    fn a_recipe_value_that_a_mac_shell_would_change_is_refused_with_the_cause() {
+        let r = rig();
+        save_recipe(&r, recipe(&r, "echo {msg}", vec![text_param("msg")]));
+        for (id, value, why) in [
+            (
+                "c1",
+                "wow!x",
+                "`!` that zsh or bash would replace from history",
+            ),
+            (
+                "c2",
+                "it\u{2019}s",
+                "a character outside ASCII, which a key binding of the shell could change",
+            ),
+        ] {
+            let reply = run_recipe_cmd(
+                &r,
+                id,
+                json!({ "name": "build", "params": { "msg": value } }),
+            );
+            assert_eq!(reply.outcome, Outcome::Refused);
+            assert!(reply.response.contains(why), "{}", reply.response);
+        }
+        assert!(r.terminal.sent().is_empty());
+        assert_eq!(*r.terminal.ensures.lock().unwrap(), 0);
+    }
+
+    /// The test above with the path forms of a Mac.
+    #[cfg(unix)]
+    #[test]
+    fn a_bad_unix_path_is_refused_with_no_prompt() {
+        use crate::connection::Executor;
+        let r = rig();
+        // The second one is an allowed folder under another spelling.
+        let dotted = format!("{}/../app", r.app.display());
+        for bad in ["//host/share", &dotted, "~/app", "/"] {
+            let reply = r.actions.run(&command(
+                "c1",
+                "proposeCommand",
+                "agent",
+                "k1",
+                json!({ "path": bad, "command": "ls" }),
+            ));
+            assert_eq!(reply.outcome, Outcome::Refused, "{bad}");
+            assert!(!reply.response.contains("host"), "{}", reply.response);
+        }
+        assert!(r.terminal.sent().is_empty());
+        assert_eq!(*r.terminal.ensures.lock().unwrap(), 0);
+    }
+
     #[test]
     fn a_recipe_folder_that_left_the_allowed_folders_is_refused() {
         let r = rig();
@@ -1489,7 +1596,6 @@ mod tests {
         assert!(r.terminal.sent().is_empty());
     }
 
-    #[cfg(windows)] // mac-port item 16: Windows path form
     #[test]
     fn a_switch_turned_off_refuses_and_reads_no_args() {
         let r = rig_with(true, |p| {
@@ -1532,18 +1638,16 @@ mod tests {
         );
     }
 
-    #[cfg(windows)] // mac-port item 16: Windows path form
     #[test]
     fn a_terminal_that_cannot_start_fails_the_command() {
         let r = rig_with(false, |_| {});
         let reply = run_cmd(&r, "c1", "npm test");
         assert_eq!(reply.outcome, Outcome::Failed);
-        assert_eq!(reply.response, "The 626 Labs Terminal did not start.");
+        assert_eq!(reply.response, "Terminal 626 did not start.");
         assert!(r.terminal.sent().is_empty());
         assert!(r.missed.list().is_empty());
     }
 
-    #[cfg(windows)] // mac-port item 16: Windows path form
     #[test]
     fn a_timed_run_also_needs_a_terminal() {
         let r = rig();
@@ -1554,11 +1658,10 @@ mod tests {
         r.terminal.starts.store(false, Ordering::SeqCst);
         let reply = run_cmd(&r, "c2", "npm test");
         assert_eq!(reply.outcome, Outcome::Failed);
-        assert_eq!(reply.response, "The 626 Labs Terminal did not start.");
+        assert_eq!(reply.response, "Terminal 626 did not start.");
         assert!(r.terminal.sent().is_empty());
     }
 
-    #[cfg(windows)] // mac-port item 16: Windows path form
     #[test]
     fn no_sender_id_means_no_timed_approval() {
         let r = rig();
@@ -1576,7 +1679,6 @@ mod tests {
         assert_eq!(propose_of(&r.terminal.sent()[0]).2, &["once"]);
     }
 
-    #[cfg(windows)] // mac-port item 16: Windows path form
     #[test]
     fn a_second_proposal_while_one_waits_is_refused() {
         let r = rig();
@@ -1588,7 +1690,6 @@ mod tests {
         assert!(r.terminal.sent().is_empty());
     }
 
-    #[cfg(windows)] // mac-port item 16: Windows path form
     #[test]
     fn prompts_are_capped_per_sender_kind() {
         let r = rig();
@@ -1618,7 +1719,6 @@ mod tests {
         assert!(reply.response.contains("too many"), "{}", reply.response);
     }
 
-    #[cfg(windows)] // mac-port item 16: Windows path form
     #[test]
     fn nothing_but_ids_reaches_the_log() {
         let dir = tempfile::tempdir().unwrap();

@@ -6,9 +6,9 @@ use std::fs;
 use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 
 const SCRIPT: &str = "#!/bin/sh\n\
-# 626 Labs Terminal: opens a Markdown file in the panel of this tab.\n\
+# Terminal 626: opens a Markdown file in the panel of this tab.\n\
 # The Terminal writes this file again when it differs. Do not edit it.\n\
-[ -n \"$LABS_TERMINAL_EXE\" ] && [ -n \"$LABS_TERMINAL_TAB\" ] || { echo 'mdv works in a tab of the 626 Labs Terminal.' >&2; exit 1; }\n\
+[ -n \"$LABS_TERMINAL_EXE\" ] && [ -n \"$LABS_TERMINAL_TAB\" ] || { echo 'mdv works in a tab of Terminal 626.' >&2; exit 1; }\n\
 [ -n \"$1\" ] || { echo 'Usage: mdv file.md' >&2; exit 1; }\n\
 exec \"$LABS_TERMINAL_EXE\" --md \"$1\" --tab \"$LABS_TERMINAL_TAB\"\n";
 
@@ -207,7 +207,7 @@ fn the_command_hands_on_one_file_and_the_tab() {
     for without in [&[EXE_VAR][..], &[TAB_VAR][..]] {
         let (out, err, code) = run(&home, &["plan.md"], without);
         assert_eq!((out.as_str(), code), ("", Some(1)), "{without:?}");
-        assert_eq!(err, "mdv works in a tab of the 626 Labs Terminal.\n");
+        assert_eq!(err, "mdv works in a tab of Terminal 626.\n");
     }
     let _ = fs::remove_dir_all(&home);
 }
