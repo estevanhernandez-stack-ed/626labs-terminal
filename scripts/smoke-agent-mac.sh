@@ -65,6 +65,21 @@ fi
 # reach no other folder, whatever the variable holds.
 work="$(mktemp -d /tmp/626-agent-smoke.XXXXXX)"
 tag="${work#/tmp/626-agent-smoke.}"
+
+# What the run must leave as it found it: the real Agent home and the real
+# login item. A Mac with an installed Agent has both, so the run compares
+# them with their state at this point. "absent" is a state too.
+state_of() {
+  if [ -e "$1" ] || [ -L "$1" ]; then
+    find "$1" -exec stat -f '%m %z %p %N' {} + 2>/dev/null | LC_ALL=C sort | shasum | cut -d' ' -f1
+  else
+    echo absent
+  fi
+}
+real_home="$HOME/.626labs"
+real_item="$HOME/Library/LaunchAgents/dev.626labs.agent.plist"
+home_before="$(state_of "$real_home")"
+item_before="$(state_of "$real_item")"
 pid=""
 second=""
 finish() {
@@ -239,7 +254,6 @@ check() {
     failed=1
   fi
 }
-absent() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
 gone() { ! kill -0 "$1" 2>/dev/null; }
 check "the result says ok (exit $status)" \
   test "$status" -eq 0 -a "$(grep -c '^  "ok": true,$' "$out" || true)" = 1
@@ -252,7 +266,7 @@ if [ -n "$restart" ]; then
   ids="$(sed -n '/^  "menu": \[$/,/^  \],$/p' "$out" | grep -c '^    "' || true)"
   check "the menu has 14 entries ($ids)" test "$ids" = 14
   check "it has the lane line" has '"laneState": "Wall up: local only",'
-  check "it has the switch" has '"laneSwitch": "Take the wall down (connect to the Lab)…",'
+  check "it has the switch" has '"laneSwitch": "Take the wall down…",'
   check "the old process was gone before the new one built" has '"oldGone": true,'
   check "the pipe socket is bound again" has '"socketNew": true,'
   check "the Status view was asked for" has '"showStatusAsked": true'
@@ -286,9 +300,11 @@ else
   check "its Terminal is beside it" has '"terminal": "terminal",'
 fi
 check "it was never in front" test "$front" -eq 0
-check "the real ~/.626labs does not exist" absent "$HOME/.626labs"
-check "the real LaunchAgents folder has no dev.626labs.agent.plist" \
-  absent "$HOME/Library/LaunchAgents/dev.626labs.agent.plist"
+was() { [ "$1" = absent ] && echo "absent" || echo "there, and no file of it changed"; }
+check "the real ~/.626labs is as it was ($(was "$home_before"))" \
+  test "$(state_of "$real_home")" = "$home_before"
+check "the real login item dev.626labs.agent.plist is as it was ($(was "$item_before"))" \
+  test "$(state_of "$real_item")" = "$item_before"
 left=true
 gone "$first" || left=false
 if [ -n "$second" ]; then
