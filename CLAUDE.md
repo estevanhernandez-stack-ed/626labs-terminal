@@ -22,7 +22,7 @@ One build serves a personal machine and a work machine (ground rule 1). `lane.js
 - **No file.** A machine with `machine.json` is in the Lab lane, and so is a Windows machine on its first run. A Mac with neither has no lane yet: the Status view asks, and until the answer it behaves as local.
 - **Doubt is local.** A file that is damaged, over 4 KB, a link or not readable means local. It is not rewritten, and the switch is off until a person repairs or removes it by hand.
 - **In the local lane** the Agent makes no real key store and no Lab transport, and does not enroll, connect, poll, pair or send. Sessions, Reports, Recipes, Settings, Missed, the pipe, start at login and the updater work.
-- **The switch.** The menu has the lane line and **Put the wall up (local only)** or **Take the wall down (connect to the Lab)…**. The Status view has the same two.
+- **The switch.** The menu has the lane line and **Put the wall up** or **Take the wall down…**. The Status view has the same switch. In the local lane its line reads "Wall up. The Agent sends nothing to the Lab."
 - **Who may switch.** Only a person: a click on the menu item, or on the Status view's button in the main window (the page asks only for a trusted click). Nothing from the Lab, the pipe, a notification, a session report or a start argument reaches it. A pin in `src/lane.rs` lists every caller.
 - **The wall goes up closed.** With no session it asks nothing. With sessions it asks once, because they stop. Once `local` is written that process sends nothing more to the Lab, and an Agent that cannot start again quits.
 - **The wall comes down** only after one question in the Status view, with the caution about employer machines. An Agent that cannot start again stays local and says so.

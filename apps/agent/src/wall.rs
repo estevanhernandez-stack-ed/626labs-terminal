@@ -76,6 +76,10 @@ pub struct WallView {
     note: Option<&'static str>,
 }
 
+/// The Status view's state line in the local lane. The wall is the Agent's:
+/// a Claude Code session with its own Lab connector is not behind it.
+const LOCAL_STATE: &str = "Wall up. The Agent sends nothing to the Lab.";
+
 fn stops(running: usize) -> Option<String> {
     match running {
         0 => None,
@@ -109,7 +113,12 @@ fn view(shown: Shown, asking: bool, note: Option<&'static str>, running: usize) 
         _ => None,
     };
     WallView {
-        state: menu.state,
+        // The view has room to say what the wall means. The menu does not.
+        state: if shown == Shown::Local {
+            LOCAL_STATE
+        } else {
+            menu.state
+        },
         // The first-run question has its own buttons.
         button: matches!(shown, Shown::Lab | Shown::Local).then_some(menu.switch),
         question,
@@ -224,17 +233,24 @@ mod tests {
     #[test]
     fn the_status_view_shows_the_menu_words_and_one_switch() {
         for (shown, button) in [
-            (Shown::Lab, Some("Put the wall up (local only)")),
-            (
-                Shown::Local,
-                Some("Take the wall down (connect to the Lab)…"),
-            ),
+            (Shown::Lab, Some("Put the wall up")),
+            (Shown::Local, Some("Take the wall down…")),
             (Shown::Ask, None),
             (Shown::Damaged, None),
         ] {
             let v = view(shown, false, None, 2);
-            assert_eq!(v.state, tray::lane_menu(shown).state);
+            // The local lane's line says what the wall means, once.
+            let state = if shown == Shown::Local {
+                "Wall up. The Agent sends nothing to the Lab."
+            } else {
+                tray::lane_menu(shown).state
+            };
+            assert_eq!(v.state, state);
             assert_eq!(v.button, button, "{shown:?}");
+            // The switch is the menu's, word for word.
+            if let Some(button) = button {
+                assert_eq!(button, tray::lane_menu(shown).switch);
+            }
             assert_eq!(v.question, None, "{shown:?}");
             assert_eq!(v.damaged, shown == Shown::Damaged, "{shown:?}");
         }
