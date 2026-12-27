@@ -151,6 +151,15 @@ mod tests {
         assert!(!start.contains("#[tauri::command]"));
     }
 
+    /// The item is made with the menu. Put in afterwards, it let a real open
+    /// event bring a quiet smoke run to the front for about half a second.
+    #[test]
+    fn the_app_menu_is_made_whole() {
+        let menu = code(include_str!("menu.rs"));
+        assert!(!menu.contains(".insert("));
+        assert!(menu.contains("letapplication=Submenu::with_items(app,&name,true,&items)?;"));
+    }
+
     /// The menu item is native: no command of the window reaches it, and a
     /// smoke run is refused before the start.
     #[test]
