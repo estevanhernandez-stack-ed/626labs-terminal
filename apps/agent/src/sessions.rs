@@ -1159,7 +1159,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_hook_names_the_bundled_agent_by_its_whole_path() {
-        let agent = "/Applications/626 Labs Terminal.app/Contents/Helpers/\
+        let agent = "/Applications/Terminal 626.app/Contents/Helpers/\
                      626 Labs Agent.app/Contents/MacOS/agent";
         let json = hook_settings(Path::new(agent), 7);
         let hook = &json["hooks"]["Stop"][0]["hooks"][0];
