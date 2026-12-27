@@ -252,7 +252,7 @@ if [ -n "$restart" ]; then
   ids="$(sed -n '/^  "menu": \[$/,/^  \],$/p' "$out" | grep -c '^    "' || true)"
   check "the menu has 14 entries ($ids)" test "$ids" = 14
   check "it has the lane line" has '"laneState": "Wall up: local only",'
-  check "it has the switch" has '"laneSwitch": "Take the wall down (connect to the Lab)…",'
+  check "it has the switch" has '"laneSwitch": "Take the wall down…",'
   check "the old process was gone before the new one built" has '"oldGone": true,'
   check "the pipe socket is bound again" has '"socketNew": true,'
   check "the Status view was asked for" has '"showStatusAsked": true'

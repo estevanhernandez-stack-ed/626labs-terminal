@@ -33,7 +33,7 @@ No command from the Lab runs without your approval: at the bar, on the phone, or
 
 **Status** then reads "Enrolled as" and the name.
 
-The Agent looks for an update 2 minutes after it starts, then every 6 hours. An update installs when the Agent next starts, or from the tray item **Restart to install**.
+The Agent looks for an update 2 minutes after it starts, then every 6 hours. An update installs when the Agent next starts, or from the tray item **Restart to install**. A copy that cannot update itself says **Updates: off for this copy** in that place: a build from source, or an app copied by hand without the package.
 
 ### On macOS
 
@@ -329,7 +329,7 @@ In the work lane a machine is local only. The Agent on it does not enroll and do
 
 **What works:** Sessions, Reports, Recipes, Settings, Missed, the link to the Terminal, start at login and the update check. The update check asks GitHub for a new release, not the Lab. A release build on macOS in an Applications folder, packed with its update helper, contacts `api.github.com`, `github.com` and GitHub's download hosts under `githubusercontent.com`; it contacts no other host in this lane. A dev build and a copy elsewhere contact none. On macOS start at login begins with the next login.
 
-**What is off:** enrollment, the connection to the Lab, commands from the Lab, phone pairing and phone approval, and late answers. **Status** reads "Local only", and so does the tray or menu bar tooltip.
+**What is off:** enrollment, the connection to the Lab, commands from the Lab, phone pairing and phone approval, and late answers. **Status** reads "Wall up. The Agent sends nothing to the Lab.", and the tray or menu bar tooltip says that the machine is local only.
 
 ### The wall
 
@@ -337,8 +337,8 @@ The wall is the switch between the two lanes. The tray or menu bar menu shows wh
 
 | The menu says | The action under it |
 |---|---|
-| Lab connection: on | Put the wall up (local only) |
-| Wall up: local only | Take the wall down (connect to the Lab)… |
+| Lab connection: on | Put the wall up |
+| Wall up: local only | Take the wall down… |
 | Not connected yet | Choose in Status… |
 | Wall up: local only (lane file damaged) | The action is off |
 

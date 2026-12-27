@@ -168,7 +168,7 @@ Five facts limit every row:
 
 None of these was built or run on Windows.
 
-- The tray has two new lines on every machine: "Lab connection: on" and "Put the wall up (local only)" (the wall switch).
+- The tray has two new lines on every machine: "Lab connection: on" and "Put the wall up" (the wall switch).
 - The Resume button now ignores a click that is not a person's, and `tab_resume` writes its line through `send_line` (the same bytes).
 - The window keys moved into one table, `ui/keys.js`. The Windows table is the old code moved.
 - The lane is read at start. A machine with no `lane.json` takes the Lab path as before.
@@ -230,7 +230,7 @@ For step 5, an agent read the running Agent from outside for 60 seconds. It had 
 
 Steps 3 and 4 are open. They take the wall down, so they wait for the owner's own click at a time with no employer's work under way.
 
-One note on the wording: under the wall's line, Status also reads "Local only." The two lines say the same thing.
+The owner found the wording awkward: Status said "Local only." a second time under the wall's line, and the switch had a long label. List item 39 changed both, and the menu's update line of a copy with no updater.
 
 ### Enroll and the Keychain
 
