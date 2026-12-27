@@ -12,6 +12,8 @@
     var text = el('enroll-text'), code = el('enroll-code'), help = el('enroll-help');
     var start = el('enroll-start'), reset = el('enroll-reset');
     code.hidden = true; help.hidden = true; start.hidden = true; reset.hidden = true;
+    // The wall's card already says that this machine is local.
+    text.hidden = v.state === 'localOnly';
     switch (v.state) {
       case 'notEnrolled':
         text.textContent = 'This machine is not enrolled.';
@@ -37,6 +39,9 @@
       case 'failed':
         text.textContent = 'Enrollment failed: ' + v.reason + '.';
         start.hidden = false; reset.hidden = false;
+        break;
+      case 'localOnly':
+        text.textContent = '';
         break;
     }
   }

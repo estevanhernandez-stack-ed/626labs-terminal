@@ -229,9 +229,14 @@ mod tests {
                 assert_eq!(count(&build), 0, "{name}");
             }
         }
+        // In lib.rs it is in the function that makes it for the Lab lane
+        // only, and start-up calls that function once.
         let lib = &all.iter().find(|(n, _)| n == "lib.rs").unwrap().1;
+        let start = lib.find("\nfn start_parts(").unwrap();
+        let parts = &lib[start..start + lib[start..].find("\n}\n").unwrap()];
+        assert_eq!(parts.matches(&make).count(), 1);
         let run = &lib[lib.find("pub fn run() {").unwrap()..lib.find("\nmod tests {").unwrap()];
-        assert_eq!(run.matches(&make).count(), 1);
+        assert_eq!(run.matches("start_parts(").count(), 1);
 
         // Here: the app's one, and the self test's own service. Each test
         // that builds it is ignored.
@@ -305,19 +310,19 @@ mod tests {
         }
 
         #[test]
-        #[ignore = "touches the real login Keychain; run by hand on a personal Mac"]
+        #[ignore = "touches the real login Keychain; a person runs it by hand, never an agent"]
         fn a_machine_key_entry_round_trips() {
             round_trip(crate::identity::KEYRING_USER);
         }
 
         #[test]
-        #[ignore = "touches the real login Keychain; run by hand on a personal Mac"]
+        #[ignore = "touches the real login Keychain; a person runs it by hand, never an agent"]
         fn a_phone_seal_entry_round_trips() {
             round_trip("phone-seal-selftest");
         }
 
         #[test]
-        #[ignore = "touches the real login Keychain; run by hand on a personal Mac"]
+        #[ignore = "touches the real login Keychain; a person runs it by hand, never an agent"]
         fn a_missing_entry_is_none_and_deletes_quietly() {
             let s = store();
             assert_eq!(s.get("never-written").unwrap(), None);
