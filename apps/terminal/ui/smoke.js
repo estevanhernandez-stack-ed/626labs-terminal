@@ -855,6 +855,44 @@
     return invoke("smoke_bundle").then(passed);
   }
 
+  // Which Terminal this is (connected.rs), and whether the window agrees. A
+  // plain one holds no link, no list of closed tabs, and no word of the
+  // parts it does not have, in its text or in a tooltip.
+  var alone = false;
+  var WORDS = /\b(agents?|lab|approvals?|recipes?|enroll(ed)?|connect(ed)?)\b/i;
+  function aloneStep() {
+    return invoke("connected_terminal").then(function (yes) {
+      alone = yes === false;
+      function there(id) {
+        return document.getElementById(id) !== null;
+      }
+      return until(function () {
+        return alone ? !there("closed-tabs") : there("link");
+      }, 5000).then(function (ready) {
+        if (!alone) {
+          return ready && there("closed-tabs")
+            ? passed("connected; the link element is there")
+            : failed("connected, but the link element or the Resume control is missing");
+        }
+        var said = [document.body.innerText];
+        document.querySelectorAll("[title], [aria-label]").forEach(function (el) {
+          said.push(el.getAttribute("title") || "", el.getAttribute("aria-label") || "");
+        });
+        var hit = WORDS.exec(said.join("\n"));
+        if (there("link")) return failed("alone, but a link element is there");
+        if (there("closed-tabs") || there("closed-panel")) return failed("alone, but the Resume control is there");
+        if (hit) return failed("alone, but the window says " + JSON.stringify(hit[0]));
+        return passed("alone; no link element; no Resume control; none of the words in its text, titles or labels");
+      });
+    });
+  }
+  // A step of the parts that a plain terminal does not have.
+  function connectedOnly(part) {
+    return function () {
+      return alone ? skipped("alone") : part();
+    };
+  }
+
   // The link to the Agent. No Agent runs in a smoke run, so the link is
   // down, and the Terminal made no Agent folder.
   function agentLinkStep() {
@@ -1144,6 +1182,9 @@
         return step("bundle", bundleStep);
       })
       .then(function () {
+        return step("alone", aloneStep);
+      })
+      .then(function () {
         return step("keys", keysStep);
       })
       .then(function () {
@@ -1223,25 +1264,25 @@
         return step("quote", onFirst(unixDocs(quoteStep)));
       })
       .then(function () {
-        return step("agent-link", agentLinkStep);
+        return step("agent-link", connectedOnly(agentLinkStep));
       })
       .then(function () {
         return step("second-tab", onFirst(secondTabStep));
       })
       .then(function () {
-        return step("approval-bar", onFirst(approvalBarStep));
+        return step("approval-bar", connectedOnly(onFirst(approvalBarStep)));
       })
       .then(function () {
-        return step("approval-scripted-click", onFirst(approvalScriptedClickStep));
+        return step("approval-scripted-click", connectedOnly(onFirst(approvalScriptedClickStep)));
       })
       .then(function () {
-        return step("approval-withdraw", onFirst(approvalWithdrawStep));
+        return step("approval-withdraw", connectedOnly(onFirst(approvalWithdrawStep)));
       })
       .then(function () {
-        return step("result-marks", onFirst(resultStep));
+        return step("result-marks", connectedOnly(onFirst(resultStep)));
       })
       .then(function () {
-        return step("resume-list", onFirst(resumeListStep));
+        return step("resume-list", connectedOnly(onFirst(resumeListStep)));
       })
       .then(function () {
         return step("tab-count", onFirst(countStep));

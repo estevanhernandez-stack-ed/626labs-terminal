@@ -9,9 +9,9 @@
 	<key>CFBundleIdentifier</key>
 	<string>com.626labs.terminal</string>
 	<key>CFBundleName</key>
-	<string>626 Labs Terminal</string>
+	<string>Terminal 626</string>
 	<key>CFBundleDisplayName</key>
-	<string>626 Labs Terminal</string>
+	<string>Terminal 626</string>
 	<key>CFBundleExecutable</key>
 	<string>terminal</string>
 	<key>CFBundleIconFile</key>
