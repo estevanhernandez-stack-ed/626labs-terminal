@@ -6,7 +6,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    const PINS: [(&str, &str); 15] = [
+    const PINS: [(&str, &str); 16] = [
         // @xterm/xterm 6.0.0, and the addons that came out with it.
         (
             "xterm.js",
@@ -65,6 +65,12 @@ mod tests {
         (
             "JuliaMono-Regular.woff2",
             "cd371c92e94978a6888b71e89a4b57f443604ad63595150511ceb7d5c354b857",
+        ),
+        // The display face of the window (display.rs): Space Grotesk 2.0.0,
+        // the variable file of the release under a name with no bracket.
+        (
+            "SpaceGrotesk-wght.woff2",
+            "8e085aa438094f11487a836652edd5c054fa6a96f63fc7c282105ee3a4b08c07",
         ),
         // The code editor of the Markdown panel (code.js): CodeMirror 5.65.21.
         (

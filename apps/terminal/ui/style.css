@@ -1,6 +1,5 @@
-/* 626 Labs look, same tokens as the Agent window. The mono brand face is
-   bundled (below). The display face is not: titles and buttons fall back
-   to Segoe UI. */
+/* 626 Labs look, same tokens as the Agent window. Both brand faces are
+   bundled (below), so every machine shows the same window. */
 /* JetBrains Mono 2.304 draws a tab, the code in the Markdown panel, and
    each command or address that the window shows for a yes or a no. Four
    files: regular, bold, italic, bold italic. The rules use the font's own
@@ -17,6 +16,11 @@
    is. The rule is on every element, because a text box does not inherit
    it. */
 * { font-variant-ligatures: none; }
+/* Space Grotesk 2.0.0 is the display face: the title, the tabs, the
+   buttons and the words of a rendered Markdown file. One variable file
+   holds every weight from 300 to 700; the window uses 400, 600 and 700.
+   The face has no italic, so the window slants it for italic words. */
+@font-face { font-family: "Space Grotesk"; src: url("vendor/SpaceGrotesk-wght.woff2") format("woff2"); font-weight: 300 700; font-style: normal; font-display: block; }
 /* A second face is bundled, for a tab: the letters that a program styles by
    code point. These are the mathematical alphabets (bold, italic, script,
    fraktur, double-struck, sans, mono), their holes in the Letterlike

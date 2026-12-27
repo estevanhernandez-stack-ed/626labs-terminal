@@ -15,6 +15,7 @@ apps/terminal/ui/vendor/JetBrainsMono-Bold.woff2 -text
 apps/terminal/ui/vendor/JetBrainsMono-Italic.woff2 -text
 apps/terminal/ui/vendor/JetBrainsMono-BoldItalic.woff2 -text
 apps/terminal/ui/vendor/JuliaMono-Regular.woff2 -text
+apps/terminal/ui/vendor/SpaceGrotesk-wght.woff2 -text
 apps/terminal/ui/vendor/mermaid.min.js -text
 apps/terminal/ui/vendor/codemirror.js -text
 apps/terminal/ui/vendor/codemirror.css -text
