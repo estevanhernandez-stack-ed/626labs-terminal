@@ -592,13 +592,14 @@ fn a_quote_reaches_the_shell_through_rust_only() {
     let css = packed(include_str!("../../ui/style.css"));
     assert!(css.contains(".doc-quotes[hidden],.doc-list:not([hidden])~.doc-quotes{display:none;}"));
 
-    // Rust: the text is built first, the tab is marked as typed in, and
-    // then the bytes go to the shell. Two places write what the window
+    // Rust: the text is built first, the machine is asked (it marks the tab
+    // as typed in, or refuses under a waiting bar), and then the bytes go to
+    // the shell. Two places write what the window
     // asks for: the keys, and this. Resume writes its fixed line with
     // `send_line`.
     let rust = packed(include_str!("../main.rs"));
     assert!(rust.contains(
-        "fndoc_quote(sessions:State<'_,Sessions>,approvals:State<'_,approval::Approvals>,id:u32,folder:Option<String>,bracketed:bool,quotes:Vec<quote::Quote>,)->Result<quote::Form,String>{letmade=quote::build(folder.as_deref(),&quotes,bracketed).map_err(|r|r.message().to_owned())?;approvals.0.lock().map_err(|_|\"approvalsareunavailable\")?.on_typed(id);sessions.write(id,made.text.as_bytes()).map_err(|_|\"Thattabhasnoshell.\".to_owned())?;Ok(made.form)}"
+        "fndoc_quote(sessions:State<'_,Sessions>,approvals:State<'_,approval::Approvals>,id:u32,folder:Option<String>,bracketed:bool,quotes:Vec<quote::Quote>,)->Result<quote::Form,String>{letmade=quote::build(folder.as_deref(),&quotes,bracketed).map_err(|r|r.message().to_owned())?;letfree=approvals.0.lock().map_err(|_|\"approvalsareunavailable\")?.may_type(id);if!free{returnErr(approval::TYPING_HELD.to_owned());}sessions.write(id,made.text.as_bytes()).map_err(|_|\"Thattabhasnoshell.\".to_owned())?;Ok(made.form)}"
     ));
     assert_eq!(rust.matches("sessions.write(").count(), 2);
     assert_eq!(rust.matches("send_line(").count(), 1);

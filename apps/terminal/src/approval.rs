@@ -15,6 +15,11 @@
 //! output goes back, only with the tab and nonce it was started with, and
 //! never once the person typed in that tab.
 //!
+//! While a proposal is open (Proposed or Decided), nothing that the person
+//! types, pastes or quotes goes to the shell of its tab (`may_type`). The
+//! approved line is written as it is, so text left at the prompt would run in
+//! front of it.
+//!
 //! Every method that depends on the clock takes `now` (ms since the epoch) so
 //! the tests need no clock.
 
@@ -36,6 +41,8 @@ const MAX_OPEN: usize = 8;
 const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 /// Entries kept for the bar's view. Ids are remembered beyond this (see `seen`).
 const MAX_ENTRIES: usize = 200;
+/// What Quote to tab says while the request of its tab waits.
+pub const TYPING_HELD: &str = "Answer the request in this tab first.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
@@ -335,6 +342,19 @@ impl Machine {
                 e.nonce = Some(nonce);
             }
         }
+    }
+
+    /// Text from the person for the shell of `tab`: keys, a paste or a quote.
+    /// True when it may be written now; it then counts as typed. False while
+    /// a request in this tab waits for its answer or for the Agent: the line
+    /// that runs is the line on the bar, with nothing in front of it.
+    pub fn may_type(&mut self, tab: u32) -> bool {
+        let waits = |e: &Entry| e.tab == Some(tab) && e.state.is_open();
+        if self.entries.values().any(waits) {
+            return false;
+        }
+        self.on_typed(tab);
+        true
     }
 
     /// The person typed in `tab`. From here on nothing from it is sent.
@@ -702,6 +722,51 @@ mod tests {
         m.bind_tab("b", 9);
         m.decide("b", "deny", NOW).unwrap();
         assert_eq!(m.on_finished(9, NONCE, 0, "x"), None);
+    }
+
+    /// Text left at the prompt would run in front of the approved line.
+    #[test]
+    fn nothing_is_typed_in_a_tab_while_its_request_waits() {
+        let mut m = Machine::default();
+        reporting(&mut m, "a");
+        // Before a tab is tied to it, and in any other tab.
+        assert!(m.may_type(8));
+        m.bind_tab("a", 7);
+        assert!(!m.may_type(7));
+        assert!(m.may_type(8));
+        // Answered, and the Agent has not said run yet.
+        m.decide("a", "once", NOW).unwrap();
+        assert!(!m.may_type(7));
+        m.on_run_approved("a", &tmp(), "npm test", NOW, true)
+            .unwrap();
+        // Text that was held was never typed: the result still goes back.
+        assert!(m.on_finished(7, NONCE, 0, "x").is_some());
+        // Running: the tab is the person's again, and typing counts.
+        let mut m = Machine::default();
+        running(&mut m, "a");
+        assert!(m.may_type(7));
+        assert_eq!(m.on_finished(7, NONCE, 0, "x"), None);
+    }
+
+    #[test]
+    fn a_request_that_ended_without_a_run_frees_its_tab() {
+        let mut m = Machine::default();
+        proposed(&mut m, "denied");
+        m.decide("denied", "deny", NOW).unwrap();
+        assert!(m.may_type(7));
+        let mut m = Machine::default();
+        proposed(&mut m, "expired");
+        assert!(!m.may_type(7));
+        m.tick(LATER);
+        assert!(m.may_type(7));
+        let mut m = Machine::default();
+        proposed(&mut m, "withdrawn");
+        assert!(m.on_withdraw("withdrawn"));
+        assert!(m.may_type(7));
+        let mut m = Machine::default();
+        proposed(&mut m, "phone");
+        assert!(m.on_phone_decision("phone", "deny", NOW));
+        assert!(m.may_type(7));
     }
 
     #[test]

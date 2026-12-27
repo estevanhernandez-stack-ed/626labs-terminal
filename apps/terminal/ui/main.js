@@ -896,8 +896,11 @@
     bar.countEl = div("ap-count", "");
     bar.statusEl = div("ap-status", "");
     bar.buttonsEl = div("ap-buttons");
+    // Rust drops what is typed here while the request is open (`may_type`).
+    bar.typingEl = div("ap-typing", "Typing in this tab is off until you answer.");
     el.appendChild(bar.countEl);
     el.appendChild(bar.buttonsEl);
+    el.appendChild(bar.typingEl);
     el.appendChild(bar.statusEl);
     var offered = (view.choices || []).filter(function (c) {
       return CHOICE_LABELS[c] !== undefined;
@@ -980,6 +983,7 @@
     bar.baseText = text;
     bar.statusEl.textContent = text;
     bar.buttonsEl.hidden = !bar.pending;
+    bar.typingEl.hidden = s !== "proposed";
     if (!bar.pending && bar.timer !== null) {
       clearInterval(bar.timer);
       bar.timer = null;

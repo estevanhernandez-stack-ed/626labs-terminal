@@ -519,6 +519,26 @@ mod tests {
         assert!(main.contains("agent_link::send_line(&sessions,spawned.id,&command)"));
     }
 
+    /// The approved line is written as it is, so each of the person's two
+    /// writes asks the machine first, and writes nothing under a waiting bar.
+    #[test]
+    fn the_persons_writes_ask_before_they_reach_a_shell() {
+        let main = code(include_str!("main.rs"));
+        for guarded in [
+            ".may_type(id);if!free{returnOk(());}}sessions.write(id,data.as_bytes())",
+            ".may_type(id);if!free{returnErr(approval::TYPING_HELD.to_owned());}\
+             sessions.write(id,made.text.as_bytes())",
+        ] {
+            assert!(main.contains(guarded), "{guarded}");
+        }
+        assert_eq!(main.matches(".may_type(").count(), 2);
+        assert!(!main.contains("on_typed("));
+        // The bar says so while it waits for the person.
+        let ui = include_str!("../ui/main.js");
+        assert!(ui.contains(r#"div("ap-typing", "Typing in this tab is off until you answer.")"#));
+        assert!(ui.contains(r#"bar.typingEl.hidden = s !== "proposed";"#));
+    }
+
     #[test]
     fn a_request_with_no_shell_is_denied_and_says_so() {
         let link = code(include_str!("agent_link.rs"));
