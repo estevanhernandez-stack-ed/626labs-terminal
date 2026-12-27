@@ -1,7 +1,7 @@
 [package]
 name = "pipe"
 version = "0.16.0"
-description = "The local pipe between the 626 Labs Agent and the 626 Labs Terminal: frames, messages and the transport for Windows and macOS."
+description = "The local pipe between the 626 Labs Agent and Terminal 626: frames, messages and the transport for Windows and macOS."
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true

@@ -44,7 +44,7 @@ const SCENARIO: &str = "v1";
 const WAIT: Duration = Duration::from_secs(60);
 
 const MAX_PATH_CHARS: usize = 1024;
-const MAX_STEPS: usize = 32;
+const MAX_STEPS: usize = 40;
 const MAX_ERRORS: usize = 20;
 const MAX_NAME_CHARS: usize = 40;
 const MAX_DETAIL_CHARS: usize = 1000;
@@ -496,9 +496,15 @@ mod tests {
         ] {
             assert!(!code.contains(word), "{word}");
         }
-        // The one use of the tabs reads a process number.
-        assert_eq!(code.matches("Sessions>()").count(), 1);
+        // The two uses of the tabs: one reads a process number, one opens a
+        // result tab's shell and writes nothing to it.
+        assert_eq!(code.matches("Sessions>()").count(), 2);
         assert!(code.contains("app.state::<Sessions>().smoke_pid(tab)"));
+        assert!(code.contains(
+            "letspawned=app.state::<Sessions>().spawn_with(app.clone(),\
+             Some(folder.to_string_lossy().into_owned()),Some(shell.to_owned()),&args,\
+             Some(init),80,24,)?;Ok(ResultTab{spawned,nonce})}"
+        ));
         // The two messages it stands in with.
         assert_eq!(code.matches("agent_link::smoke_deliver(").count(), 2);
         assert_eq!(code.matches("pipe::Message::").count(), 2);
@@ -614,7 +620,7 @@ mod tests {
             (0..50).map(|i| i.to_string()).collect(),
             false,
         );
-        assert_eq!((long.steps.len(), long.errors.len()), (32, 20));
+        assert_eq!((long.steps.len(), long.errors.len()), (40, 20));
         assert_eq!(long.steps[0].name.len(), 40);
         let _ = std::fs::remove_dir_all(&dir);
     }

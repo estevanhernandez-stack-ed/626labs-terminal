@@ -10,7 +10,7 @@
 //! Nothing is written to an approval tab before the person's answer and the
 //! Agent's RunApproved: then one write, the command and a carriage return.
 //! Windows and macOS share all of it but the shell's name in the notices and
-//! the recipe's result, which a macOS tab does not report yet.
+//! how the shell of a recipe's result tab starts (`shell_report`).
 
 use crate::approval::{self, Approvals, ProposeIn, ProposeOutcome};
 use crate::pty::Sessions;
@@ -71,6 +71,8 @@ struct LinkEvent {
 fn set(app: &AppHandle, state: &LinkState, connected: bool) {
     state.up.store(connected, Ordering::SeqCst);
     let _ = app.emit("agent-link", LinkEvent { connected });
+    #[cfg(target_os = "macos")]
+    crate::menu::link_is(app, connected);
 }
 
 pub fn start(app: AppHandle, state: LinkState) {
@@ -205,23 +207,47 @@ fn open_tab(app: &AppHandle, id: &str, folder: &std::path::Path) -> Result<u32, 
         .lock()
         .map(|m| m.returns_result(id))
         .unwrap_or(false);
-    // The init of `shell_report` is PowerShell's. A Unix tab starts plain
-    // and sends nothing back (mac-port item 18 adds its form).
-    let nonce = if returns && cfg!(windows) {
+    let nonce = if returns {
         shell_report::new_nonce()
     } else {
         None
     };
+    // zsh and bash take start files. With none written the tab starts plain
+    // and sends nothing.
+    #[cfg(unix)]
+    let init = nonce.as_deref().and_then(|n| {
+        let zdotdir = std::env::var_os("ZDOTDIR");
+        shell_report::unix::start(shell, n, &std::env::temp_dir(), zdotdir).ok()
+    });
+    #[cfg(unix)]
+    let nonce = nonce.filter(|_| init.is_some());
+    #[cfg(unix)]
+    let args = init
+        .as_ref()
+        .map(|i| i.args.clone())
+        .unwrap_or_else(|| crate::pty::approval_args(shell));
+    #[cfg(windows)]
     let args = nonce
         .as_deref()
         .map(shell_report::shell_args)
         .unwrap_or_else(|| crate::pty::approval_args(shell));
     let sessions = app.state::<Sessions>();
+    #[cfg(windows)]
     let spawned = sessions.spawn(
         app.clone(),
         Some(folder.to_string_lossy().into_owned()),
         Some(shell.to_owned()),
         &args,
+        80,
+        24,
+    )?;
+    #[cfg(unix)]
+    let spawned = sessions.spawn_with(
+        app.clone(),
+        Some(folder.to_string_lossy().into_owned()),
+        Some(shell.to_owned()),
+        &args,
+        init,
         80,
         24,
     )?;
@@ -254,7 +280,8 @@ fn open_tab(app: &AppHandle, id: &str, folder: &std::path::Path) -> Result<u32, 
 /// Where an approved command is written to a shell: the command and a
 /// carriage return, in one write. Callers pass only what `on_run_approved`
 /// or `on_timed_run` produced. The one other writer of a command is
-/// `tab_resume` in main.rs, which writes fixed text and a checked id.
+/// `tab_resume` in main.rs, which writes fixed text and a checked id with
+/// `send_line`.
 fn run_in_tab(app: &AppHandle, tab: u32, command: &str) {
     if send_line(&app.state::<Sessions>(), tab, command).is_err() {
         notice(app, "An approved command could not be sent to its tab.");
@@ -480,15 +507,16 @@ mod tests {
         assert!(open.contains(".unwrap_or_else(||crate::pty::approval_args(shell));"));
 
         let main = code(include_str!("main.rs"));
-        assert_eq!(main.matches(".write(").count(), 3);
+        assert_eq!(main.matches(".write(").count(), 2);
         for write in [
-            "sessions.write(spawned.id,line.as_bytes())",
             "sessions.write(id,data.as_bytes())",
             ".write(id,made.text.as_bytes())",
         ] {
             assert!(main.contains(write), "{write}");
         }
-        assert!(!main.contains("send_line"));
+        // Resume's line, which is fixed text.
+        assert_eq!(main.matches("send_line(").count(), 1);
+        assert!(main.contains("agent_link::send_line(&sessions,spawned.id,&command)"));
     }
 
     #[test]
