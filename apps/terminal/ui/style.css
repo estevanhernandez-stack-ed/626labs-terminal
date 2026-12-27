@@ -11,7 +11,8 @@
 @font-face { font-family: "JetBrains Mono"; src: url("vendor/JetBrainsMono-Italic.woff2") format("woff2"); font-weight: 400; font-style: italic; font-display: block; }
 @font-face { font-family: "JetBrains Mono"; src: url("vendor/JetBrainsMono-BoldItalic.woff2") format("woff2"); font-weight: 700; font-style: italic; font-display: block; }
 /* The face can join characters into one sign (a ligature: "!=" as one
-   sign). The window draws no ligature. A tab draws cell by cell and cannot
+   sign). The window draws none, but for the code of a rendered Markdown
+   file (the `.md code` rule below). A tab draws cell by cell and cannot
    join them, and a command or an address must show each character as it
    is. The rule is on every element, because a text box does not inherit
    it. */
@@ -267,6 +268,10 @@ body { display: flex; flex-direction: column; }
 .md code { font-family: var(--font-mono); font-size: 0.85em; background: var(--bg-1); padding: 0.05rem 0.3rem; border-radius: 4px; }
 .md pre { background: var(--bg-1); border: 1px solid var(--border-1); border-radius: 8px; padding: 0.75rem 1rem; overflow-x: auto; overflow-wrap: normal; }
 .md pre code { background: none; padding: 0; }
+/* The one place with ligatures: code in a rendered file, inline and in a
+   block. It is for reading, and Copy gives the characters as written. An
+   address beside a link, a diagram's source and the editor draw none. */
+.md code { font-variant-ligatures: normal; }
 .md pre.mermaid { font-family: var(--font-mono); font-size: 0.85rem; white-space: pre; }
 .md table { border-collapse: collapse; margin: 0.75rem 0; display: block; overflow-x: auto; }
 .md th, .md td { border: 1px solid var(--border-2); padding: 0.35rem 0.6rem; text-align: left; }
