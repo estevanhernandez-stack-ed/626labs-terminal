@@ -169,7 +169,7 @@ fn the_terminal_only_bundle_has_no_agent_and_the_same_plist() {
     for guarded in [
         "if[\"$with_agent\"=1];thenmkdir-p\"$helper/Contents/MacOS\"",
         "if[\"$with_agent\"=1];thenmake_iconapps/agent/icons/icon.png",
-        "if[\"$with_agent\"=1];thencodesign--force--sign---optionsruntime\\--entitlementspackaging/mac/agent.entitlements",
+        "if[\"$with_agent\"=1];thencodesign\"${sign_args[@]}\"\\--entitlementspackaging/mac/agent.entitlements",
         "[\"$with_agent\"=0]||packages+=(-pagent)",
         "agent_files=()if[\"$with_agent\"=1];thenagent_files=(\"$h/Info.plist\"",
         "[!-e\"$app/Contents/Helpers\"]||fail",
@@ -199,4 +199,138 @@ fn the_two_packages_cannot_be_confused() {
     // The release package script makes the full one.
     let pack = include_str!("../../../scripts/pack-mac.sh");
     assert!(!pack.contains("--terminal-only"));
+}
+
+const RELEASE: &str = include_str!("../../../.github/workflows/release.yml");
+const DRY_RUN: &str = include_str!("../../../.github/workflows/release-mac-dry-run.yml");
+const RELEASE_SCRIPT: &str = include_str!("../../../scripts/release-mac.sh");
+
+/// A local build is signed ad hoc. A certificate signs a release build only,
+/// and a package is signed with all four variables or with none.
+#[test]
+fn a_certificate_signs_only_when_the_release_job_asks() {
+    let script = script();
+    assert!(script.contains("identity=\"${SIGN_APP_IDENTITY:--}\""));
+    assert!(script.contains("sign_args=(--force--sign\"$identity\"--optionsruntime)"));
+    assert!(script.contains(
+        "if[\"$identity\"!=-];then[\"$profile\"=release]||fail\"adebugbundleissignedadhoc:unsetSIGN_APP_IDENTITY.\"sign_args+=(--timestamp)"
+    ));
+    let pack = squeezed(include_str!("../../../scripts/pack-mac.sh"));
+    assert!(pack
+        .contains("fornameinSIGN_APP_IDENTITYSIGN_INSTALL_IDENTITYSIGN_KEYCHAINNOTARY_PROFILE;do"));
+    assert!(pack.contains("case\"$set_count\"in0)signing=();;4)"));
+    assert!(pack.contains("*)fail\"$set_countofthe4signingvariablesareset."));
+    // vpk signs what it adds and the outer app. The helper keeps its own.
+    assert!(
+        pack.contains("--signEntitlementspackaging/mac/terminal.entitlements--signDisableDeep)")
+    );
+}
+
+/// The Apple secrets reach one step of two jobs. Both run on a GitHub-hosted
+/// Mac in the release environment, and no pull request starts either.
+#[test]
+fn the_macos_release_job_keeps_its_secrets_in() {
+    let secrets = [
+        "APPLE_APP_CERT_P12_BASE64",
+        "APPLE_INSTALLER_CERT_P12_BASE64",
+        "APPLE_CERT_PASSWORD",
+        "APPLE_NOTARY_KEY_P8_BASE64",
+        "APPLE_NOTARY_KEY_ID",
+        "APPLE_NOTARY_ISSUER_ID",
+    ];
+    let (windows, mac) = RELEASE
+        .split_once("\n  release-mac:")
+        .or_else(|| RELEASE.split_once("\r\n  release-mac:"))
+        .expect("the job release-mac");
+    assert!(!windows.contains("secrets.APPLE_"));
+    for (name, job) in [("release.yml", mac), ("release-mac-dry-run.yml", DRY_RUN)] {
+        for secret in secrets {
+            let line = format!("{secret}: ${{{{ secrets.{secret} }}}}");
+            assert_eq!(job.matches(&line).count(), 1, "{name}: {secret}");
+        }
+        assert_eq!(
+            job.matches("secrets.APPLE_").count(),
+            secrets.len(),
+            "{name}"
+        );
+        assert_eq!(job.matches("runs-on: macos-latest").count(), 1, "{name}");
+        assert_eq!(job.matches("runs-on:").count(), 1, "{name}");
+        assert_eq!(job.matches("environment: release").count(), 1, "{name}");
+        assert!(
+            job.contains("run: bash scripts/release-mac.sh dist/release"),
+            "{name}"
+        );
+        // The keychain goes even after a failure.
+        assert!(job.contains("if: always()"), "{name}");
+        assert!(job
+            .contains("security delete-keychain \"$RUNNER_TEMP/release-mac.keychain-db\" || true"));
+        assert!(job.contains("VPK_VERSION: 1.2.161"), "{name}");
+    }
+    for workflow in [RELEASE, DRY_RUN] {
+        assert!(!workflow.contains("pull_request"));
+        for line in workflow.lines().filter(|l| l.contains("runs-on:")) {
+            assert!(
+                line.ends_with("windows-latest") || line.ends_with("macos-latest"),
+                "{line}"
+            );
+        }
+    }
+    // The release job waits for the Windows job's draft, and is off until
+    // the owner turns it on.
+    assert!(squeezed(mac).starts_with("needs:releaseif:vars.MAC_RELEASE=='on'runs-on:macos-latest"));
+    // The dry run is started by hand, writes nothing to the repo and makes
+    // no release.
+    let dry = squeezed(DRY_RUN);
+    assert!(dry.contains("on:workflow_dispatch:permissions:contents:readjobs:"));
+    assert!(!DRY_RUN.contains("contents: write") && !DRY_RUN.contains("vpk upload"));
+    assert!(!DRY_RUN.contains("tags:"));
+}
+
+/// The script runs in the job only, never traces, prints no secret, and
+/// writes each secret to a file of the run or hands it to one tool.
+#[test]
+fn the_release_script_prints_no_secret() {
+    let code: Vec<&str> = RELEASE_SCRIPT
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect();
+    let text = code.join("\n");
+    let refusal = text
+        .find("[ \"${GITHUB_ACTIONS:-}\" = true ] || fail")
+        .expect("the refusal");
+    assert!(refusal < text.find("security ").expect("a keychain step"));
+    assert!(text.contains("set -euo pipefail"));
+    for never in ["set -x", "xtrace", "set -o verbose", "set -v"] {
+        assert!(!text.contains(never), "{never}");
+    }
+    for line in &code {
+        if line.contains("echo") || line.contains("fail ") {
+            for secret in [
+                "_BASE64",
+                "APPLE_CERT_PASSWORD",
+                "NOTARY_KEY_ID",
+                "NOTARY_ISSUER_ID",
+                "keychain_password",
+            ] {
+                assert!(
+                    !line.contains(&format!("${secret}"))
+                        && !line.contains(&format!("$APPLE_{secret}")),
+                    "{line}"
+                );
+            }
+        }
+        if line.contains("_BASE64\"") && !line.contains("for name in") {
+            assert!(line.contains("| base64 --decode >\"$work/"), "{line}");
+        }
+    }
+    assert_eq!(text.matches("$APPLE_CERT_PASSWORD").count(), 1);
+    assert_eq!(text.matches("$APPLE_NOTARY_KEY_ID").count(), 1);
+    assert_eq!(text.matches("$APPLE_NOTARY_ISSUER_ID").count(), 1);
+    // The keychain and the files of the run go at the end, on every path.
+    assert!(text.contains("trap cleanup EXIT"));
+    assert!(text.contains(
+        "security delete-keychain \"$keychain\" >/dev/null 2>&1 || true\n  rm -rf \"${work:?}\""
+    ));
+    // It uploads nothing.
+    assert!(!text.contains("vpk upload") && !text.contains("gh release"));
 }
