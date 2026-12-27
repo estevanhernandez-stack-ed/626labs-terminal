@@ -97,6 +97,7 @@
       var enrolled = v.state === 'enrolled';
       el('set-machine').textContent = enrolled
         ? 'Enrolled as ' + v.name + '.'
+        : v.state === 'localOnly' ? 'Local only. See the Status view.'
         : 'Not enrolled. Enroll from the Status view.';
       el('set-reset').hidden = !enrolled;
       if (!enrolled) { el('set-connection').textContent = ''; return; }

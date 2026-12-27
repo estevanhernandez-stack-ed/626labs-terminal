@@ -1,6 +1,7 @@
 //! How a tab opened for a recipe with "send the result back" learns that its
 //! command ended. The command itself is typed exactly as approved; nothing
-//! is wrapped around it or added to it.
+//! is wrapped around it or added to it. This is the PowerShell form; the zsh
+//! and bash form is `shell_report/unix.rs`.
 //!
 //! PowerShell starts with `-NoExit -Command <init>`. The init
 //! (`shell_report.ps1`) runs after the person's profile and wraps two
@@ -27,6 +28,10 @@
 
 use std::ffi::OsString;
 
+/// The zsh and bash forms.
+#[cfg(unix)]
+pub mod unix;
+
 const INIT: &str = include_str!("shell_report.ps1");
 
 /// 128 random bits as hex. `None` when the system has no randomness; the tab
@@ -49,6 +54,7 @@ fn init_script(nonce: &str) -> String {
 
 /// The PowerShell arguments for a tab that reports. Every part is fixed but
 /// the nonce, which is hex.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn shell_args(nonce: &str) -> Vec<OsString> {
     vec![
         "-NoExit".into(),
@@ -145,6 +151,23 @@ mod tests {
         ] {
             assert!(is_auto_reply(auto), "{auto:?}");
         }
+    }
+
+    /// The page's side of the zsh and bash marks: the nonce is checked before
+    /// anything, a mark of ours or not is never drawn, and only the first
+    /// start counts.
+    #[test]
+    fn the_page_takes_a_unix_mark_only_with_the_tabs_nonce() {
+        let js: String = include_str!("../ui/main.js").split_whitespace().collect();
+        assert!(js.contains(
+            "functiononOsc(data){varm=/^(?:(C)|(D));([0-9a-f]{32})(?:;(\\d{1,3}))?$/.exec(data);\
+             if(m&&m[3]===nonce)mark(m[1],m[3],m[4],true);returntrue;}"
+        ));
+        assert!(js.contains(
+            "if(window.Keys.isMac()){term.parser.registerOscHandler(6262,onOsc);return;}"
+        ));
+        assert_eq!(js.matches("registerOscHandler(6262,").count(), 1);
+        assert!(js.contains("if(start===null){"));
     }
 
     #[test]
