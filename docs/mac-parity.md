@@ -23,9 +23,9 @@ Five facts limit every row:
 | Start-up hooks and hook mode (`main.rs`) | Velopack hooks, Stop hook mode | done, different | No install or uninstall hook. `--uninstall-cleanup` removes the login item. It also runs a session's watcher. | connected | `sessions_unix::tests::main_is_the_watcher_before_anything_else`, `session_inbox::tests::only_the_flag_starts_the_hook_mode` | 20, 21 |
 | Agent home folder (`paths.rs`) | `%USERPROFILE%\.626labs\agent` | done, different | `~/.626labs/agent`. | connected | `paths::tests::on_unix_the_profile_is_the_home_folder` | 1 |
 | One file writer (`files.rs`) | Standard library calls | done, different | Folders 0700, files 0600, no write through a link. | connected | `files::tests::every_writer_makes_0700_folders_and_0600_files_under_any_umask` | 11 |
-| Tray menu (`tray.rs`) | Tray menu | done, different | Menu bar item with the same menu and a template icon. Not seen by a person. | connected | `tray::tests::the_menu_is_one_list_for_every_platform`, `smoke-agent-mac.sh: the menu has 14 entries` (`--restart`) | 14, 26 (29) |
+| Tray menu (`tray.rs`) | Tray menu | done, different | Menu bar item with the same menu and a template icon. A person saw the item and its menu in the local lane (hand check, 2026-12-26). Not every view was opened. | connected | `tray::tests::the_menu_is_one_list_for_every_platform`, `smoke-agent-mac.sh: the menu has 14 entries` (`--restart`) | 14, 26 (29) |
 | macOS app menu (`mac_menu.rs`) | No such part | done, different | Mac only: Edit items, Cmd+W hides the window, no Quit. | connected | `tests::the_macos_menu_has_no_quit` | 14 |
-| Start at login (`startup.rs`) | Run key | done, different | A LaunchAgent file, written by a release build in an installed bundle. It takes effect at the next login. Tested in a temp folder; never written for real. | connected | `startup::tests::login_item::the_text_for_one_path_is_exactly_this`, `startup::tests::login_item::only_an_installed_bundle_gets_a_login_item` | 14, 21 |
+| Start at login (`startup.rs`) | Run key | done, different | A LaunchAgent file, written by a release build in an installed bundle. It takes effect at the next login. Tested in a temp folder. The first start from `/Applications` wrote it for real (hand check, 2026-12-26). The next login is not yet checked. | connected | `startup::tests::login_item::the_text_for_one_path_is_exactly_this`, `startup::tests::login_item::only_an_installed_bundle_gets_a_login_item` | 14, 21 |
 | Smoke run of the Agent (`smoke.rs`) | No such run | done, different | Debug builds on macOS only. | connected | `smoke::tests::only_a_local_lane_goes_on` | 14 |
 | Settings and policy checks (`policy.rs`) | Windows path rules, allows `Projects` | done, different | Unix path rules. A new Mac allows no folder. Text is checked before any disk read. | connected | `policy::tests::unix::a_new_mac_allows_no_folder`, `policy::tests::unix::a_path_outside_by_its_text_is_refused_and_nothing_is_read` | 11 |
 | Settings writer (`settings.rs`) | Windows broad-folder list | done, different | A macOS broad-folder list. The saved folder is the resolved one. | connected | `settings::tests::unix::refuses_the_home_folder_and_its_broad_folders` | 11 |
@@ -112,7 +112,7 @@ Five facts limit every row:
 | Smoke run (`smoke.rs`, `ui/smoke.js`) | No such run | done, different | Debug builds only. Default run and `--full` run. | plain | `smoke::tests::the_page_loads_the_smoke_script_first_and_it_waits_for_rust` | 3 |
 | Smoke key presses (`smoke_mac.rs`) | No such file | done, different | Mac only, debug only. | plain | `smoke_mac::tests::the_bundle_step_names_the_bundle_or_says_there_is_none` | 4 |
 | macOS content policy (`tauri.macos.conf.json`) | Base policy | done, different | Adds `connect-src 'self' ipc:`. | plain | `pictures::tests::on_macos_the_policy_adds_the_address_that_calls_rust` | 3 |
-| Agent start from the Terminal (`agent_start.rs`) | Not needed: the installer starts the Agent | done, different | After an install or update only, or from "Start the Agent". Not run; `open` passing the first-run mark is not verified. A bundle copied by hand to `/Applications` did not start the Agent (hand check, 2026-12-26). | connected | `agent_start::tests::only_an_installed_bundle_starts_the_agent_after_an_update_or_an_install` | 21, 27 (30) |
+| Agent start from the Terminal (`agent_start.rs`) | Not needed: the installer starts the Agent | done, different | After an install or update only, or from "Start the Agent". Not run; `open` passing the first-run mark is not verified. A bundle copied by hand to `/Applications` did not start the Agent. "Start the Agent" started it on the first click, and the Terminal then connected to it over the pipe (hand check, 2026-12-26). | connected | `agent_start::tests::only_an_installed_bundle_starts_the_agent_after_an_update_or_an_install` | 21, 27 (30) |
 | Connected or alone (`connected.rs`) | Always connected | done, different | See the last table. | both | `connected::tests::the_answer_for_each_layout` | 27 (30) |
 | GPU renderer pins (`gpu.rs`) | WebGL, DOM fall back | done | Same page code. | plain | `smoke-mac.sh: renderer`, `gpu::tests::a_lost_context_falls_back_to_the_dom_renderer` | 3 |
 
@@ -160,7 +160,7 @@ Five facts limit every row:
 | Feature | Windows | macOS | Difference or what it needs | Plain or connected | Proof | Item |
 |---|---|---|---|---|---|---|
 | Work lane (`lane.rs`) | Read if a person writes `lane.json` | done, different | Local lane makes no key store and no Lab transport. The same code is in the Windows build. | connected | `lane::tests::a_local_lane_builds_none_of_the_real_pieces`, `lane::pin_tests::every_function_that_calls_the_lab_asks_the_gate` | 13 |
-| First-run lane question (`ui/lane.js`) | None: a new machine takes the Lab path | done, different | macOS only. No default choice. Never seen on a screen. | connected | `lane::tests::the_choice_is_saved_once_and_only_while_undecided`, `lane::tests::the_windows_first_run_is_as_before` | 13 |
+| First-run lane question (`ui/lane.js`) | None: a new machine takes the Lab path | done, different | macOS only. No default choice. A person saw the question and chose local (hand check, 2026-12-26). Which button had the focus was not noted. | connected | `lane::tests::the_choice_is_saved_once_and_only_while_undecided`, `lane::tests::the_windows_first_run_is_as_before` | 13 |
 | Wall switch (`wall.rs`, `lane.rs`, `tray.rs`) | Two new tray lines, never run | done, different | Restart proven local to local only. Never taken down on a real machine. | connected | `lane::tests::the_wall_goes_up_in_one_order_write_shut_stop_end_restart`, `smoke-agent-mac.sh: the old process was gone before the new one built` (`--restart`) | 26 (29) |
 | Terminal alone (`connected.rs`, `--terminal-only`) | Not offered: always connected | done, different | No Agent chrome or Agent home writes. No self-update. | plain | `smoke-mac.sh: alone`, `connected::tests::the_link_and_the_agent_home_are_behind_the_answer` | 27 (30) |
 
@@ -223,6 +223,14 @@ In step 7, the open panel does not show `/tmp`. Press Cmd+Shift+G and type the f
 3. With a session running, choose **Put the wall up**. Status should ask once. After yes, the session ends and the Agent restarts in the local lane.
 4. Choose **Take the wall down**. Status should ask once with the caution. After yes, the Agent restarts in the Lab lane.
 5. With the wall up, watch the network (for example with `nettop`). The Agent should contact no Lab host.
+
+**Result, 2026-12-26.** The owner did steps 1 and 2 by hand, with the release bundle of 0.16.0 in `/Applications`, on a Mac that is also used for an employer's work. "Start the Agent" in the Terminal's app menu worked on the first click. Status asked, and the owner chose local. Status and the menu bar menu both read "Wall up: local only". Status offers "Take the wall down" and no way to enroll.
+
+For step 5, an agent read the running Agent from outside for 60 seconds. It had 0 network sockets in 30 of 30 looks, and `nettop` showed no traffic for it. `lane.json` holds the local lane and only the owner can read it. There is no `machine.json` and no Keychain item. The log names no host. The Agent's only connections were its pipe and the socket that stops a second copy.
+
+Steps 3 and 4 are open. They take the wall down, so they wait for the owner's own click at a time with no employer's work under way.
+
+One note on the wording: under the wall's line, Status also reads "Local only." The two lines say the same thing.
 
 ### Enroll and the Keychain
 
