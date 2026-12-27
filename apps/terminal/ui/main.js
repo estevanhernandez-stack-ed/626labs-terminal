@@ -423,6 +423,94 @@
     if (!window.Keys.isMac()) term.clearSelection();
   }
 
+  // Sends the shell what Ctrl+V sends. Rust picks the key (paste.rs), and
+  // the program in the tab reads the clipboard itself. The tab counts as
+  // touched, as for any key.
+  function pasteKey(tab) {
+    attention(tab, "touched");
+    touch(tab);
+    if (tab.id !== null && !tab.exited) {
+      invoke("pty_paste_key", { id: tab.id });
+    }
+  }
+
+  // A paste by the mouse needs a shell that runs and no approval bar that
+  // waits: a stray click must not put text into a shell whose command
+  // waits for a decision.
+  function mousePaste(tab) {
+    return tab.id !== null && !tab.exited && !tab.closed && !(tab.bar && tab.bar.pending);
+  }
+
+  // Windows only (the listener leaves macOS to the system's menu). A right
+  // click in a shell does one thing, by the rule of Windows Terminal: it
+  // copies the selected text, or it pastes when nothing is selected. With
+  // Shift it opens the Terminal's own menu, and so does the menu key. The
+  // web view's menu never shows.
+  //
+  // A program that takes the mouse (Claude Code in fullscreen mode) got the
+  // click from xterm already, and what the click does is the program's:
+  // the Terminal adds nothing to it. Shift goes round the program, as it
+  // does for a selection.
+  function rightClick(tab, e) {
+    var term = tab.term;
+    if (e.shiftKey || e.button !== 2) {
+      tabMenu(tab, e.clientX, e.clientY);
+      return;
+    }
+    if (term.modes.mouseTrackingMode !== "none") return;
+    term.focus();
+    if (term.hasSelection()) copySelection(term);
+    else if (mousePaste(tab)) pasteKey(tab);
+  }
+
+  // The menu of a tab (tabmenu.js). Clear empties the lines above the prompt;
+  // a program that draws the whole screen owns its screen, so the item is
+  // off there.
+  function tabMenu(tab, x, y) {
+    var term = tab.term;
+    window.TabMenu.open(
+      x,
+      y,
+      [
+        {
+          label: "Copy",
+          key: "Ctrl+Shift+C",
+          enabled: term.hasSelection(),
+          run: function () {
+            copySelection(term);
+          },
+        },
+        {
+          label: "Paste",
+          key: "Ctrl+V",
+          enabled: mousePaste(tab),
+          run: function () {
+            pasteKey(tab);
+          },
+        },
+        {
+          label: "Select all",
+          key: "",
+          enabled: true,
+          run: function () {
+            term.selectAll();
+          },
+        },
+        {
+          label: "Clear",
+          key: "",
+          enabled: term.buffer.active.type !== "alternate",
+          run: function () {
+            term.clear();
+          },
+        },
+      ],
+      function () {
+        if (active === tab && !tab.closed && !(tab.bar && tab.bar.pending)) term.focus();
+      }
+    );
+  }
+
   function runKey(which) {
     if (which === "new") newTab(null);
     else if (which === "close") {
@@ -546,6 +634,21 @@
       attention(tab, "touched");
     });
 
+    // A right click in the shell (rightClick). The listener runs before
+    // xterm's own and ends the event there: xterm would get the web view's
+    // menu ready, and that menu must not show. On macOS the system's menu
+    // is the right one, and its Paste fires the paste event below.
+    host.addEventListener(
+      "contextmenu",
+      function (e) {
+        if (window.Keys.isMac()) return;
+        e.preventDefault();
+        e.stopPropagation();
+        rightClick(tab, e);
+      },
+      true
+    );
+
     // The program in the tab set the terminal title (Claude Code does: a
     // state glyph and the session's name). The rule for what the tab shows
     // is in title.rs; a late answer for an older title is dropped.
@@ -595,11 +698,7 @@
       // must not paste by itself: the text would arrive twice.
       if (what === "paste") {
         e.preventDefault();
-        attention(tab, "touched");
-        touch(tab);
-        if (tab.id !== null && !tab.exited) {
-          invoke("pty_paste_key", { id: tab.id });
-        }
+        pasteKey(tab);
         return false;
       }
       // Ctrl+Shift+C copies. Ctrl+C copies too while text is selected, as in
