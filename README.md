@@ -2,7 +2,7 @@
 
 A small always-on app for Windows (in the tray) and macOS (in the menu bar) that holds an outbound connection to the Lab and runs a few safe actions on the machine: show a notification, ask a question, show a report, open a file in an allowed folder, and open a terminal at a folder. With Terminal 626, it also runs a command or a recipe, but only after you approve it at the machine or on your phone. It never listens on a network port. Built with Tauri 2.
 
-**Terminal 626** is the terminal window of this repo. It runs alone as a plain terminal. With the Agent installed, it is the connected one. Its name was 626 Labs Terminal up to version 0.16.0.
+**Terminal 626** is the terminal window of this repo. It runs alone as a plain terminal. With the Agent installed, it is the connected one. Its name was 626 Labs Terminal up to version 0.17.0.
 
 On macOS, you build it from source. It is not yet signed or released.
 

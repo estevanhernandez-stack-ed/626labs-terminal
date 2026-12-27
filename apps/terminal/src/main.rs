@@ -35,6 +35,7 @@ mod shell_report;
 mod smoke;
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod smoke_mac;
+mod tabmenu;
 mod title;
 mod vendor;
 mod web;

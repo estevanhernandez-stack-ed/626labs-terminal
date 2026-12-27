@@ -266,8 +266,9 @@ mod tests {
         let js: String = include_str!("../ui/main.js").split_whitespace().collect();
         let keys: String = include_str!("../ui/keys.js").split_whitespace().collect();
         assert!(keys.contains("if(k===\"v\"&&!e.shiftKey)return\"paste\";"));
+        assert!(js.contains("if(what===\"paste\"){e.preventDefault();pasteKey(tab);returnfalse;}"));
         assert!(js.contains(
-            "if(what===\"paste\"){e.preventDefault();attention(tab,\"touched\");touch(tab);if(tab.id!==null&&!tab.exited){invoke(\"pty_paste_key\",{id:tab.id});}returnfalse;}"
+            "functionpasteKey(tab){attention(tab,\"touched\");touch(tab);if(tab.id!==null&&!tab.exited){invoke(\"pty_paste_key\",{id:tab.id});}}"
         ));
         assert_eq!(js.matches("pty_paste_key").count(), 1);
     }
