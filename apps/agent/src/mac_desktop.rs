@@ -1206,7 +1206,7 @@ mod tests {
     fn the_626_terminal_beside_gets_a_tab_and_10_s_to_start() {
         let (r, terminal) = routed(true, true);
         let reply = r.terminal(&r.root);
-        assert_eq!(reply.response, "Opened a tab in the 626 Labs Terminal.");
+        assert_eq!(reply.response, "Opened a tab in Terminal 626.");
         assert_eq!(*terminal.waits.lock().unwrap(), [Duration::from_secs(10)]);
         assert_eq!(
             *terminal.sent.lock().unwrap(),
@@ -1230,7 +1230,7 @@ mod tests {
         let (r, terminal) = routed(false, true);
         assert_eq!(
             r.terminal(&r.root).response,
-            "Opened in Terminal; the 626 Labs Terminal did not start."
+            "Opened in Terminal; Terminal 626 did not start."
         );
         assert!(terminal.sent.lock().unwrap().is_empty());
         assert_eq!(r.runner.calls(), [call(&["-a", "Terminal"], &r.root)]);

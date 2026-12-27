@@ -87,7 +87,7 @@ mod tests {
     #[test]
     fn the_answer_for_each_layout() {
         use pipe::unix::{expected_program, Role};
-        let app = "/Applications/626 Labs Terminal.app";
+        let app = "/Applications/Terminal 626.app";
         let helper = format!("{app}/Contents/Helpers/626 Labs Agent.app/Contents/MacOS/agent");
         let bundled = format!("{app}/Contents/MacOS/terminal");
         let beside = "/Users/someone/target/debug/agent".to_owned();
@@ -149,6 +149,15 @@ mod tests {
         assert_eq!(start.matches("Command::new").count(), 1);
         assert_eq!(start.matches("spawn_agent()").count(), 3);
         assert!(!start.contains("#[tauri::command]"));
+    }
+
+    /// The item is made with the menu. Put in afterwards, it let a real open
+    /// event bring a quiet smoke run to the front for about half a second.
+    #[test]
+    fn the_app_menu_is_made_whole() {
+        let menu = code(include_str!("menu.rs"));
+        assert!(!menu.contains(".insert("));
+        assert!(menu.contains("letapplication=Submenu::with_items(app,&name,true,&items)?;"));
     }
 
     /// The menu item is native: no command of the window reaches it, and a

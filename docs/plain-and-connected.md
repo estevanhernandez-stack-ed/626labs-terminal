@@ -1,5 +1,7 @@
 # The Terminal: plain features and connected features
 
+The Terminal's public name is **Terminal 626**, with the Agent or without it.
+
 A feature is **plain** when the Terminal does it alone, with no Agent and no Lab account. It is **connected** when it needs the Agent. The Terminal is connected when the Agent's program is where its layout puts it (`apps/terminal/src/connected.rs`). `bash scripts/build-mac.sh --terminal-only` makes the macOS app with no Agent in it.
 
 How to read the table:
@@ -11,13 +13,13 @@ How to read the table:
 | Feature | Plain or connected | macOS | Windows | Proof | Limit |
 |---|---|---|---|---|---|
 | Tabs: open, close, switch | plain | yes | code | `second-tab`, `tab-count`; `shortcuts` (full run) | No rename, no reorder, no tab by number. |
-| Shell in a tab, and the shell picker | plain | yes: zsh, bash, fish, pwsh when found | yes: pwsh, PowerShell and others, code | `echo`, `host`; `pty` tests | No profiles and no custom command for a shell. |
+| Shell in a tab, and the shell picker | plain | yes: zsh, bash, fish, pwsh when found | yes: PowerShell 7, Windows PowerShell and Command Prompt, code | `echo`, `host`; `pty` tests | No profiles and no custom command for a shell. |
 | Keys for tabs and the panel | plain | yes | code | `keys` | The keys are fixed. |
 | Copy | plain | full run | code | `copy` | No copy on select. |
-| Paste, and an image on the clipboard sent as a key | plain | full run | code | `paste`, `paste-image`, `text-box`; `paste::tests` | The image goes to the program as Ctrl+V. The program must read the clipboard itself. |
+| Paste, and an image on the clipboard sent as a key | plain | full run | code | `paste`, `paste-image`, `text-box`; `paste::tests` | The image goes to the program as Ctrl+V on macOS and as Alt+V on Windows. The program must read the clipboard itself. |
 | Open at a folder (`--dir`), one window | plain | yes | code | `dir`, `second-launch` | One window only. A second launch adds a tab. |
 | Open a folder or a Markdown file from Finder | plain | yes | not on Windows (see the next row) | `open-folder`, `open-md`, `open-event` (a bundle run) | The app is never the default for either. |
-| Explorer menu "Open in 626 Labs Terminal" | connected | not on macOS | yes, code | `apps/agent/src/shell_menu.rs` tests | The Agent writes the menu. |
+| Explorer menu "Open in 626 Terminal" | connected | not on macOS | yes, code | `apps/agent/src/shell_menu.rs` tests | The Agent writes the menu. |
 | Tab title from the folder and from the program | plain | yes | code | `dir`; `title::tests` | The folder is where the tab started. A `cd` does not change it. |
 | Tab mark, and the Dock bounce or taskbar flash | plain | yes (bounce needs eyes) | code | `attention::tests` | No sound and no system notification. |
 | Progress bar on a tab (OSC 9;4) | plain | yes | code | `progress::tests` | OSC 9;4 only. |
@@ -31,7 +33,7 @@ How to read the table:
 | `mdv <file>` | plain | yes | code (`mdv.cmd`) | `mdv`; `mdv::tests` | Writes `~/.626labs/terminal/bin`. |
 | Quote to tab | plain | yes | code | `quote`; `quote::tests` | It never presses Enter. |
 | Link state in the title bar | connected | yes | code | `alone`, `agent-link` | Windows shows "Agent not connected" with no Agent. |
-| "Start the Agent" in the app menu | connected | built; the click needs eyes | no app menu | `connected::tests` | No smoke step clicks it. |
+| "Start the Agent" in the app menu | connected | yes, by a person's click | no app menu | `connected::tests` | No smoke step clicks it. A person clicked it, and the Agent started (hand check, 2026-12-26). |
 | Approval bar for a proposed command or a recipe | connected | yes | code | `approval-bar`, `approval-scripted-click`, `approval-withdraw` | Needs the Agent. |
 | Result of a recipe sent back | connected | yes | code | `result-marks` | Needs the Agent and the Lab. |
 | Resume a closed Claude Code tab | connected | yes | code | `resume-list` | Only a session that an approved command started. |
