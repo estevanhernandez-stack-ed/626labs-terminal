@@ -17,6 +17,10 @@ regex = { version = "1", default-features = false, features = ["std", "unicode-c
 # The socket calls of unix.rs. The version the Terminal already takes.
 libc = "0.2"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The handler blocks of xpc.rs. The version both programs already take.
+block2 = "0.6"
+
 [target.'cfg(windows)'.dependencies]
 # The same windows-sys version as the Agent.
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading"] }
