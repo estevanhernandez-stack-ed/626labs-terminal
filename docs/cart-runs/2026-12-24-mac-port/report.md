@@ -1,15 +1,34 @@
 # Run Report: mac-port
 
-10 merged, 25 held, 4 parked, 1 stopped.
+35 merged, 0 held, 4 parked, 1 stopped.
 
-The macOS port is built to parity on branches. On 2026-12-25, on the owner's word, `cart/mac-port` and the 19 held branches were pushed, and PR #114 opened `cart/mac-port` into `main`. The owner said "merge" the same day: PR #114 is merged (`91daa6e`). The 25 held branches are not merged. Items 10 to 36 are on GitHub, and items 37 to 40 are local only. The 4 parked entries are a renumbering, not failures (see Parked). Read "What the run did on this Mac" before anything else if you only have two minutes.
+The macOS port is built to parity on branches. On 2026-12-25, on the owner's word, `cart/mac-port` and the 19 held branches were pushed, and PR #114 opened `cart/mac-port` into `main`. The owner said "merge" the same day: PR #114 is merged (`91daa6e`). On 2026-12-27, on the owner's word, the 25 held items went into `main` as pull requests #117 to #141 (see "Merged on 2026-12-27"). The whole port is in `main`. No macOS package is released. The 4 parked entries are a renumbering, not failures (see Parked). Read "What the run did on this Mac" before anything else if you only have two minutes.
 
 | State | Items | What it means |
 |---|---|---|
-| Merged | 1 to 9, 25 | The Terminal on macOS. In `main` since PR #114. |
-| Held | 10 to 21, 28 to 40 | The Agent, the pipe, the lanes, the wall, the package, the docs, five items after your answers (32 to 36), and four from the hand check (37 to 40). One stack of branches. Each needs your review because it gates access or runs programs. |
+| Merged | 1 to 21, 25, 28 to 40 | The Terminal on macOS, in `main` since PR #114. The Agent, the pipe, the lanes, the wall, the package, the release job and the docs, in `main` since PR #117. |
+| Held | none | All 25 held items are merged. |
 | Parked | 22, 23, 26, 27 | Bookkeeping only. Filed again as 28, 31, 29, 30 and built there. |
 | Stopped | 24 | Signing, notarization, the release job. Written up below. Item 36 then built the job; it has not run signed. |
+
+## Merged on 2026-12-27 (PRs #117 to #141)
+
+The owner said "go on the PRs", then "the faster way".
+
+- **25 stacked pull requests.** #117 (item 10, into `main`) to #141 (item 40). Each was based on the branch before it, so each diff showed one item.
+- **CI passed on all 25.** 100 of 100 checks: the Windows job, the macOS job, the secret scan and GitGuardian. This was the first run of the Windows tests on the Agent, pipe and lane code.
+- **The fold.** #141 down to #118 were each merged into the branch before them. #117 then held items 10 to 40, with the same content as the old tip.
+- **A conflict on the way.** While CI ran, `main` moved to 0.17.0 (the right-click menu and its release). Five manifest files conflicted, each on the version line beside the new name. `main` was merged into the branch (`911b14e`): version 0.17.0, name Terminal 626. Checked again: 1,034 tests, lint, the scan, the Windows type check, the Terminal smoke run.
+- **The merge.** #117 went into `main` as `38c4896` after a green CI run on `911b14e`.
+- **After it.** Windows releases 0.18.0 and 0.18.1 were tagged from `main` with the port in it. The job `release-mac` was skipped in both, as designed: the variable `MAC_RELEASE` is not set, and no Apple secret exists. No macOS package is released.
+
+What the merge changes on Windows: the name Terminal 626 (item 33), the wall's words (item 39) and the two Resume changes (item 19) are in the Windows releases from 0.18.0 on.
+
+Still open after the merge:
+
+- The pipe gap of item 10 (D49). The real fix comes before a first Mac build (D95).
+- The signed release: the Apple certificates, the 6 secrets, the dry run (`docs/mac-release.md`).
+- The rest of the hand check (`docs/mac-parity.md`).
 
 ## Pushed on 2026-12-25 (PR #114)
 
@@ -40,9 +59,9 @@ The owner said "push it" on 2026-12-25. CI on PR #114 passed on its first run: t
 
 One note for this branch: its `scripts/smoke-mac.sh` has the older way to read the front app. Commit `6c3611c` on the held stack has the form that macOS 27.3.1 needs for certain. Cherry-pick it if the stack does not merge soon.
 
-## Waiting on you
+## The held items (all merged on 2026-12-27)
 
-One stack. Each branch is built on the one above it, so they review and merge in this order. The tip, `cart/mac-port--40-smoke-beside-an-install`, holds all of it.
+This section is the review guide as it stood before the merge. One stack: each branch was built on the one above it. The tip, `cart/mac-port--40-smoke-beside-an-install`, held all of it.
 
 - **Item 10: the pipe on a Unix socket** (`cart/mac-port--10-pipe`, `653610e`)
   - Look at: `crates/pipe/src/unix.rs`, the peer check.
@@ -154,7 +173,7 @@ None of these is a failure. I started item 22 before item 21 existed. The run he
 
 ## Decisions to skim
 
-Full ledger: `decisions.md`, D1 to D107. Highest stakes:
+Full ledger: `decisions.md`, D1 to D108. Highest stakes:
 
 - D49: the pipe's peer check on macOS has a known gap for a process of the same user. Held, not fixed.
 - D56, D87: one build, two lanes, fixed for the life of a process. The wall switch writes the lane and restarts, and it fails closed.
@@ -202,7 +221,7 @@ This Mac is an employer machine. These are all the traces and slips, stated plai
 
 ## Milestones on the dashboard
 
-All 10 are complete, as built and checked on local branches. Complete here means built and verified by me, merged or held. It does not mean shipped.
+All 10 are complete, and since 2026-12-27 all 10 are in `main`. Complete does not mean shipped: no macOS package is released.
 
 | Milestone | Items | Where the work is |
 |---|---|---|
@@ -210,14 +229,14 @@ All 10 are complete, as built and checked on local branches. Complete here means
 | Mac 2: the Terminal window runs on macOS | 2 to 5 | merged |
 | Mac 3: the Markdown panel and the editor on macOS | 6, 7, 25 | merged |
 | Mac 4: a local app bundle, and open from Finder | 8, 9 | merged |
-| Mac 5: the user-only pipe and the Agent's path rules | 10, 11 | held |
-| Mac 6: the Keychain key and the work lane | 12, 13 | held |
-| Mac 7: the Agent in the menu bar, and its actions | 14, 15, 28 | held |
-| Mac 8: approvals, recipes, results and sessions | 16 to 20 | held |
-| Mac 9: the updater, the full package and the parity table | 21, 31 | held |
-| Mac 10: the wall switch and the Terminal alone | 29, 30 | held |
+| Mac 5: the user-only pipe and the Agent's path rules | 10, 11 | merged |
+| Mac 6: the Keychain key and the work lane | 12, 13 | merged |
+| Mac 7: the Agent in the menu bar, and its actions | 14, 15, 28 | merged |
+| Mac 8: approvals, recipes, results and sessions | 16 to 20 | merged |
+| Mac 9: the updater, the full package and the parity table | 21, 31 | merged |
+| Mac 10: the wall switch and the Terminal alone | 29, 30 | merged |
 
-Dashboard task status did not change. "Phase 3: Mac Agent" is still open and waits for the push step.
+On the dashboard, "Phase 3: Mac Agent" is done since the merge. The pipe fix and the Windows-only name places are open tasks.
 
 ## Hand check, by a person, on any Mac
 
