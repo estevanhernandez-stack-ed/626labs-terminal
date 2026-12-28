@@ -4,6 +4,10 @@
 # (apps/terminal/ui/smoke.js), writes one JSON result and exits. This prints
 # the result and exits nonzero when there is none or a step failed.
 #
+# It runs beside an installed Terminal 626, but not beside an open one: then it
+# stops at once and says to quit it. It never stops or signals that app. The
+# only processes that it ends are the ones that it started.
+#
 # The first tab opens at a folder given by --dir. The window then waits for
 # one more tab, and this starts the binary a second time with --dir at another
 # folder: that process must hand over and exit by itself.
@@ -93,6 +97,19 @@ else
   agent_want="agent beside this program"
   alone=0
   [ -f "$target/debug/agent" ] || alone=1
+fi
+
+# A Terminal that is already open takes the launch over: it would get a tab at
+# the temporary folder and there would be no result. So stop before anything
+# is started. This only lists the sockets that are open (lsof) and looks for
+# the one of the single instance (tauri-plugin-single-instance). It does not
+# connect, which would reach that Terminal, and it signals nothing. A socket
+# file that no process holds is not listed. Looked at here, after the build.
+socket="/tmp/$(printf '%s' "$identifier" | tr '.-' '__')_si.sock"
+sockets="$(lsof -U -Fn 2>/dev/null || true)"
+if grep -qxF -- "n$socket" <<<"$sockets"; then
+  echo "smoke: not run: a Terminal 626 is open and would take the launch over. Quit your Terminal 626, then run this again." >&2
+  exit 1
 fi
 
 # The removal below spells out the fixed start of the folder's name, so it can
