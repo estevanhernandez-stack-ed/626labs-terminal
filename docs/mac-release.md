@@ -52,6 +52,8 @@ Each check stops the job.
 - The packed app passes `codesign --verify --deep --strict`.
 - The app, the Agent inside it, the update helper and both programs are signed by that identity, under the hardened runtime, with Apple's time stamp.
 - No signature holds an entitlement.
+- The Terminal and the Agent each answer `--pipe-trust` with "pipe trust: xpc, team" and `APPLE_TEAM_ID`. A release never has the Unix socket.
+- Both programs print the same two rules that the pipe holds its peers to. `codesign` says that the signed Agent meets the Agent's rule and the signed Terminal the Terminal's. Neither meets the other's rule, and the update helper meets neither.
 - Gatekeeper accepts the app and the `.pkg` as "Notarized Developer ID".
 - The app and the `.pkg` hold a stapled ticket.
 - The `.pkg` is signed by the installer identity.
@@ -74,6 +76,8 @@ No signed run has happened. These are open until the first dry run:
 - Apple silicon only: the runner builds for its own processor. A Mac with an Intel processor cannot run this build.
 - An update between two signed versions, and the admin question for an app in `/Applications`.
 - A machine key that an ad hoc build stored in the Keychain. Expect the signed build to ask for it, or to need a new enrollment.
+- The pipe of a signed build. The Terminal and the Agent of a release talk over XPC, and each holds the other to a Developer ID certificate of the team. `scripts/pipe-check-mac.sh` proved the transport with ad hoc signatures, and proved that the release's rule refuses a program with no certificate. No program with a certificate has met the rule. The dry run is the first test: the job asks `codesign` whether each signed program meets its rule, and stops if not. No signed Terminal has yet connected to a signed Agent. After the first install, open a Terminal window and read `~/.626labs/agent/logs/agent.log`: it must hold "terminal connected". If it does not, the Terminal shows no Agent, and no approval reaches it.
+- The rendezvous job. The Agent puts a launchd job on at its start (`dev.626labs.agent.pipe`, from `~/.626labs/agent/pipe-rendezvous.plist`). Not yet seen with a notarized app in `/Applications`: that launchd takes the job, and that macOS shows no "background item" notice for it.
 
 ## If a release is bad
 

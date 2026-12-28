@@ -164,6 +164,32 @@ signed_by_us() {
 for code in "$packed" "$helper" "$updater" "$packed/Contents/MacOS/terminal" "$helper/Contents/MacOS/agent"; do
   signed_by_us "$code"
 done
+# The pipe of both programs holds its peer to this team. A release never has
+# the Unix socket (docs/mac-parity.md).
+# Each program also prints the two rules that the pipe holds its peers to.
+# Both programs must print the same, each signed program must meet its own
+# rule, and neither may meet the other's.
+rules=
+for code in "$packed/Contents/MacOS/terminal" "$helper/Contents/MacOS/agent"; do
+  said="$("$code" --pipe-trust </dev/null 2>/dev/null)" || fail "$code did not answer --pipe-trust."
+  [ "${said%%$'\n'*}" = "pipe trust: xpc, team $APPLE_TEAM_ID" ] ||
+    fail "$code says '${said%%$'\n'*}': its pipe does not hold the peer to team $APPLE_TEAM_ID."
+  [ -z "$rules" ] || [ "$said" = "$rules" ] || fail "the Terminal and the Agent do not print the same pipe rules."
+  rules="$said"
+done
+agent_rule="$(sed -n 's/^agent //p' <<<"$rules")"
+terminal_rule="$(sed -n 's/^terminal //p' <<<"$rules")"
+[ -n "$agent_rule" ] && [ -n "$terminal_rule" ] || fail "the programs print no pipe rules."
+meets() {
+  codesign --verify --strict -R="$2" "$1" 2>/dev/null
+}
+meets "$helper/Contents/MacOS/agent" "$agent_rule" || fail "the signed Agent does not meet the rule that the Terminal holds it to: $agent_rule"
+meets "$packed/Contents/MacOS/terminal" "$terminal_rule" || fail "the signed Terminal does not meet the rule that the Agent holds it to: $terminal_rule"
+! meets "$packed/Contents/MacOS/terminal" "$agent_rule" || fail "the Terminal meets the Agent's rule."
+! meets "$helper/Contents/MacOS/agent" "$terminal_rule" || fail "the Agent meets the Terminal's rule."
+! meets "$updater" "$agent_rule" || fail "the update helper meets the Agent's rule."
+! meets "$updater" "$terminal_rule" || fail "the update helper meets the Terminal's rule."
+echo "release-mac: pipe trust: xpc, team $APPLE_TEAM_ID; the signed programs meet their rules."
 # vpk signs the outer app again. The files in packaging/mac have no key, so no
 # signature may hold an entitlement.
 for code in "$packed" "$helper"; do

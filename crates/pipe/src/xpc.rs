@@ -902,7 +902,7 @@ impl Listener {
 
     /// Greets clients for ever, one thread each. Blocks the caller: run it on
     /// a background thread.
-    pub fn serve(self, on_connected: OnConnected, on_refused: OnRefused) {
+    pub fn serve(&self, on_connected: OnConnected, on_refused: OnRefused) {
         while let Ok(stream) = self.incoming.recv() {
             let wait = self.hello_wait;
             let (ok, refused) = (Arc::clone(&on_connected), Arc::clone(&on_refused));
@@ -1055,6 +1055,8 @@ fn join(stream: Stream, wait: Duration) -> Result<Arc<Stream>, PipeError> {
     stream.set_read_timeout(None);
     Ok(Arc::new(stream))
 }
+
+pub mod job;
 
 #[cfg(test)]
 mod tests;

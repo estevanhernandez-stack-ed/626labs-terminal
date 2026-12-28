@@ -135,6 +135,8 @@ No notification was posted while this was built. Check them by hand (the steps a
 2. Run `"/Applications/Terminal 626.app/Contents/Helpers/626 Labs Agent.app/Contents/MacOS/agent" --uninstall-cleanup`. It removes the login item.
 3. Move the app to the Trash.
 
+Quit also takes off the small background job through which a signed Terminal finds the Agent (`dev.626labs.agent.pipe`). It is not a login item: macOS forgets it at each logout, and the Agent puts it on again at its start.
+
 `~/.626labs` and the machine key in the Keychain stay, so a new install resumes. If you skip step 2, the login item points at a program that is gone: macOS cannot start it, and nothing else happens. Delete `~/Library/LaunchAgents/dev.626labs.agent.plist` to remove it.
 
 ## 3. Say what is allowed

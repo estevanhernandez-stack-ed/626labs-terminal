@@ -44,6 +44,7 @@ tag="${work#/tmp/626-pipecheck.}"
 domain="gui/$(id -u)"
 strict="dev.626labs.pipecheck.p$$.strict"
 lax="dev.626labs.pipecheck.p$$.lax"
+signed="dev.626labs.pipecheck.p$$.signed"
 pids=()
 
 finish() {
@@ -53,8 +54,10 @@ finish() {
     kill -CONT "$pid" 2>/dev/null || true
     kill "$pid" 2>/dev/null || true
   done
+  # By hand here, in case the copy that takes a job off is what failed.
   launchctl bootout "$domain/$strict" 2>/dev/null || true
   launchctl bootout "$domain/$lax" 2>/dev/null || true
+  launchctl bootout "$domain/$signed" 2>/dev/null || true
   # The fixed start of the name is spelled out, so this reaches no other folder.
   rm -rf "/tmp/626-pipecheck.${tag:?}"
 }
@@ -72,33 +75,10 @@ terminal_is="identifier \"$(id_of terminal)\""
 impostor_is="identifier \"$(id_of impostor)\""
 
 # A job whose program is the Agent's copy as the rendezvous: $1 the label,
-# $2 and $3 who may register and who may ask.
+# $2 and $3 who may register and who may ask. The copy puts the job on with
+# the code that the Agent uses for its own (crates/pipe/src/xpc/job.rs).
 job() {
-  cat > "$work/$1.plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>$1</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>$work/agent</string>
-    <string>rendezvous</string>
-    <string>$1.register</string>
-    <string>$1.lookup</string>
-    <string>$2</string>
-    <string>$3</string>
-    <string>3</string>
-  </array>
-  <key>MachServices</key>
-  <dict>
-    <key>$1.register</key><true/>
-    <key>$1.lookup</key><true/>
-  </dict>
-</dict>
-</plist>
-PLIST
-  launchctl bootstrap "$domain" "$work/$1.plist"
+  "$work/agent" job-on "$1" "$work/$1.plist" "$2" "$3"
 }
 job "$strict" "$agent_is" "$terminal_is"
 job "$lax" "$agent_is or $impostor_is" "$terminal_is or $impostor_is"
@@ -237,12 +217,49 @@ check "the Terminal refuses the impostor's listener with the word peer ($said, e
   test "$code:$said" = "3:refused peer"
 stop "$impostor2"
 
-# ---- 3. Nothing is left.
+# ---- 3. No rendezvous at all, and the rule of a signed build.
 
-launchctl bootout "$domain/$strict" 2>/dev/null || true
-launchctl bootout "$domain/$lax" 2>/dev/null || true
+# A Terminal with no Agent: no job holds the name. It finds no Agent, and
+# launchd has nothing to start.
+run terminal terminal "$strict.none.lookup" "$agent_is" "$terminal_is"
+check "with no rendezvous the Terminal finds no Agent ($said, exit $code)" \
+  test "$code:$said" = "4:no agent"
+
+# What a signed build asks of a program: a Developer ID certificate of one
+# team, and the identifier. The team here is made up. These programs are
+# signed ad hoc, so they must fail it: this is the half of the rule that can
+# be proved with no certificate.
+agent_signed="$("$work/agent" developer-id ABCDE12345 "$(id_of agent)")"
+terminal_signed="$("$work/agent" developer-id ABCDE12345 "$(id_of terminal)")"
+check "the rule of a signed build names the team and the identifier" \
+  grep -q "identifier \"$(id_of agent)\" and .*subject.OU. = \"ABCDE12345\"" <<<"$agent_signed"
+job "$signed" "$agent_signed" "$terminal_signed"
+start agent agent4.log agent "$signed.register" "$agent_signed" "$terminal_signed" 20
+agent4=$started
+check "that rule takes no endpoint from a program with no certificate" wait_line agent4.log "not registered"
+run terminal terminal "$signed.lookup" "$agent_signed" "$terminal_signed"
+check "and gives none to one ($said, exit $code)" test "$code" != 0
+stop "$agent4"
+
+# ---- 4. The job is put on again over itself, and nothing is left.
+
+# What an Agent does at each start: the old job goes and the new one is on.
+job "$strict" "$agent_is" "$terminal_is"
+check "a job that was on is put on again" "$work/agent" job-is-on "$strict" "$work/$strict.plist"
+check "its plist is the user's alone (mode $(stat -f %Lp "$work/$strict.plist"))" \
+  test "$(stat -f %Lp "$work/$strict.plist")" = 600
+start agent agent3.log agent "$strict.register" "$agent_is" "$terminal_is" 20
+agent3=$started
+check "an Agent leaves its endpoint at the new job" wait_line agent3.log registered
+stop "$agent3"
+
+"$work/agent" job-off "$strict" "$work/$strict.plist" || true
+"$work/agent" job-off "$lax" "$work/$lax.plist" || true
+"$work/agent" job-off "$signed" "$work/$signed.plist" || true
+check "the plists are gone with their jobs" \
+  test "$(ls "$work" | grep -c '\.plist')" = 0
 left=true
-for label in "$strict" "$lax"; do
+for label in "$strict" "$lax" "$signed"; do
   for _ in $(seq 1 30); do
     launchctl print "$domain/$label" >/dev/null 2>&1 || continue 2
     sleep 0.1

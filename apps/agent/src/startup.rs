@@ -101,11 +101,13 @@ pub fn remove_all() {
     crate::menu_package::remove();
 }
 
-/// The uninstall path on macOS: removes the LaunchAgent file. It keeps the
-/// Agent home and the machine key, as on Windows. Errors are ignored.
+/// The uninstall path on macOS: removes the LaunchAgent file, and in a signed
+/// build takes the rendezvous job of the pipe off. It keeps the Agent home
+/// and the machine key, as on Windows. Errors are ignored.
 #[cfg(target_os = "macos")]
 pub fn remove_all() {
     let _ = disable();
+    pipe::transport::rendezvous_off();
 }
 
 /// Writes the LaunchAgent for this executable (a release build only). It takes
@@ -341,6 +343,51 @@ mod tests {
 
     /// An uninstall leaves nothing of the Agent in Explorer's menu: not the
     /// classic entries, and not the package that Windows keeps on record.
+    /// The rendezvous of the pipe is this program, started by launchd. That
+    /// start and the question of the build scripts come before the update
+    /// step and before the app: neither may install an update, write a login
+    /// item or show an icon.
+    #[test]
+    fn the_rendezvous_start_comes_before_the_update_step_and_the_app() {
+        let main = include_str!("main.rs").replace('\r', "");
+        let first = main.find("fn main() {").unwrap();
+        let rendezvous = main
+            .find("Some(pipe::transport::RENDEZVOUS_ARG) => {\n            std::process::exit(pipe::transport::rendezvous_main())")
+            .unwrap();
+        let trust = main
+            .find("Some(pipe::transport::TRUST_ARG) => {\n            println!(\"{}\", pipe::transport::trust_report());\n            return;")
+            .unwrap();
+        let update = main.find("velopack::VelopackApp::build()").unwrap();
+        let app = main.find("agent_lib::run();").unwrap();
+        assert!(first < rendezvous && rendezvous < trust && trust < update && update < app);
+        // Nothing runs between the start of `main` and the two answers.
+        let before = &main[first..rendezvous];
+        assert!(!before.contains("agent_lib::"), "{before}");
+    }
+
+    /// Quit stays quit, and an uninstall leaves no job: both take the
+    /// rendezvous job off. A restart for an update or for the lane does not,
+    /// because the next Agent puts its own on.
+    #[test]
+    fn quit_and_the_uninstall_take_the_rendezvous_job_off() {
+        let tray = include_str!("tray.rs").replace('\r', "");
+        let quit = &tray[tray.find("TrayAction::Quit => {").unwrap()..];
+        let quit = &quit[..quit.find("TrayAction::Ignore").unwrap()];
+        let off = quit.find("pipe::transport::rendezvous_off();").unwrap();
+        assert!(off < quit.find("app.exit(0);").unwrap());
+
+        let src = include_str!("startup.rs").replace('\r', "");
+        let start = src
+            .find("#[cfg(target_os = \"macos\")]\npub fn remove_all()")
+            .unwrap();
+        let body = &src[start..start + src[start..].find("\n}\n").unwrap()];
+        assert!(body.contains("pipe::transport::rendezvous_off();"));
+
+        for file in [include_str!("wall.rs"), include_str!("updater.rs")] {
+            assert!(!file.contains("rendezvous_off"));
+        }
+    }
+
     #[test]
     fn an_uninstall_removes_the_menu_entries_and_the_menu_package() {
         let src = include_str!("startup.rs").replace("\r\n", "\n");

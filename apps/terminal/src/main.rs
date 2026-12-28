@@ -777,6 +777,12 @@ fn approval_decide_inner(
 fn main() {
     let _ = dll::limit();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // The build scripts ask which transport the build has.
+    #[cfg(target_os = "macos")]
+    if args.first().map(String::as_str) == Some(pipe::transport::TRUST_ARG) {
+        println!("{}", pipe::transport::trust_report());
+        return;
+    }
     // A restart after an update, or the first run after an install.
     #[cfg(target_os = "macos")]
     if agent_start::run(&args) {

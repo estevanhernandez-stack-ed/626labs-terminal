@@ -18,6 +18,12 @@
 //!   itself with `<program> idle 6`, the real Terminal, before the listener
 //!   has looked.
 //! - `idle <seconds>`: waits.
+//! - `developer-id <team> <identifier>`: prints the requirement text that a
+//!   signed build holds a program to.
+//! - `job-on <label> <plist> <agent req> <terminal req>`: puts the launchd
+//!   job of a rendezvous on, with this program as its program: the same code
+//!   that the Agent puts its own job on with. `job-off <label> <plist>`
+//!   takes it off. `job-is-on <label> <plist>` exits 0 while launchd has it.
 
 #[cfg(not(target_os = "macos"))]
 fn main() {}
@@ -29,6 +35,7 @@ fn main() {
 
 #[cfg(target_os = "macos")]
 mod mac {
+    use pipe::xpc::job::Job;
     use pipe::xpc::{connect, Door, Listener, OnConnected, OnRefused, Rendezvous, Trust};
     use pipe::{read_frame, write_frame, Message, PipeError};
     use std::io::{self, Write};
@@ -71,6 +78,24 @@ mod mac {
             }
             ["terminal", lookup, agent, terminal] => self::terminal(lookup, agent, terminal),
             ["trick", lookup, agent, terminal, program] => trick(lookup, agent, terminal, program),
+            ["developer-id", team, identifier] => {
+                match pipe::xpc::developer_id_requirement(team, identifier) {
+                    Some(text) => {
+                        println!("{text}");
+                        Ok(0)
+                    }
+                    None => Ok(2),
+                }
+            }
+            ["job-on", label, plist, agent, terminal] => {
+                job(label, plist, &[agent, terminal]).and_then(|job| job.install().map(|()| 0))
+            }
+            ["job-off", label, plist] => {
+                job(label, plist, &[]).and_then(|job| job.remove().map(|()| 0))
+            }
+            ["job-is-on", label, plist] => {
+                job(label, plist, &[]).map(|job| i32::from(!job.is_on()))
+            }
             ["idle", life] => {
                 std::thread::sleep(seconds(life).unwrap_or_default());
                 Ok(0)
@@ -83,6 +108,24 @@ mod mac {
         done.unwrap_or_else(|e| {
             say(&format!("error {e}"));
             5
+        })
+    }
+
+    /// The job of a rendezvous that is this program, with the two names
+    /// under the label. `trust` is the two requirement texts, when it is put
+    /// on.
+    fn job(label: &str, plist: &str, trust: &[&str]) -> io::Result<Job> {
+        let (register, lookup) = (format!("{label}.register"), format!("{label}.lookup"));
+        let mut args = vec!["rendezvous".to_owned(), register.clone(), lookup.clone()];
+        args.extend(trust.iter().map(|text| (*text).to_owned()));
+        args.push("3".to_owned());
+        Ok(Job {
+            label: label.to_owned(),
+            register,
+            lookup,
+            program: std::env::current_exe()?,
+            args,
+            plist: plist.into(),
         })
     }
 

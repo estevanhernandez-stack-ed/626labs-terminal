@@ -213,8 +213,9 @@ fn a_certificate_signs_only_when_the_release_job_asks() {
     assert!(script.contains("identity=\"${SIGN_APP_IDENTITY:--}\""));
     assert!(script.contains("sign_args=(--force--sign\"$identity\"--optionsruntime)"));
     assert!(script.contains(
-        "if[\"$identity\"!=-];then[\"$profile\"=release]||fail\"adebugbundleissignedadhoc:unsetSIGN_APP_IDENTITY.\"sign_args+=(--timestamp)"
+        "if[\"$identity\"!=-];then[\"$profile\"=release]||fail\"adebugbundleissignedadhoc:unsetSIGN_APP_IDENTITY.\""
     ));
+    assert!(script.contains("if[\"$identity\"!=-];thensign_args+=(--timestamp)"));
     let pack = squeezed(include_str!("../../../scripts/pack-mac.sh"));
     assert!(pack
         .contains("fornameinSIGN_APP_IDENTITYSIGN_INSTALL_IDENTITYSIGN_KEYCHAINNOTARY_PROFILE;do"));
@@ -224,6 +225,64 @@ fn a_certificate_signs_only_when_the_release_job_asks() {
     assert!(
         pack.contains("--signEntitlementspackaging/mac/terminal.entitlements--signDisableDeep)")
     );
+}
+
+/// The pipe follows the signature. A certificate's team reaches the compiler,
+/// an ad hoc build gets none whatever the environment holds, and each
+/// finished program is asked which transport it has. The release stops when a
+/// program does not hold its peer to the team.
+#[test]
+fn a_signed_bundle_has_the_xpc_pipe_and_an_ad_hoc_one_the_socket() {
+    let script = script();
+    // The team is read from the identity's name, before the build.
+    let read = script
+        .find("[[\"$identity\"=~\\(([A-Z0-9]{10})\\)$]]||fail")
+        .unwrap();
+    let named = script.find("team=\"${BASH_REMATCH[1]}\"").unwrap();
+    let cleared = script
+        .find("unsetT626_TEAM_ID[-z\"$team\"]||exportT626_TEAM_ID=\"$team\"cargobuild--locked")
+        .unwrap();
+    assert!(read < named && named < cleared);
+    assert_eq!(script.matches("T626_TEAM_ID").count(), 2);
+    // The two answers, and nothing else sets them.
+    assert!(
+        script.contains("team=pipe_trust=\"pipetrust:socket(noteam)\"if[\"$identity\"!=-];then")
+    );
+    assert!(script.contains("pipe_trust=\"pipetrust:xpc,team$team\"fi"));
+    assert_eq!(script.matches("pipe_trust=").count(), 2);
+    // Each program is asked, after it is signed.
+    let signed = script.rfind("codesign\"${sign_args[@]}\"").unwrap();
+    let asked = script
+        .find("says_trust\"$app/Contents/MacOS/terminal\"[\"$with_agent\"=0]||says_trust\"$helper/Contents/MacOS/agent\"")
+        .unwrap();
+    assert!(signed < asked);
+
+    // The words are the ones the programs say.
+    let said = include_str!("../../../crates/pipe/src/unix.rs").replace('\r', "");
+    assert!(said.contains(
+        "Some(team) => format!(\"pipe trust: xpc, team {team}\"),\n        None => \"pipe trust: socket (no team)\".to_owned(),"
+    ));
+
+    let release = squeezed(RELEASE_SCRIPT);
+    assert!(release.contains(
+        "forcodein\"$packed/Contents/MacOS/terminal\"\"$helper/Contents/MacOS/agent\";dosaid=\"$(\"$code\"--pipe-trust</dev/null2>/dev/null)\"||fail"
+    ));
+    assert!(release.contains("[\"${said%%$'\\n'*}\"=\"pipetrust:xpc,team$APPLE_TEAM_ID\"]||fail"));
+    // Each signed program meets its own rule, and nothing meets another's.
+    assert!(release.contains("meets(){codesign--verify--strict-R=\"$2\"\"$1\"2>/dev/null}"));
+    for line in [
+        "meets\"$helper/Contents/MacOS/agent\"\"$agent_rule\"||fail",
+        "meets\"$packed/Contents/MacOS/terminal\"\"$terminal_rule\"||fail",
+        "!meets\"$packed/Contents/MacOS/terminal\"\"$agent_rule\"||fail",
+        "!meets\"$helper/Contents/MacOS/agent\"\"$terminal_rule\"||fail",
+        "!meets\"$updater\"\"$agent_rule\"||fail",
+        "!meets\"$updater\"\"$terminal_rule\"||fail",
+        "[-n\"$agent_rule\"]&&[-n\"$terminal_rule\"]||fail",
+    ] {
+        assert!(release.contains(line), "{line}");
+    }
+    // The build script reads the first line only.
+    assert!(script.contains("said=\"${said%%$'\\n'*}\"[\"$said\"=\"$pipe_trust\"]||fail"));
 }
 
 /// The Apple secrets reach one step of two jobs. Both run on a GitHub-hosted
