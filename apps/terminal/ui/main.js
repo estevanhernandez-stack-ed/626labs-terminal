@@ -607,6 +607,36 @@
     });
   }
 
+  // The state of the tab in front, for the tally file (tally.rs). Booleans
+  // and a number go to Rust, no text of a tab. On air only: a look every
+  // 250 ms sends a change, and after 5 s it sends anyway, so the file does
+  // not go stale. No other code calls this: a new way to change a tab's
+  // state cannot be forgotten here.
+  var TALLY_LOOK_MS = 250;
+  var TALLY_BEAT_MS = 5000;
+  var tallySent = "";
+  var tallyAt = 0;
+  function tally() {
+    if (!broadcast.on) {
+      tallySent = "";
+      return;
+    }
+    var tab = active && !active.closed ? active : null;
+    var said = {
+      hasTab: tab !== null,
+      working: !!(tab && !tab.exited && tab.view && tab.view.working === true),
+      asks: !!(tab && ((tab.mark && tab.mark.kind === "asks") || (tab.bar && tab.bar.pending))),
+      percent: tab && tab.progress && typeof tab.progress.percent === "number" ? tab.progress.percent : null,
+    };
+    var key = JSON.stringify(said);
+    var now = Date.now();
+    if (key === tallySent && now - tallyAt < TALLY_BEAT_MS) return;
+    tallySent = key;
+    tallyAt = now;
+    invoke("stage_tally", said).then(null, function () {});
+  }
+  setInterval(tally, TALLY_LOOK_MS);
+
   function retitle(tab) {
     var seq = ++tab.titleSeq;
     invoke("tab_title", { raw: tab.rawTitle, folder: tab.folder, tab: tab.id }).then(function (t) {
