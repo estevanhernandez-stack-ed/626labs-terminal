@@ -51,8 +51,6 @@ impl Aliases {
 
     /// The list, ready to match. Names that are empty or only spaces are
     /// left out.
-    // The toggle reads the list from the person's file (next item).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn new(list: Vec<Alias>) -> Self {
         let mut list: Vec<Alias> = list
             .into_iter()

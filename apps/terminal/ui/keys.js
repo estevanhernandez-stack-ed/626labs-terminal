@@ -17,6 +17,7 @@
       new: "Ctrl+Shift+T",
       close: "Ctrl+Shift+W",
       panel: "Ctrl+Shift+M",
+      broadcast: "Ctrl+Shift+B",
       save: "Ctrl+S",
       back: "Alt+Left",
       forward: "Alt+Right",
@@ -26,6 +27,7 @@
       new: "Cmd+T",
       close: "Cmd+W",
       panel: "Cmd+Shift+M",
+      broadcast: "Cmd+Shift+B",
       save: "Cmd+S",
       back: "Cmd+[",
       forward: "Cmd+]",
@@ -51,6 +53,7 @@
         if (k === "c") return e.shiftKey ? "copy" : "copy-or-interrupt";
         if (k === "v" && !e.shiftKey) return "paste";
         if (k === "m" && e.shiftKey) return "panel";
+        if (k === "b" && e.shiftKey) return "broadcast";
         if (k === "s" && !e.shiftKey) return "save";
       }
     }
@@ -71,6 +74,7 @@
     var k = String(e.key).toLowerCase();
     if (e.shiftKey) {
       if (k === "m") return "panel";
+      if (k === "b") return "broadcast";
       // With Shift the key can be reported as the brace.
       if (k === "[" || k === "{") return "prev";
       if (k === "]" || k === "}") return "next";
