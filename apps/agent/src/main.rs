@@ -6,12 +6,17 @@ fn main() {
     // when the process was started for one. It must run before anything else.
     // It also installs a downloaded update, but not at a helper's start: an
     // install stops the Agent, every Terminal window and every session.
+    // Nor while the Terminal is on a live stream (`on_air.rs`).
     #[cfg(windows)]
     {
         let args: Vec<String> = std::env::args().skip(1).collect();
+        let profile = agent_lib::paths::profile_dir_from_env();
         velopack::VelopackApp::build()
             .on_before_uninstall_fast_callback(|_version| agent_lib::startup::remove_all())
-            .set_auto_apply_on_startup(agent_lib::updater::may_apply_at_start(&args))
+            .set_auto_apply_on_startup(agent_lib::updater::may_apply_at_start(
+                &args,
+                profile.as_deref(),
+            ))
             .run();
     }
     // macOS has no install or uninstall hooks. This installs a downloaded
@@ -20,8 +25,12 @@ fn main() {
     #[cfg(target_os = "macos")]
     if agent_lib::updater::state_here() == agent_lib::updater::State::On {
         let args: Vec<String> = std::env::args().skip(1).collect();
+        let profile = agent_lib::paths::profile_dir_from_env();
         velopack::VelopackApp::build()
-            .set_auto_apply_on_startup(agent_lib::updater::may_apply_at_start(&args))
+            .set_auto_apply_on_startup(agent_lib::updater::may_apply_at_start(
+                &args,
+                profile.as_deref(),
+            ))
             .set_args(agent_lib::updater::restart_args(args))
             .run();
     }
