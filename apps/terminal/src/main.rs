@@ -7,6 +7,8 @@ mod approval;
 mod attention;
 mod broadcast;
 mod browse;
+#[cfg(test)]
+mod capture_pin;
 mod connected;
 mod display;
 mod dll;

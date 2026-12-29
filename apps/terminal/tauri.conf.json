@@ -12,6 +12,7 @@
       {
         "label": "main",
         "title": "Terminal 626",
+        "windowClassname": "Terminal626",
         "width": 960,
         "height": 600
       }
