@@ -974,6 +974,8 @@
     // own replies to the program, which are not the person.
     term.onKey(function (key) {
       attention(tab, "touched");
+      // xterm sends this key's data at once after this call.
+      tab.keyed = true;
       // On air the Stage steps aside for the person (stage.js).
       window.Stage.person(tab, key.domEvent);
     });
@@ -1029,8 +1031,13 @@
       },
       true
     );
-    // The person typed into this shell: never auto-close it.
+    // The person typed into this shell: never auto-close it. Data that came
+    // with no key can be the person too (voice typing, an input method, an
+    // on-screen keyboard): the Stage looks at it, and it leaves out the
+    // terminal's own replies to the program.
     term.onData(function (data) {
+      if (!tab.keyed) window.Stage.typed(tab, data);
+      tab.keyed = false;
       touch(tab);
       if (tab.id !== null && !tab.exited) {
         invoke("pty_write", { id: tab.id, data: data });
