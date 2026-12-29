@@ -598,6 +598,34 @@
     else if (mousePaste(tab)) pasteKey(tab);
   }
 
+  // The roles of the Stage's cast (stage.js), from its fixed list: a second
+  // menu, in the place of the first. On air a card of the tab carries the
+  // role's colour, shape and name, and shows on the tab in front too.
+  function roleMenu(tab, x, y) {
+    var term = tab.term;
+    var items = window.Stage.roles().map(function (role) {
+      return {
+        label: role.name,
+        key: tab.role === role.id ? "On" : "",
+        enabled: true,
+        run: function () {
+          showNotice(window.Stage.cast(tab, role.id));
+        },
+      };
+    });
+    items.push({
+      label: "No role",
+      key: tab.role ? "" : "On",
+      enabled: true,
+      run: function () {
+        showNotice(window.Stage.cast(tab, null));
+      },
+    });
+    window.TabMenu.open(x, y, items, function () {
+      if (active === tab && !tab.closed && !(tab.bar && tab.bar.pending)) term.focus();
+    });
+  }
+
   // The menu of a tab (tabmenu.js). Clear empties the lines above the prompt;
   // a program that draws the whole screen owns its screen, so the item is
   // off there.
@@ -637,6 +665,14 @@
           enabled: true,
           run: function () {
             setBroadcast(!broadcast.on);
+          },
+        },
+        {
+          label: "Role: " + window.Stage.roleName(tab),
+          key: "",
+          enabled: true,
+          run: function () {
+            roleMenu(tab, x, y);
           },
         },
         {
@@ -854,6 +890,7 @@
       attnSeq: 0,
       rings: 0,
       seenRings: 0,
+      role: null, // the Stage's cast (stage.js)
     };
     tabs.push(tab);
     window.Stage.attach(tab, host);
