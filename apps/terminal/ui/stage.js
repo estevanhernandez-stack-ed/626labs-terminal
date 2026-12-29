@@ -80,6 +80,12 @@
     driver: "Driver",
     builder: "Builder",
   };
+  // The names that the person gave the roles, in broadcast.json. Rust reads
+  // and checks them (broadcast/cast.rs), and each is checked here again. The
+  // Host can have two: one Host tab then speaks with two voices.
+  var NAME = /^[A-Za-z0-9](?:[A-Za-z0-9 ]{0,14}[A-Za-z0-9])?$/;
+  var TWO = "host";
+  var given = {};
   // How long the name of a new speaker shows large.
   var INTRO_MS = 5000;
   // How long after a key or a click the Stage stays aside for the person.
@@ -243,16 +249,48 @@
     });
   }
 
+  // Takes the names of the broadcast view (main.js). A role whose value is
+  // not a list of good names, or holds too many, gets no name.
+  function names(cast) {
+    given = {};
+    Object.keys(ROLES).forEach(function (id) {
+      var list = cast && Object.prototype.hasOwnProperty.call(cast, id) ? cast[id] : null;
+      if (!Array.isArray(list) || list.length < 1 || list.length > (id === TWO ? 2 : 1)) return;
+      var good = list.every(function (n) {
+        return typeof n === "string" && NAME.test(n) && n.indexOf("  ") === -1;
+      });
+      if (good) given[id] = list.slice();
+    });
+    paintAll();
+  }
+
+  // The word on a card: the name that the person gave the role, or the
+  // role's own word. `voice` is 0, or 1 for the Host's second name.
+  function nameOf(role, voice) {
+    var list = given[role];
+    return list ? list[voice === 1 && list.length > 1 ? 1 : 0] : ROLES[role];
+  }
+
+  // The two names of a Host tab that speaks with two voices, or null.
+  function voices(tab) {
+    return roleOf(tab) === TWO && given[TWO] && given[TWO].length === 2 ? given[TWO] : null;
+  }
+
+  // A role with its names, for the tab menu and the notice.
+  function label(id) {
+    return given[id] ? ROLES[id] + " (" + given[id].join(", ") + ")" : ROLES[id];
+  }
+
   // The tab menu's list.
   function roles() {
     return Object.keys(ROLES).map(function (id) {
-      return { id: id, name: ROLES[id] };
+      return { id: id, name: label(id) };
     });
   }
 
   function roleName(tab) {
     var role = roleOf(tab);
-    return role === null || role === "unknown" ? "none" : ROLES[role];
+    return role === null || role === "unknown" ? "none" : label(role);
   }
 
   // The tab menu: gives a tab one of the fixed roles, or none. It gives the
@@ -264,7 +302,7 @@
     // and the cards of the other tabs leave its Stage.
     if (!known) sweep();
     paintAll();
-    return known ? "This tab is " + ROLES[id] + "." : "This tab has no role.";
+    return known ? "This tab is " + label(id) + "." : "This tab has no role.";
   }
 
   // ---- The cards.
@@ -300,6 +338,8 @@
       textEl: text,
       text: "",
       done: false,
+      // The Host's second voice is 1 (two names in broadcast.json).
+      voice: 0,
       // Another speaker than the card before: its name shows large for a time.
       introUntil: !before || before.from !== from ? Date.now() + INTRO_MS : 0,
     };
@@ -308,20 +348,87 @@
     return card;
   }
 
+  function write(card, more) {
+    card.text = tail(joined(card.text, more));
+    // An empty line at the start or the end is not drawn.
+    card.textEl.textContent = card.text.trim();
+  }
+
+  // Two voices: a line of a Host tab's message that starts with one of the
+  // tab's two names and a colon is that host's line. The name can be bold
+  // (Markdown), and its letters can be large or small. Nothing else in a
+  // message chooses a name, and no name but the person's two is a mark.
+  function markOf(line, pair) {
+    var start = line.replace(/^\s+/, "");
+    for (var v = 0; v < pair.length; v++) {
+      var t = start;
+      var bold = t.slice(0, 2) === "**";
+      if (bold) t = t.slice(2);
+      if (t.slice(0, pair[v].length).toLowerCase() !== pair[v].toLowerCase()) continue;
+      t = t.slice(pair[v].length);
+      if (bold && t.slice(0, 2) === "**") {
+        t = t.slice(2);
+        bold = false;
+      }
+      if (t.charAt(0) !== ":") continue;
+      t = t.slice(1);
+      if (bold && t.slice(0, 2) === "**") t = t.slice(2);
+      return { voice: v, rest: t.replace(/^\s+/, "") };
+    }
+    return null;
+  }
+
+  // A batch of a tab with two voices. A batch holds whole lines: each goes
+  // to the card of the host that speaks, and a mark of the other host ends
+  // that card and starts the next. What comes before the first mark is the
+  // first host's. `card` is the message's newest card, or null.
+  function speak(s, from, id, text, card, pair) {
+    var lines = [];
+    function flush() {
+      var more = lines.join("\n");
+      var none = lines.length === 0 || (!card && more.trim() === "");
+      lines = [];
+      if (none) return;
+      if (!card) card = newCard(s, from, id);
+      write(card, more);
+    }
+    text.split("\n").forEach(function (line) {
+      var said = markOf(line, pair);
+      if (!said) {
+        lines.push(line);
+        return;
+      }
+      flush();
+      // The other host's turn: the card that has words is ended. A card
+      // with no words yet takes the mark, and a host goes on in its own.
+      if (card && card.text.trim() !== "" && card.voice !== said.voice) {
+        card.done = true;
+        card = null;
+      }
+      if (!card) card = newCard(s, from, id);
+      card.voice = said.voice;
+      lines.push(said.rest);
+    });
+    flush();
+    return card;
+  }
+
   // Puts a batch on every Stage that shows this tab, and gives those tabs.
   function message(from, p) {
     if (typeof p.messageId !== "string" || typeof p.text !== "string") return [];
+    var pair = voices(from);
     return listeners(from).filter(function (tab) {
       var s = tab.stage;
       var card = cardFor(s, from, p.messageId);
       // The last batch of a message can be empty: it makes no card.
       if (!card && p.text === "") return false;
-      if (!card) card = newCard(s, from, p.messageId);
-      card.text = tail(joined(card.text, p.text));
-      // An empty line at the start or the end is not drawn.
-      card.textEl.textContent = card.text.trim();
-      if (p.final === true) card.done = true;
-      return true;
+      if (pair) card = speak(s, from, p.messageId, p.text, card, pair);
+      else {
+        if (!card) card = newCard(s, from, p.messageId);
+        write(card, p.text);
+      }
+      if (card && p.final === true) card.done = true;
+      return card !== null;
     });
   }
 
@@ -565,7 +672,12 @@
       });
       c.el.classList.toggle("named", named);
       c.el.classList.toggle("intro", named && now < c.introUntil);
-      c.nameEl.textContent = named ? ROLES[role] : "";
+      // A Host tab with two voices: each host's cards have their own side,
+      // and the second host a colour and a shape of its own.
+      var two = named && voices(c.from) !== null;
+      c.el.classList.toggle("v-1", two && c.voice !== 1);
+      c.el.classList.toggle("v-2", two && c.voice === 1);
+      c.nameEl.textContent = named ? nameOf(role, c.voice) : "";
       c.el.classList.toggle("now", i === newest);
       c.el.classList.toggle("live", i === newest && !c.done);
     });
@@ -630,6 +742,7 @@
     flip: flip,
     roles: roles,
     roleName: roleName,
+    names: names,
     cast: cast,
     person: person,
     typed: typed,

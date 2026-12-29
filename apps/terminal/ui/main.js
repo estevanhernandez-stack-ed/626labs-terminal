@@ -913,6 +913,8 @@
     broadcast.on = view.on === true;
     document.body.classList.toggle("broadcast", broadcast.on);
     if (view.notice) showNotice(view.notice);
+    // The names of the Stage's roles, from the person's file.
+    window.Stage.names(view.cast);
     if (was === broadcast.on) return;
     window.Stage.mode(broadcast.on);
     // A confirm for a link shows an address: it goes with the change.

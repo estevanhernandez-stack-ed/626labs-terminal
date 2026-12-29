@@ -4,10 +4,11 @@
 //! `~/.626labs/terminal/broadcast.json`), camelCase JSON:
 //!
 //! ```json
-//! {"on": true, "aliases": [{"name": "...", "show": "..."}]}
+//! {"on": true, "aliases": [{"name": "...", "show": "..."}], "cast": {"host": ["...", "..."]}}
 //! ```
 //!
-//! The person writes the aliases by hand; the Terminal writes only `on`, and
+//! The person writes the aliases by hand, and the names of the Stage's roles
+//! under `cast` (`cast.rs` reads those); the Terminal writes only `on`, and
 //! keeps every other field as it found it. A missing file is off with no
 //! aliases. A broken file (not JSON, the wrong shape, too big, a link) is off
 //! with no aliases too, and it is never written over: the toggle still works

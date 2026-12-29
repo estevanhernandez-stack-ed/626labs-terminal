@@ -71,7 +71,7 @@ fn a_card_is_text_and_never_markup() {
     // script makes from two times), and a role's name from its table.
     assert_eq!(js.matches(".textContent=").count(), 9);
     assert!(js.contains("s.clockEl.textContent=clockOf(s,Date.now());"));
-    assert!(js.contains("c.nameEl.textContent=named?ROLES[role]:\"\";"));
+    assert!(js.contains("c.nameEl.textContent=named?nameOf(role,c.voice):\"\";"));
     assert!(js.contains("if(s.state!==null)s.stateEl.textContent=STATES[s.state];"));
     assert!(js.contains("s.cellsEl.textContent=\"\";"));
     assert!(js.contains("if(running!==null)s.wordEl.textContent=wordOf(running.kind);"));
@@ -610,7 +610,7 @@ fn the_role_comes_from_the_tab_and_never_from_a_drop_s_text() {
     ));
     // A card keeps its tab, and the role is read from that tab at each paint.
     assert!(js.contains("varrole=roleOf(c.from);"));
-    assert_eq!(js.matches("roleOf(").count(), 7);
+    assert_eq!(js.matches("roleOf(").count(), 8);
     for (name, source) in [
         ("stage_hook.rs", include_str!("stage_hook.rs")),
         ("stage_inbox.rs", include_str!("stage_inbox.rs")),
@@ -622,6 +622,88 @@ fn the_role_comes_from_the_tab_and_never_from_a_drop_s_text() {
     }
     // The window's listener passes the tab of the event's number.
     assert!(page().contains("window.Stage.card(byId(p.tab),p);"));
+}
+
+/// Two named hosts. The person writes the names of the roles in
+/// broadcast.json (`broadcast/cast.rs`). A card carries that name, and one
+/// Host tab with two names speaks with two voices: a line that starts with
+/// one of the two names and a colon is that host's line.
+#[test]
+fn a_name_on_a_card_is_one_that_the_person_wrote() {
+    let js = packed(STAGE);
+    // The names come with the broadcast view, and each is checked again.
+    assert!(js.contains(
+        "varNAME=/^[A-Za-z0-9](?:[A-Za-z0-9]{0,14}[A-Za-z0-9])?$/;varTWO=\"host\";vargiven={};"
+    ));
+    assert!(js.contains(
+        "functionnames(cast){given={};Object.keys(ROLES).forEach(function(id){varlist=cast&&Object.prototype.hasOwnProperty.call(cast,id)?cast[id]:null;if(!Array.isArray(list)||list.length<1||list.length>(id===TWO?2:1))return;vargood=list.every(function(n){returntypeofn===\"string\"&&NAME.test(n)&&n.indexOf(\"\")===-1;});if(good)given[id]=list.slice();});paintAll();}"
+    ));
+    // One writer of the names, and one caller of it: the broadcast view.
+    assert_eq!(js.matches("given={}").count(), 2);
+    assert_eq!(js.matches("given[id]=").count(), 1);
+    assert_eq!(js.matches("names(").count(), 1);
+    assert!(js.contains("names:names,"));
+    let main = packed(include_str!("../ui/main.js"));
+    assert!(main.contains(
+        "window.Stage.names(view.cast);if(was===broadcast.on)return;window.Stage.mode(broadcast.on);"
+    ));
+    assert_eq!(main.matches("window.Stage.names(").count(), 1);
+    let mode = packed(include_str!("broadcast.rs"));
+    assert!(mode.contains("pubstructView{pubon:bool,pubnotice:Option<String>,"));
+    assert!(mode.contains("pubcast:cast::Cast,}"));
+    // The word on a card, in the menu and in the notice: the person's
+    // name, or the role's own word.
+    assert!(js.contains(
+        "functionnameOf(role,voice){varlist=given[role];returnlist?list[voice===1&&list.length>1?1:0]:ROLES[role];}"
+    ));
+    assert!(js.contains(
+        "functionlabel(id){returngiven[id]?ROLES[id]+\"(\"+given[id].join(\",\")+\")\":ROLES[id];}"
+    ));
+    // No event names a speaker: the drop's fields are as they were.
+    assert!(!fields_read()
+        .iter()
+        .any(|f| f.contains("name") || f.contains("voice") || f.contains("cast")));
+}
+
+#[test]
+fn a_host_tab_with_two_names_speaks_with_two_voices() {
+    let js = packed(STAGE);
+    // Only a Host tab, and only with two names.
+    assert!(js.contains(
+        "functionvoices(tab){returnroleOf(tab)===TWO&&given[TWO]&&given[TWO].length===2?given[TWO]:null;}"
+    ));
+    // A mark is one of the tab's two names at the start of a line, then a
+    // colon. The name can be bold.
+    assert!(js.contains(
+        "functionmarkOf(line,pair){varstart=line.replace(/^\\s+/,\"\");for(varv=0;v<pair.length;v++){vart=start;varbold=t.slice(0,2)===\"**\";if(bold)t=t.slice(2);if(t.slice(0,pair[v].length).toLowerCase()!==pair[v].toLowerCase())continue;t=t.slice(pair[v].length);if(bold&&t.slice(0,2)===\"**\"){t=t.slice(2);bold=false;}if(t.charAt(0)!==\":\")continue;t=t.slice(1);if(bold&&t.slice(0,2)===\"**\")t=t.slice(2);return{voice:v,rest:t.replace(/^\\s+/,\"\")};}returnnull;}"
+    ));
+    // Line by line: a mark ends the card of the host before and starts the
+    // next host's. What comes before the first mark is the first host's.
+    assert!(js.contains(
+        "functionspeak(s,from,id,text,card,pair){varlines=[];functionflush(){varmore=lines.join(\"\\n\");varnone=lines.length===0||(!card&&more.trim()===\"\");lines=[];if(none)return;if(!card)card=newCard(s,from,id);write(card,more);}text.split(\"\\n\").forEach(function(line){varsaid=markOf(line,pair);if(!said){lines.push(line);return;}flush();"
+    ));
+    assert!(js.contains(
+        "if(card&&card.text.trim()!==\"\"&&card.voice!==said.voice){card.done=true;card=null;}if(!card)card=newCard(s,from,id);card.voice=said.voice;lines.push(said.rest);});flush();returncard;}"
+    ));
+    assert!(js.contains(
+        "if(!card&&p.text===\"\")returnfalse;if(pair)card=speak(s,from,p.messageId,p.text,card,pair);else{if(!card)card=newCard(s,from,p.messageId);write(card,p.text);}if(card&&p.final===true)card.done=true;returncard!==null;});}"
+    ));
+    assert!(js.contains("functionwrite(card,more){card.text=tail(joined(card.text,more));"));
+    // The voice of a card is 0, and a mark is its one writer.
+    assert!(js.contains("done:false,"));
+    assert!(js.contains("voice:0,"));
+    assert_eq!(js.matches(".voice=").count(), 2);
+    assert_eq!(js.matches(".voice===").count(), 1);
+    assert_eq!(js.matches("markOf(").count(), 2);
+    assert_eq!(js.matches("speak(").count(), 2);
+    // The two-shot: a side for each host, and for the second host a colour
+    // (a variable of the layer) and a shape of its own.
+    assert!(js.contains(
+        "vartwo=named&&voices(c.from)!==null;c.el.classList.toggle(\"v-1\",two&&c.voice!==1);c.el.classList.toggle(\"v-2\",two&&c.voice===1);c.nameEl.textContent=named?nameOf(role,c.voice):\"\";"
+    ));
+    assert!(packed(CSS).contains(
+        ".stage-card.v-1{margin-right:10%;}.stage-card.v-2{--role:var(--voice-2,#ffc857);margin-left:10%;}.stage-card.v-2::before{left:auto;right:0;}.stage-card.r-host.v-2.stage-mark{clip-path:polygon(50%0,100%50%,50%100%,050%);}"
+    ));
 }
 
 #[test]
@@ -654,7 +736,7 @@ fn a_role_has_a_colour_a_shape_and_a_name_and_an_unknown_one_is_grey() {
     assert!(js.contains(
         "varnamed=role!==null&&role!==\"unknown\";c.el.classList.toggle(\"cast\",role!==null);Object.keys(ROLES).forEach(function(id){c.el.classList.toggle(\"r-\"+id,role===id);});c.el.classList.toggle(\"named\",named);"
     ));
-    assert!(js.contains("c.nameEl.textContent=named?ROLES[role]:\"\";"));
+    assert!(js.contains("c.nameEl.textContent=named?nameOf(role,c.voice):\"\";"));
     let css = packed(CSS);
     // Grey with no shape and no name, unless the role is of the list.
     assert!(css.contains(".stage-card.cast{--role:#7f8ea3;"));
@@ -683,8 +765,13 @@ fn a_role_has_a_colour_a_shape_and_a_name_and_an_unknown_one_is_grey() {
         .match_indices(".stage-mark{clip-path:polygon(")
         .map(|(at, _)| &css[at..at + css[at..].find('}').unwrap()])
         .collect();
-    assert_eq!(shapes.len(), 3);
-    assert!(shapes[0] != shapes[1] && shapes[1] != shapes[2] && shapes[0] != shapes[2]);
+    // Three roles, and the Host's second voice. No two shapes are the same.
+    assert_eq!(shapes.len(), 4);
+    for (i, a) in shapes.iter().enumerate() {
+        for b in &shapes[i + 1..] {
+            assert_ne!(a, b);
+        }
+    }
 }
 
 #[test]

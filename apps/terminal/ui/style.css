@@ -172,6 +172,15 @@ body.broadcast .on-air { display: inline-block; }
 .stage-card.r-host { --role: var(--cyan); }
 .stage-card.r-driver { --role: #2ee6c9; }
 .stage-card.r-builder { --role: var(--magenta); }
+/* One Host tab with two voices (two names under "cast" in broadcast.json):
+   a two-shot. The first host's cards stand to the left and the second
+   host's to the right, with the bar on that side. The second host has a
+   colour of its own (a variable of the layer, for themes) and a diamond
+   for a shape, so the two are told apart without colour. */
+.stage-card.v-1 { margin-right: 10%; }
+.stage-card.v-2 { --role: var(--voice-2, #ffc857); margin-left: 10%; }
+.stage-card.v-2::before { left: auto; right: 0; }
+.stage-card.r-host.v-2 .stage-mark { clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
 .stage-card.r-host .stage-mark { clip-path: polygon(25% 3%, 75% 3%, 100% 50%, 75% 97%, 25% 97%, 0 50%); }
 .stage-card.r-driver .stage-mark { clip-path: polygon(0 0, 52% 0, 100% 50%, 52% 100%, 0 100%, 48% 50%); }
 .stage-card.r-builder .stage-mark { clip-path: polygon(0 0, 38% 0, 38% 20%, 20% 20%, 20% 80%, 38% 80%, 38% 100%, 0 100%, 0 0, 62% 0, 62% 20%, 80% 20%, 80% 80%, 62% 80%, 62% 100%, 100% 100%, 100% 0, 62% 0); }

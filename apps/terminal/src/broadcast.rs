@@ -5,6 +5,7 @@
 //! - `mask` is the pure function over one piece of text.
 //! - `stream` is the filter over a tab's output, chunk by chunk.
 //! - `file` is `broadcast.json`: the stored switch and the aliases.
+//! - `cast` is the names of the Stage's roles, from the same file.
 //! - `tally` is `stage\state.json`: what the tab in front does, on air.
 //! - `stage_dir` is the `stage` folder, for the tally file and the stage hook.
 //! - `replay` (tests only) measures what a full-screen program's repaint
@@ -16,6 +17,7 @@
 //! reader reads it for each chunk, so a toggle applies to the next chunk in
 //! every tab.
 
+pub mod cast;
 pub mod file;
 pub mod mask;
 // The measurement of the stream filter's gap: tests and a harness only.
@@ -41,12 +43,17 @@ pub const MASK_LINE: &str = "\r\n[broadcast mode hid some output here]\r\n";
 pub struct View {
     pub on: bool,
     pub notice: Option<String>,
+    /// The names that the person gave the Stage's roles.
+    pub cast: cast::Cast,
 }
 
 #[derive(Default)]
 struct Inner {
     on: AtomicBool,
     aliases: RwLock<Arc<Aliases>>,
+    cast: RwLock<cast::Cast>,
+    /// The file has a `cast` that could not be used.
+    cast_bad: AtomicBool,
 }
 
 /// The switch and the alias list, shared by the window and every reader.
@@ -79,11 +86,36 @@ impl Broadcast {
         }
     }
 
+    /// The names of the Stage's roles, as the file gave them at the last
+    /// load or toggle.
+    pub fn cast(&self) -> cast::Cast {
+        match self.inner.cast.read() {
+            Ok(c) => c.clone(),
+            Err(p) => p.into_inner().clone(),
+        }
+    }
+
+    /// Takes the names of a file that was read. A `cast` of a wrong shape
+    /// gives no name, and the next toggle to on says so.
+    fn set_cast(&self, loaded: &file::Loaded) {
+        let read = match loaded {
+            file::Loaded::Good { fields, .. } => cast::read(fields),
+            _ => Some(cast::Cast::default()),
+        };
+        self.inner.cast_bad.store(read.is_none(), Ordering::SeqCst);
+        let new = read.unwrap_or_default();
+        match self.inner.cast.write() {
+            Ok(mut c) => *c = new,
+            Err(p) => *p.into_inner() = new,
+        }
+    }
+
     /// The stored state at start: a missing or broken file is off with no
-    /// aliases. With no profile folder, the same.
+    /// aliases and no names. With no profile folder, the same.
     pub fn load(&self, profile: Option<&Path>) {
         let loaded = profile.map_or(file::Loaded::Missing, file::read);
         self.set_aliases(Aliases::new(loaded.aliases()));
+        self.set_cast(&loaded);
         self.set_on(loaded.on());
     }
 
@@ -94,15 +126,23 @@ impl Broadcast {
         let loaded = profile.map_or(file::Loaded::Missing, file::read);
         if let file::Loaded::Good { .. } = loaded {
             self.set_aliases(Aliases::new(loaded.aliases()));
+            self.set_cast(&loaded);
         }
         self.set_on(on);
         let saved = match profile {
             Some(p) => file::save(p, on),
             None => Err(file::NotSaved::Write),
         };
+        // A choice that was not saved comes first. Then, going on air, the
+        // names that could not be used.
+        let unnamed = on && self.inner.cast_bad.load(Ordering::SeqCst);
         View {
             on,
-            notice: saved.err().map(|e| e.message().to_owned()),
+            notice: saved
+                .err()
+                .map(|e| e.message().to_owned())
+                .or_else(|| unnamed.then(|| cast::NOT_USED.to_owned())),
+            cast: self.cast(),
         }
     }
 
@@ -110,6 +150,7 @@ impl Broadcast {
         View {
             on: self.is_on(),
             notice: None,
+            cast: self.cast(),
         }
     }
 
@@ -400,7 +441,8 @@ mod tests {
             mode.switch(Some(&profile), true),
             View {
                 on: true,
-                notice: None
+                notice: None,
+                cast: cast::Cast::default(),
             }
         );
         // A new window reads it back.
@@ -412,6 +454,74 @@ mod tests {
         let v = again.switch(Some(&profile), false);
         assert!(!again.is_on());
         assert_eq!(v.notice.as_deref(), Some(file::NotSaved::Broken.message()));
+        let _ = std::fs::remove_dir_all(&profile);
+    }
+
+    #[test]
+    fn the_names_of_the_cast_come_from_the_person_s_file() {
+        let profile =
+            std::env::temp_dir().join(format!("626-broadcast-cast-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&profile);
+        let folder = file::path_in(&profile);
+        std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+        let put = |text: &str| std::fs::write(&folder, text.as_bytes()).unwrap();
+        let names =
+            |list: &[&str]| -> Vec<String> { list.iter().map(|n| (*n).to_owned()).collect() };
+        put(
+            r#"{"on": false, "aliases": [{"name": "secretname"}], "cast": {"host": ["Howie", "Aristotle"]}}"#,
+        );
+        let mode = Broadcast::default();
+        mode.load(Some(&profile));
+        // A window reads the names at its start, on air or not.
+        assert_eq!(mode.view().cast.host, names(&["Howie", "Aristotle"]));
+        assert!(mode.view().cast.driver.is_empty());
+        assert_eq!(mode.view().notice, None);
+        // The file is read again at a toggle, and the toggle keeps `cast`.
+        put(
+            r#"{"on": false, "aliases": [{"name": "secretname"}], "cast": {"host": ["Howie"], "driver": ["Max"]}}"#,
+        );
+        let v = mode.switch(Some(&profile), true);
+        assert_eq!(v.cast.host, names(&["Howie"]));
+        assert_eq!(v.cast.driver, names(&["Max"]));
+        assert_eq!(v.notice, None);
+        let kept: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&folder).unwrap()).unwrap();
+        assert_eq!(kept["cast"]["driver"][0], "Max");
+        assert_eq!(kept["on"], true);
+        // A wrong cast: no name, and the window says so when the mode goes
+        // on, not when it goes off. The aliases of the mask still count.
+        put(
+            r#"{"on": true, "aliases": [{"name": "secretname"}], "cast": {"host": ["<b>Howie</b>"], "driver": ["Max"]}}"#,
+        );
+        let off = mode.switch(Some(&profile), false);
+        assert_eq!(off.cast, cast::Cast::default());
+        assert_eq!(off.notice, None);
+        let on = mode.switch(Some(&profile), true);
+        assert_eq!(on.cast, cast::Cast::default());
+        assert_eq!(on.notice.as_deref(), Some(cast::NOT_USED));
+        assert!(!mode.display("ask secretname now").contains("secretname"));
+        // A new window after that gets no name and no notice.
+        assert_eq!(mode.view().cast, cast::Cast::default());
+        assert_eq!(mode.view().notice, None);
+        // A good cast again.
+        put(r#"{"on": true, "cast": {"builder": ["Bo"]}}"#);
+        assert_eq!(mode.switch(Some(&profile), true).notice, None);
+        assert_eq!(mode.view().cast.builder, names(&["Bo"]));
+        // A broken file at a toggle keeps the names of the last good read,
+        // as it keeps the aliases.
+        put("{ broken");
+        let v = mode.switch(Some(&profile), true);
+        assert_eq!(v.cast.builder, names(&["Bo"]));
+        assert_eq!(v.notice.as_deref(), Some(file::NotSaved::Broken.message()));
+        // A start with a broken or missing file has no name.
+        let fresh = Broadcast::default();
+        fresh.load(Some(&profile));
+        assert_eq!(fresh.view().cast, cast::Cast::default());
+        // No file is not a wrong cast: going on air says nothing.
+        std::fs::remove_file(&folder).unwrap();
+        let none = Broadcast::default();
+        none.load(Some(&profile));
+        assert_eq!(none.switch(Some(&profile), true).notice, None);
         let _ = std::fs::remove_dir_all(&profile);
     }
 
