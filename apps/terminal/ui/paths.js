@@ -47,6 +47,11 @@
     // Kept on the tab: the smoke run asks it for the links of a line.
     tab.pathLinks = {
       provideLinks: function (y, callback) {
+        // Off in broadcast mode: the paths on screen are masked.
+        if (document.body.classList.contains("broadcast")) {
+          callback(undefined);
+          return;
+        }
         var got = read(tab.term.buffer.active, y - 1);
         if (!MAYBE.test(got.text)) {
           callback(undefined);
