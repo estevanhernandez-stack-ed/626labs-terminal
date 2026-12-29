@@ -5,6 +5,7 @@
 //! - `mask` is the pure function over one piece of text.
 //! - `stream` is the filter over a tab's output, chunk by chunk.
 //! - `file` is `broadcast.json`: the stored switch and the aliases.
+//! - `tally` is `stage\state.json`: what the tab in front does, on air.
 //! - `replay` (tests only) measures what a full-screen program's repaint
 //!   can get past the stream filter.
 //! - [`pump`] (here) runs a tab's output through its filter before the
@@ -20,6 +21,7 @@ pub mod mask;
 #[cfg(test)]
 mod replay;
 pub mod stream;
+pub mod tally;
 
 use mask::Aliases;
 use serde::Serialize;

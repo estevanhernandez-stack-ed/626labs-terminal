@@ -849,7 +849,14 @@ fn set_broadcast(
     mode: State<'_, broadcast::Broadcast>,
     on: bool,
 ) -> broadcast::View {
+    let was_on = mode.is_on();
     let view = mode.switch(profile_folder().as_deref(), on);
+    broadcast::tally::switched(
+        profile_folder().as_deref(),
+        was_on,
+        view.on,
+        approval::now_ms(),
+    );
     front::mode_changed(&app);
     let _ = app.emit("broadcast", &view);
     view
@@ -859,9 +866,41 @@ fn set_broadcast(
 #[cfg(target_os = "macos")]
 pub(crate) fn flip_broadcast(app: &tauri::AppHandle) {
     let mode = app.state::<broadcast::Broadcast>();
-    let view = mode.switch(profile_folder().as_deref(), !mode.is_on());
+    let was_on = mode.is_on();
+    let view = mode.switch(profile_folder().as_deref(), !was_on);
+    broadcast::tally::switched(
+        profile_folder().as_deref(),
+        was_on,
+        view.on,
+        approval::now_ms(),
+    );
     front::mode_changed(app);
     let _ = app.emit("broadcast", &view);
+}
+
+/// What the tab in front does, for the tally file (`broadcast/tally.rs`).
+/// Booleans and a number only: no text of a tab has a way in. Not `async`, so
+/// the reports and a switch of the mode are written in the order they came.
+#[tauri::command]
+fn stage_tally(
+    mode: State<'_, broadcast::Broadcast>,
+    has_tab: bool,
+    working: bool,
+    asks: bool,
+    percent: Option<u8>,
+) {
+    let front = broadcast::tally::Front {
+        has_tab,
+        working,
+        asks,
+        percent,
+    };
+    broadcast::tally::report(
+        profile_folder().as_deref(),
+        mode.is_on(),
+        front,
+        approval::now_ms(),
+    );
 }
 
 fn main() {
@@ -970,6 +1009,7 @@ fn main() {
             connected::connected_terminal,
             get_broadcast,
             set_broadcast,
+            stage_tally,
             mask_for_display,
             smoke_scenario,
             #[cfg(debug_assertions)]
