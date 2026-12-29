@@ -18,6 +18,9 @@
   var shellPick = document.getElementById("shell-pick");
   var notice = document.getElementById("notice");
 
+  // The strip scrolls when its tabs do not fit (strip.js).
+  window.Strip.attach(tabList);
+
   function lastSegment(folder) {
     // On macOS a backslash is a plain character of a name.
     var between = window.Keys.isMac() ? /\// : /[\\/]/;
@@ -341,6 +344,8 @@
     });
     window.Gpu.wake(tab);
     refit(tab);
+    // The tab in front is in view, also in a strip that scrolls.
+    window.Strip.reveal(tabList, tab.tabEl);
     // A tab with an open approval bar keeps keyboard focus on the bar
     // container, never on a button, so a stray Enter cannot approve.
     if (tab.bar && tab.bar.pending) tab.bar.el.focus();

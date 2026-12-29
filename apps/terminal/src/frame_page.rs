@@ -251,6 +251,6 @@ fn the_row_is_one_line_with_a_free_piece_and_the_buttons_show_only_there() {
     assert!(css.contains(
         "html.own-frame.new-tab,html.own-frame.shell-pick{flex:00auto;}@media(max-width:1199px){html.own-frame.bar.link-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;}}"
     ));
-    assert!(css.contains(".tab-list{display:flex;min-width:0;overflow:hidden;}"));
+    assert!(css.contains(".tab-list{display:flex;min-width:0;overflow-x:auto;"));
     assert_eq!(css.matches("html.frame-large").count(), 2);
 }

@@ -58,6 +58,8 @@ mod stage_page;
 mod stage_rail;
 #[cfg(test)]
 mod stream_windows;
+#[cfg(test)]
+mod strip_page;
 mod tab_move;
 mod tabmenu;
 mod title;
