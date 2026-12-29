@@ -22,10 +22,11 @@
 //
 // The cast: a person gives a tab a role in the tab menu, from a fixed list.
 // A card of that tab then carries the role's colour, shape and name, and it
-// also shows on every other tab's Stage, so the tab in front shows the cast
-// behind it. A tab with no role shows its cards on its own Stage only. The
-// role is read from the tab, never from an event. The name of a new speaker
-// shows large for 5 s, as a lower third.
+// also shows on the Stage of every other tab with a role, so a tab of the
+// cast in front shows the cast behind it. A tab with no role is on its own:
+// its cards show on its own Stage only, and it shows no other tab's cards.
+// The role is read from the tab, never from an event. The name of a new
+// speaker shows large for 5 s, as a lower third.
 //
 // The person comes first. A key or a click in the tab, or a tab that needs
 // a person, puts the cards and the rail aside: the tab shows as it is, under
@@ -189,9 +190,27 @@
   }
 
   // The tabs whose Stage shows a message of `from`: its own, and with a role
-  // every other tab's.
+  // every other tab that has a role too. A tab with no role is on its own.
   function listeners(from) {
-    return roleOf(from) === null ? [from] : withAll(from);
+    if (roleOf(from) === null) return [from];
+    return withAll(from).filter(function (tab) {
+      return tab === from || roleOf(tab) !== null;
+    });
+  }
+
+  // A card of another tab stays on a Stage only while both tabs have a
+  // role. A Stage that held only such cards goes with them.
+  function sweep() {
+    all.forEach(function (tab) {
+      var s = tab.stage;
+      var alone = roleOf(tab) === null;
+      s.cards = s.cards.filter(function (c) {
+        if (c.from === tab || (!alone && roleOf(c.from) !== null)) return true;
+        c.el.remove();
+        return false;
+      });
+      if (s.cards.length === 0 && s.cells.length === 0) s.seen = false;
+    });
   }
 
   // The tab menu's list.
@@ -211,17 +230,9 @@
   function cast(tab, id) {
     var known = Object.prototype.hasOwnProperty.call(ROLES, id);
     tab.role = known ? id : null;
-    // With no role, a tab's cards leave every other tab's Stage.
-    if (!known) {
-      all.forEach(function (other) {
-        if (other === tab) return;
-        other.stage.cards = other.stage.cards.filter(function (c) {
-          if (c.from !== tab) return true;
-          c.el.remove();
-          return false;
-        });
-      });
-    }
+    // With no role a tab is on its own: its cards leave every other Stage,
+    // and the cards of the other tabs leave its Stage.
+    if (!known) sweep();
     paintAll();
     return known ? "This tab is " + ROLES[id] + "." : "This tab has no role.";
   }
