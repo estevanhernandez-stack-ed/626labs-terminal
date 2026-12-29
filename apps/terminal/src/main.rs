@@ -1168,7 +1168,8 @@ fn main() {
             tab_move::tab_move_cancel,
             tab_move::tab_move_out,
             tab_move::tab_claim,
-            tab_move::tab_move_done
+            tab_move::tab_move_done,
+            tab_move::tab_move_targets
         ])
         .on_window_event(|window, event| match event {
             // Unsaved text in an editor of this window: the close is held

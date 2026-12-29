@@ -116,8 +116,11 @@ mod tests {
         // Copy, Paste, Select all, Clear, Role, New window, Move to new
         // window, and "No role" of the second menu. The broadcast item's
         // label is one of two fixed texts.
-        assert_eq!(js.matches("label:\"").count(), 8);
-        assert_eq!(js.matches("label:").count(), 10);
+        // And one item for each other window that the tab can move into,
+        // made from Rust's list.
+        assert_eq!(js.matches("label:\"").count(), 9);
+        assert_eq!(js.matches("label:").count(), 11);
+        assert_eq!(js.matches("label:\"Moveto\"+t.title,").count(), 1);
         // A role is set by the role menu, with a value of the list or null,
         // and for a tab that moved here with the role it had: the Stage
         // takes a value of its list or none.

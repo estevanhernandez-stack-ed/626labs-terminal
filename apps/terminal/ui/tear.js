@@ -91,6 +91,11 @@
     el.addEventListener("lostpointercapture", function () {
       if (now && now.el === el) stop();
     });
+    // The web view's own drag of text or of a picture would end the pointer
+    // (pointercancel) and with it the drag of the tab.
+    el.addEventListener("dragstart", function (e) {
+      e.preventDefault();
+    });
   }
 
   // Escape ends a drag, and the key goes no further.

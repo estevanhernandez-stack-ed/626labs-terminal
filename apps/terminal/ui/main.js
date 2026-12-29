@@ -705,6 +705,20 @@
             moveOut(tab);
           },
         },
+      ]
+        .concat(
+          targets.map(function (t) {
+            return {
+              label: "Move to " + t.title,
+              key: "",
+              enabled: mayJoin(tab),
+              run: function () {
+                moveOut(tab, false, t.label);
+              },
+            };
+          })
+        )
+        .concat([
         {
           label: "Clear",
           key: "",
@@ -713,7 +727,7 @@
             term.clear();
           },
         },
-      ],
+      ]),
       function () {
         if (active === tab && !tab.closed && !(tab.bar && tab.bar.pending)) term.focus();
       }
@@ -735,11 +749,10 @@
   // shell makes on the way and has the rules (windows.rs); the screen and
   // the page's own things of the tab go in the carry (carry.js).
 
-  // The last tab stays: its window would close. Rust says no for more
-  // reasons, with a sentence (a request that waits, no more windows).
-  function mayMove(tab) {
+  // Rust says no for more reasons, with a sentence (a request that waits,
+  // no more windows).
+  function movable(tab) {
     return (
-      tabs.length > 1 &&
       tab.id !== null &&
       !tab.closed &&
       !tab.exited &&
@@ -749,12 +762,43 @@
     );
   }
 
-  // `dropped`: the tab was dragged out. The new window then opens where the
-  // pointer is; Rust reads that place itself.
-  function moveOut(tab, dropped) {
-    if (!mayMove(tab)) return;
+  // To a new window. The last tab stays: its window would close and the
+  // new one would be the same window in another place.
+  function mayMove(tab) {
+    return tabs.length > 1 && movable(tab);
+  }
+
+  // The other windows that a tab can move into: Rust's list, with a label
+  // and a title each. It is asked for again when the window gets the
+  // keyboard and when a press starts in the tab strip.
+  var targets = [];
+  function refreshTargets() {
+    invoke("tab_move_targets").then(
+      function (list) {
+        targets = Array.isArray(list) ? list : [];
+      },
+      function () {
+        targets = [];
+      }
+    );
+  }
+
+  // Into another window that is open. A window's only tab can go too: its
+  // window then closes.
+  function mayJoin(tab) {
+    return targets.length > 0 && movable(tab);
+  }
+
+  // `dropped`: the tab was dragged out. Rust reads where the pointer is:
+  // on the tab strip of another window the tab goes into that window, else
+  // a new window opens there. `to`: the label of the window that the menu
+  // item named.
+  function moveOut(tab, dropped, to) {
+    var into = typeof to === "string" ? to : null;
+    var may = into !== null ? mayJoin(tab) : mayMove(tab) || (dropped === true && mayJoin(tab));
+    if (!may) return;
     tab.moving = true;
-    invoke("tab_move_hold", { id: tab.id, dropped: dropped === true }).then(null, function (err) {
+    invoke("tab_move_hold", { id: tab.id, dropped: dropped === true, to: into }).then(null, function (err) {
       tab.moving = false;
       showNotice(String(err));
     });
@@ -762,15 +806,22 @@
 
   // Rust holds the tab's output from here on, and this event came after
   // all the output before the hold: the screen is complete.
-  function moveHeld(id) {
+  // What the person reads when a window's only tab was let go on no other
+  // window.
+  var ONLY_TAB = "This is the window's only tab. Drop it on the tabs of another window to move it there.";
+
+  // `joins`: the tab goes into a window that is open, so this window's only
+  // tab may go.
+  function moveHeld(id, joins) {
     var tab = byId(id);
     if (!tab || tab.moving !== true) return;
     window.TabCarry.make(tab, window.DocPanel.path(tab), function (carry) {
       if (tab.closed) return;
-      if (!carry || window.DocPanel.unsaved(tab) || tabs.length < 2) {
+      var only = tabs.length < 2 && joins !== true;
+      if (!carry || window.DocPanel.unsaved(tab) || only) {
         tab.moving = false;
         invoke("tab_move_cancel", { id: tab.id });
-        showNotice("The tab could not move. It stays here.");
+        showNotice(carry && only ? ONLY_TAB : "The tab could not move. It stays here.");
         return;
       }
       invoke("tab_move_out", { id: tab.id, carry: carry }).then(
@@ -1061,7 +1112,7 @@
       tabEl,
       tabList,
       function () {
-        return mayMove(tab);
+        return mayMove(tab) || mayJoin(tab);
       },
       function () {
         moveOut(tab, true);
@@ -1525,8 +1576,22 @@
 
   // Rust holds a tab of this window for its move (windows.rs).
   on("tab-held", function (event) {
-    moveHeld(event.payload.id);
+    moveHeld(event.payload.id, event.payload.joins === true);
   });
+
+  // A tab of another window moves into this one. The page asks for it as
+  // a new window's page does at its start (`tab_claim`, once for each).
+  on("tab-arrives", function () {
+    invoke("tab_claim").then(
+      function (moved) {
+        if (moved) arrive(moved);
+      },
+      function () {}
+    );
+  });
+  window.addEventListener("focus", refreshTargets);
+  tabList.addEventListener("pointerdown", refreshTargets, true);
+  refreshTargets();
 
   // A card of the Stage (stage.js). Rust checked the tab's token and masked
   // the text. The tab is the one whose number the event holds.

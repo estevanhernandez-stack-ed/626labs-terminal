@@ -21,24 +21,29 @@ fn the_menu_item_and_a_drag_are_the_ways_to_start_a_move() {
     assert!(main.contains(
         "{label:\"Movetonewwindow\",key:\"\",enabled:mayMove(tab),run:function(){moveOut(tab);},}"
     ));
-    // The menu item, a tab dragged out, and the function itself.
-    assert_eq!(main.matches("moveOut(").count(), 3);
+    // The menu item, the item for each other window, a tab dragged out,
+    // and the function itself.
+    assert_eq!(main.matches("moveOut(").count(), 4);
     assert_eq!(main.matches("moveOut(tab,true);").count(), 1);
+    assert_eq!(main.matches("moveOut(tab,false,t.label);").count(), 1);
     // The last tab stays, and so does a tab with a request that waits, a
     // tab with unsaved text, a tab whose shell ended and a tab on its way.
     assert!(main.contains(
-        "functionmayMove(tab){return(tabs.length>1&&tab.id!==null&&!tab.closed&&!tab.exited&&tab.moving!==true&&!(tab.bar&&tab.bar.pending)&&!window.DocPanel.unsaved(tab));}"
+        "functionmovable(tab){return(tab.id!==null&&!tab.closed&&!tab.exited&&tab.moving!==true&&!(tab.bar&&tab.bar.pending)&&!window.DocPanel.unsaved(tab));}"
     ));
+    assert!(main.contains("functionmayMove(tab){returntabs.length>1&&movable(tab);}"));
+    // Into a window that is open, a window's only tab may go too.
+    assert!(main.contains("functionmayJoin(tab){returntargets.length>0&&movable(tab);}"));
     assert!(main.contains(
-        "functionmoveOut(tab,dropped){if(!mayMove(tab))return;tab.moving=true;invoke(\"tab_move_hold\",{id:tab.id,dropped:dropped===true}).then(null,function(err){tab.moving=false;showNotice(String(err));});}"
+        "functionmoveOut(tab,dropped,to){varinto=typeofto===\"string\"?to:null;varmay=into!==null?mayJoin(tab):mayMove(tab)||(dropped===true&&mayJoin(tab));if(!may)return;tab.moving=true;invoke(\"tab_move_hold\",{id:tab.id,dropped:dropped===true,to:into}).then(null,function(err){tab.moving=false;showNotice(String(err));});}"
     ));
     // Each command of the move has one caller in the page.
     for name in [
         "tab_move_hold",
         "tab_move_cancel",
         "tab_move_out",
-        "tab_claim",
         "tab_move_done",
+        "tab_move_targets",
     ] {
         assert_eq!(
             main.matches(&format!("invoke(\"{name}\"")).count(),
@@ -46,6 +51,9 @@ fn the_menu_item_and_a_drag_are_the_ways_to_start_a_move() {
             "{name}"
         );
     }
+    // A page asks for a tab at its start, and when it is told that a tab
+    // of another window comes.
+    assert_eq!(main.matches("invoke(\"tab_claim\"").count(), 2);
     for (name, src) in [
         ("carry.js", CARRY),
         ("doc.js", include_str!("../ui/doc.js")),
@@ -115,7 +123,7 @@ fn a_drag_out_of_the_strip_is_read_in_one_file_that_calls_nothing() {
     // The page gives the tab its drag, with the same rule as the menu item.
     let main = packed(MAIN);
     assert!(main.contains(
-        "window.TabTear.attach(tabEl,tabList,function(){returnmayMove(tab);},function(){moveOut(tab,true);});"
+        "window.TabTear.attach(tabEl,tabList,function(){returnmayMove(tab)||mayJoin(tab);},function(){moveOut(tab,true);});"
     ));
     assert_eq!(main.matches("TabTear").count(), 1);
     let html = packed(HTML);
@@ -124,6 +132,14 @@ fn a_drag_out_of_the_strip_is_read_in_one_file_that_calls_nothing() {
     assert!(packed(include_str!("../ui/style.css")).contains(
         ".tab.tearing{outline:2pxdashedvar(--cyan);outline-offset:-3px;cursor:grabbing;}"
     ));
+    // A tab that stays after a drag (a refused move, a window's only tab)
+    // must take the next drag: its words cannot be selected, and the web
+    // view's own drag does not start on it.
+    assert!(packed(include_str!("../ui/style.css")).contains(
+        "border-bottom:2pxsolidtransparent;user-select:none;-webkit-user-select:none;}.tab.active{"
+    ));
+    assert!(packed(TEAR)
+        .contains("el.addEventListener(\"dragstart\",function(e){e.preventDefault();});"));
 }
 
 /// The page says only that the tab was dropped. Rust reads where the
@@ -134,7 +150,7 @@ fn rust_reads_the_place_of_a_drop_and_the_page_gives_none() {
     let code = packed(code);
     let hold = &code[code.find("pubfntab_move_hold(").expect("hold")..];
     let hold = &hold[..hold.find("pubfntab_move_cancel(").expect("cancel")];
-    assert!(hold.contains("id:u32,dropped:Option<bool>,)->Result<(),String>{"));
+    assert!(hold.contains("id:u32,dropped:Option<bool>,to:Option<String>,)->Result<(),String>{"));
     assert!(
         hold.contains("letat=(dropped==Some(true)).then(||app.cursor_position().ok()).flatten();")
     );
@@ -182,18 +198,97 @@ fn rust_reads_the_place_of_a_drop_and_the_page_gives_none() {
     ));
 }
 
+/// Rejoin: a tab goes into a window that is open, by a drop on that
+/// window's tab strip or by the menu item that names it.
+#[test]
+fn a_tab_goes_into_another_window_by_a_drop_or_the_menu() {
+    let code = COMMANDS.split("\nmod tests {").next().unwrap_or(COMMANDS);
+    let code: String = code
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .flat_map(str::split_whitespace)
+        .collect();
+    // Where the tab goes is found by Rust: for a drop from the place of
+    // the pointer, for the menu item from a label that is checked here and
+    // again in the hold.
+    assert!(code.contains(
+        "letinto=match(at,to){(Some(at),_)=>crate::front::join_at(&app,(at.x,at.y),&label),(None,Some(to))=>{if!windows::is_ours(&to){returnErr(windows::NO_TARGET.to_owned());}Some(to)}(None,None)=>None,};"
+    ));
+    assert!(code.contains(
+        "letjoins=into.is_some();letturn=held.hold_for(id,&label,&open,into.as_deref(),||{let_=app.emit_to(label.as_str(),\"tab-held\",Held{id,joins});})?;"
+    ));
+    assert_eq!(code.matches("join_at(").count(), 1);
+    // The carry for an open window: no window is planned or built. The
+    // window's page is told, and the tab is back when that fails.
+    let out = &code[code.find("pubfntab_move_out(").expect("out")..];
+    let out = &out[..out.find("pubfntab_move_targets(").expect("targets")];
+    let at = |needle: &str| out.find(needle).unwrap_or_else(|| panic!("{needle}"));
+    let into = "ifletSome(to)=held.target(id,&from){ifletErr(why)=held.carry(id,&from,&to,carry){release(&app,id,Some(&from),None);returnErr(why.to_owned());}ifapp.emit_to(to.as_str(),\"tab-arrives\",()).is_err(){held.back(id,&from,&to);release(&app,id,Some(&from),None);returnErr(windows::NO_TARGET.to_owned());}crate::front::bring(&app,Some(id),false);returnOk(());}";
+    assert!(at("if!carry.fits(){") < at(into));
+    assert!(at(into) < at("crate::front::plan_side(&app)"));
+    assert_eq!(out.matches("\"tab-arrives\"").count(), 1);
+    assert_eq!(out.matches("plan_side(").count(), 1);
+    assert_eq!(out.matches("build_at(").count(), 1);
+    // The list for the menu: the other windows whose pages listen.
+    assert!(code.contains(
+        "held.targets(window.label(),&windows::open(&app)).into_iter().map(|(label,title)|Target{label,title}).collect()"
+    ));
+    // A window in view and on top at the point, never the one that lets
+    // the tab go. Rust reads each place; a page gives none.
+    let front = include_str!("front.rs");
+    let front: String = front
+        .split("\nmod tests {")
+        .next()
+        .unwrap_or(front)
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .flat_map(str::split_whitespace)
+        .collect();
+    let join = &front[front.find("pubfnjoin_at(").expect("join")..];
+    let join = &join[..join.find("pubfnbring(").expect("bring")];
+    for part in [
+        ".filter(|label|label!=from)",
+        "ifw.is_minimized().unwrap_or(true)||!w.is_visible().unwrap_or(false){returnNone;}",
+        "if!on_top_at(&w,at){returnNone;}",
+        "app.state::<Windows>().pick(at,&places,from)",
+    ] {
+        assert!(join.contains(part), "{part}");
+    }
+    assert!(front.contains(
+        "lettop=unsafe{GetAncestor(WindowFromPoint(point),GA_ROOT)};!top.is_null()&&topasisize==own.0asisize"
+    ));
+    // The page: one item for each window of Rust's list, the list asked
+    // for again when it can have changed, and a tab that comes is asked
+    // for as at a start.
+    let main = packed(MAIN);
+    assert!(main.contains(
+        "targets.map(function(t){return{label:\"Moveto\"+t.title,key:\"\",enabled:mayJoin(tab),run:function(){moveOut(tab,false,t.label);},};})"
+    ));
+    assert!(main.contains(
+        "functionrefreshTargets(){invoke(\"tab_move_targets\").then(function(list){targets=Array.isArray(list)?list:[];},function(){targets=[];});}"
+    ));
+    assert!(main.contains(
+        "on(\"tab-arrives\",function(){invoke(\"tab_claim\").then(function(moved){if(moved)arrive(moved);},function(){});});window.addEventListener(\"focus\",refreshTargets);tabList.addEventListener(\"pointerdown\",refreshTargets,true);refreshTargets();"
+    ));
+    // A title from the list is drawn as text by the menu, never as markup.
+    assert_eq!(main.matches("t.title").count(), 1);
+    assert_eq!(main.matches("t.label").count(), 1);
+}
+
 #[test]
 fn the_screen_is_read_after_the_hold_and_the_tab_goes_only_on_a_yes() {
     let main = packed(MAIN);
     // Only a tab that this page put on its way acts on the event.
-    assert!(main.contains("on(\"tab-held\",function(event){moveHeld(event.payload.id);});"));
     assert!(main.contains(
-        "functionmoveHeld(id){vartab=byId(id);if(!tab||tab.moving!==true)return;window.TabCarry.make(tab,window.DocPanel.path(tab),function(carry){if(tab.closed)return;"
+        "on(\"tab-held\",function(event){moveHeld(event.payload.id,event.payload.joins===true);});"
+    ));
+    assert!(main.contains(
+        "functionmoveHeld(id,joins){vartab=byId(id);if(!tab||tab.moving!==true)return;window.TabCarry.make(tab,window.DocPanel.path(tab),function(carry){if(tab.closed)return;"
     ));
     // No carry, text that became unsaved, or the last tab: the hold ends
     // and the tab stays.
     assert!(main.contains(
-        "if(!carry||window.DocPanel.unsaved(tab)||tabs.length<2){tab.moving=false;invoke(\"tab_move_cancel\",{id:tab.id});showNotice(\"Thetabcouldnotmove.Itstayshere.\");return;}"
+        "varonly=tabs.length<2&&joins!==true;if(!carry||window.DocPanel.unsaved(tab)||only){tab.moving=false;invoke(\"tab_move_cancel\",{id:tab.id});showNotice(carry&&only?ONLY_TAB:\"Thetabcouldnotmove.Itstayshere.\");return;}"
     ));
     // The tab leaves this page only when Rust made the window, and its
     // shell is not ended.
@@ -222,7 +317,9 @@ fn the_new_page_draws_the_screen_before_it_takes_the_output() {
         "functionarrive(moved){varcarry=moved.carry;returnnewTab(carry.folder||null,{adopt:moved.tab,host:moved.host,bar:moved.bar||null,carried:carry,});}"
     ));
     // It is the person's tab: no `byProgram`, so it is in front.
-    assert_eq!(main.matches("arrive(").count(), 2);
+    // Three: the function, the tab of a new window, and a tab that comes
+    // into an open window.
+    assert_eq!(main.matches("arrive(").count(), 3);
     // The waiting output of the page is not written here: Rust sends what
     // it kept after the screen.
     assert!(main
@@ -374,14 +471,14 @@ fn each_command_acts_for_the_window_that_called_it() {
     let hold = &hold[..hold.find("pubfntab_move_cancel(").expect("cancel")];
     let at = |needle: &str| hold.find(needle).unwrap_or_else(|| panic!("{needle}"));
     assert!(at("if!sessions.is_open(id){returnErr(ENDED.to_owned());}") < at("m.holds_tab(id)"));
-    assert!(at("m.holds_tab(id)") < at("held.hold(id,&label,&open,||{"));
+    assert!(at("m.holds_tab(id)") < at("held.hold_for(id,&label,&open,into.as_deref(),||{"));
     // A reason of the approvals ends the call with its sentence.
     assert!(hold.contains(
         "letwhy=approvals.0.lock().ok().and_then(|m|m.holds_tab(id));ifletSome(why)=why{returnErr(why.to_owned());}"
     ));
     assert!(hold.contains("letlabel=window.label().to_owned();"));
     assert!(hold.contains(
-        "letturn=held.hold(id,&label,&open,||{let_=app.emit_to(label.as_str(),\"tab-held\",Held{id});})?;"
+        "letturn=held.hold_for(id,&label,&open,into.as_deref(),||{let_=app.emit_to(label.as_str(),\"tab-held\",Held{id,joins});})?;"
     ));
     // A hold with no carry ends by itself.
     assert!(hold.contains(
@@ -419,17 +516,23 @@ fn each_command_acts_for_the_window_that_called_it() {
         "letlabel=window.label().to_owned();app.state::<Windows>().arrived(id,&label,|event,value|{let_=app.emit_to(label.as_str(),event,value);});"
     ));
     // Every send of this file names one window.
-    assert_eq!(code.matches("emit_to(").count(), 3);
+    assert_eq!(code.matches("emit_to(").count(), 4);
     assert!(!code.contains("app.emit("));
-    // A page names the tab and nothing else: no label comes from a page.
-    for bad in ["label:String", "to:String", "from:String", "window:String"] {
+    // A page names the tab. One command takes a label: the hold, for the
+    // menu item that names an open window. That label came from Rust's
+    // list, and it is checked before the hold and inside it.
+    for bad in ["to:String", "from:String", "window:String"] {
         assert!(!code.contains(bad), "{bad}");
     }
-    // The five commands are in the list, and a window is planned and built
+    assert_eq!(code.matches("to:Option<String>").count(), 1);
+    assert_eq!(code.matches(":Option<String>").count(), 1);
+    // The one label that goes out: in the list for the menu.
+    assert_eq!(code.matches("label:String").count(), 1);
+    // The six commands are in the list, and a window is planned and built
     // for a move in this file only.
     let main = packed(include_str!("main.rs"));
     assert!(main.contains(
-        "window_new,tab_move::tab_move_hold,tab_move::tab_move_cancel,tab_move::tab_move_out,tab_move::tab_claim,tab_move::tab_move_done])"
+        "window_new,tab_move::tab_move_hold,tab_move::tab_move_cancel,tab_move::tab_move_out,tab_move::tab_claim,tab_move::tab_move_done,tab_move::tab_move_targets])"
     ));
     for (name, src) in [
         ("main.rs", include_str!("main.rs")),

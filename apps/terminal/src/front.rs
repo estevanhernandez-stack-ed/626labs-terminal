@@ -175,6 +175,63 @@ fn window_for(app: &AppHandle, tab: Option<u32>) -> Option<tauri::WebviewWindow>
     app.get_webview_window(&label)
 }
 
+/// True when this window is the one on top at a point of the desktop, so
+/// a tab that is let go there is let go on it and not on a window of
+/// another program that covers it.
+#[cfg(windows)]
+fn on_top_at(w: &tauri::WebviewWindow, at: (f64, f64)) -> bool {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetAncestor, WindowFromPoint, GA_ROOT};
+    let Ok(own) = w.hwnd() else {
+        return false;
+    };
+    let point = POINT {
+        x: at.0 as i32,
+        y: at.1 as i32,
+    };
+    // SAFETY: both calls take plain values and give a handle or null.
+    let top = unsafe { GetAncestor(WindowFromPoint(point), GA_ROOT) };
+    !top.is_null() && top as isize == own.0 as isize
+}
+
+/// Other systems give no window at a point through the framework: the
+/// window's own place decides.
+#[cfg(not(windows))]
+fn on_top_at(_w: &tauri::WebviewWindow, _at: (f64, f64)) -> bool {
+    true
+}
+
+/// The window that a tab let go at `at` joins: another window of the
+/// Terminal, in view and on top there, with the point in the band of its
+/// title bar and tab strip (`windows::in_band`). With none the tab gets a
+/// new window. Rust reads every place itself; a page gives none.
+pub fn join_at(app: &AppHandle, at: (f64, f64), from: &str) -> Option<String> {
+    let places: Vec<windows::Place> = windows::open(app)
+        .into_iter()
+        .filter(|label| label != from)
+        .filter_map(|label| {
+            let w = app.get_webview_window(&label)?;
+            if w.is_minimized().unwrap_or(true) || !w.is_visible().unwrap_or(false) {
+                return None;
+            }
+            if !on_top_at(&w, at) {
+                return None;
+            }
+            let at_window = w.outer_position().ok()?;
+            let size = w.outer_size().ok()?;
+            Some(windows::Place {
+                label,
+                x: f64::from(at_window.x),
+                y: f64::from(at_window.y),
+                w: f64::from(size.width),
+                h: f64::from(size.height),
+                scale: w.scale_factor().unwrap_or(1.0),
+            })
+        })
+        .collect();
+    app.state::<Windows>().pick(at, &places, from)
+}
+
 /// Brings a window to the front: restores it when minimized and gives it
 /// the keyboard. With `lift` it also goes above the other windows for a
 /// moment, because Windows may refuse a plain focus request from a
