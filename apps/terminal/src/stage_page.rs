@@ -8,6 +8,7 @@
 //!   says "Stand by".
 //! - One key turns the Stage off and on. It goes to no shell.
 //! - The person comes first: a key or a click in a tab puts the cards aside.
+//! - An older card is one row: its name and one line of its text.
 //! - For a stream: no text under 26px, no line under 3px, no change faster
 //!   than 600ms, and only a fade with reduced motion.
 //!
@@ -592,4 +593,27 @@ fn the_name_of_a_new_speaker_shows_large_for_5_s() {
     assert!(css.contains(".stage-card.intro.stage-who{background:var(--role);color:var(--bg-0);}"));
     assert!(css.contains(".stage-card.intro.stage-name{font-size:34px;}"));
     assert!(css.contains(".stage-name{transition:font-size900msease;}"));
+}
+
+/// An older card is one row: its name, then one line from the start of its
+/// text. No part of the Stage has a height in percent, so a small window
+/// cannot squeeze a card's text under its fade or out of the card.
+#[test]
+fn an_older_card_is_one_row_with_its_name_and_one_line_of_its_text() {
+    let css = packed(CSS);
+    assert!(css.contains(".stage-card:not(.now){flex-direction:row;align-items:center;gap:18px;}"));
+    assert!(css.contains(".stage-card:not(.now).stage-who{margin:-6px0-6px-14px;}"));
+    assert!(css.contains(
+        ".stage-card:not(.now).stage-text{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}"
+    ));
+    assert_eq!(css.matches(".stage-card:not(.now)").count(), 3);
+    // The line can shrink to the room that the name leaves.
+    assert!(css.contains(".stage-body{position:relative;flex:11auto;min-width:0;min-height:0;"));
+    // The fade is for the card that is written, where a long text shows its
+    // end.
+    assert!(css.contains(".stage-card.now.long.stage-fade{display:block;}"));
+    assert_eq!(css.matches(".stage-fade{display:").count(), 2);
+    for rule in stage_rules() {
+        assert!(!rule.contains("max-height"), "{rule}");
+    }
 }
