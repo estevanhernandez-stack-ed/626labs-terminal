@@ -20,6 +20,13 @@
 // holds each for 3 s (stage_frame.rs); this script draws it from a fixed
 // table, with a colour for each. A word alone brings no Stage to a tab.
 //
+// The cast: a person gives a tab a role in the tab menu, from a fixed list.
+// A card of that tab then carries the role's colour, shape and name, and it
+// also shows on every other tab's Stage, so the tab in front shows the cast
+// behind it. A tab with no role shows its cards on its own Stage only. The
+// role is read from the tab, never from an event. The name of a new speaker
+// shows large for 5 s, as a lower third.
+//
 // Every text is set as text, never as markup. The layer takes no click and
 // no key: the tab below works as always.
 (function () {
@@ -53,6 +60,16 @@
     web: "On the web",
     agent: "Agent at work",
   };
+
+  // The roles a person can give a tab. A role's name is the only word of it
+  // that is drawn.
+  var ROLES = {
+    booth: "Booth",
+    driver: "Driver",
+    builder: "Builder",
+  };
+  // How long the name of a new speaker shows large.
+  var INTRO_MS = 5000;
 
   var onAir = false;
   // The person's choice for this run of the window: the Stage, or the tab.
@@ -140,37 +157,120 @@
     return before + (open ? "" : "\n") + more;
   }
 
-  function cardFor(s, id) {
+  // ---- The cast.
+
+  // The role of a tab as the page draws it: one of the fixed names,
+  // "unknown" for any other value, or null with no role. It is read from the
+  // tab, never from an event.
+  function roleOf(tab) {
+    var role = tab.role;
+    if (typeof role !== "string" || role === "") return null;
+    return Object.prototype.hasOwnProperty.call(ROLES, role) ? role : "unknown";
+  }
+
+  // `tab` first, then every other tab with a Stage.
+  function withAll(tab) {
+    return [tab].concat(
+      all.filter(function (other) {
+        return other !== tab;
+      })
+    );
+  }
+
+  // The tabs whose Stage shows a message of `from`: its own, and with a role
+  // every other tab's.
+  function listeners(from) {
+    return roleOf(from) === null ? [from] : withAll(from);
+  }
+
+  // The tab menu's list.
+  function roles() {
+    return Object.keys(ROLES).map(function (id) {
+      return { id: id, name: ROLES[id] };
+    });
+  }
+
+  function roleName(tab) {
+    var role = roleOf(tab);
+    return role === null || role === "unknown" ? "none" : ROLES[role];
+  }
+
+  // The tab menu: gives a tab one of the fixed roles, or none. It gives the
+  // words to show.
+  function cast(tab, id) {
+    var known = Object.prototype.hasOwnProperty.call(ROLES, id);
+    tab.role = known ? id : null;
+    // With no role, a tab's cards leave every other tab's Stage.
+    if (!known) {
+      all.forEach(function (other) {
+        if (other === tab) return;
+        other.stage.cards = other.stage.cards.filter(function (c) {
+          if (c.from !== tab) return true;
+          c.el.remove();
+          return false;
+        });
+      });
+    }
+    paintAll();
+    return known ? "This tab is " + ROLES[id] + "." : "This tab has no role.";
+  }
+
+  // ---- The cards.
+
+  function cardFor(s, from, id) {
     for (var i = s.cards.length - 1; i >= 0; i--) {
-      if (s.cards[i].id === id) return s.cards[i];
+      if (s.cards[i].from === from && s.cards[i].id === id) return s.cards[i];
     }
     return null;
   }
 
-  function newCard(s, id) {
+  function newCard(s, from, id) {
     var node = el("div", "stage-card");
+    var who = el("div", "stage-who");
+    var name = el("div", "stage-name");
+    who.appendChild(el("div", "stage-mark"));
+    who.appendChild(name);
+    var body = el("div", "stage-body");
     var text = el("div", "stage-text");
-    node.appendChild(text);
+    body.appendChild(text);
     // Over the top of a text that is higher than its card.
-    node.appendChild(el("div", "stage-fade"));
+    body.appendChild(el("div", "stage-fade"));
+    node.appendChild(who);
+    node.appendChild(body);
     s.cardsEl.appendChild(node);
-    var card = { id: id, el: node, textEl: text, text: "", done: false };
+    var before = s.cards[s.cards.length - 1];
+    var card = {
+      id: id,
+      from: from,
+      el: node,
+      nameEl: name,
+      bodyEl: body,
+      textEl: text,
+      text: "",
+      done: false,
+      // Another speaker than the card before: its name shows large for a time.
+      introUntil: !before || before.from !== from ? Date.now() + INTRO_MS : 0,
+    };
     s.cards.push(card);
     while (s.cards.length > KEEP) s.cards.shift().el.remove();
     return card;
   }
 
-  function message(s, p) {
-    if (typeof p.messageId !== "string" || typeof p.text !== "string") return false;
-    var card = cardFor(s, p.messageId);
-    // The last batch of a message can be empty: it makes no card.
-    if (!card && p.text === "") return false;
-    if (!card) card = newCard(s, p.messageId);
-    card.text = tail(joined(card.text, p.text));
-    // An empty line at the start or the end is not drawn.
-    card.textEl.textContent = card.text.trim();
-    if (p.final === true) card.done = true;
-    return true;
+  // Puts a batch on every Stage that shows this tab, and gives those tabs.
+  function message(from, p) {
+    if (typeof p.messageId !== "string" || typeof p.text !== "string") return [];
+    return listeners(from).filter(function (tab) {
+      var s = tab.stage;
+      var card = cardFor(s, from, p.messageId);
+      // The last batch of a message can be empty: it makes no card.
+      if (!card && p.text === "") return false;
+      if (!card) card = newCard(s, from, p.messageId);
+      card.text = tail(joined(card.text, p.text));
+      // An empty line at the start or the end is not drawn.
+      card.textEl.textContent = card.text.trim();
+      if (p.final === true) card.done = true;
+      return true;
+    });
   }
 
   // ---- The work rail.
@@ -271,19 +371,27 @@
       return;
     }
     if (p.event === "stop") {
-      // The reply ended: no card is still written and no call still runs.
-      s.cards.forEach(function (c) {
-        c.done = true;
+      // The reply ended: no card of this tab is still written, on any Stage,
+      // and no call still runs.
+      withAll(tab).forEach(function (other) {
+        other.stage.cards.forEach(function (c) {
+          if (c.from === tab) c.done = true;
+        });
       });
       s.cells.forEach(function (c) {
         c.done = true;
       });
       // A stop alone brings no Stage to a tab that showed none.
-      if (!s.seen) return;
-    } else if (p.event === "message" ? !message(s, p) : !tool(s, p)) return;
-    s.last = Date.now();
-    s.seen = true;
-    paint(tab);
+      if (s.seen) s.last = Date.now();
+      paintAll();
+      return;
+    }
+    var shown = p.event === "message" ? message(tab, p) : tool(s, p) ? [tab] : [];
+    shown.forEach(function (other) {
+      other.stage.last = Date.now();
+      other.stage.seen = true;
+      paint(other);
+    });
   }
 
   function paint(tab) {
@@ -294,12 +402,24 @@
     s.layer.classList.toggle("idle", Date.now() - s.last >= STAND_BY_MS);
     paintRail(s);
     paintFrame(s);
+    var now = Date.now();
     var newest = s.cards.length - 1;
     s.cards.forEach(function (c, i) {
+      // The role is the speaker's own, as it is now. A role that is not in
+      // the list has no shape and no name.
+      var role = roleOf(c.from);
+      var named = role !== null && role !== "unknown";
+      c.el.classList.toggle("cast", role !== null);
+      Object.keys(ROLES).forEach(function (id) {
+        c.el.classList.toggle("r-" + id, role === id);
+      });
+      c.el.classList.toggle("named", named);
+      c.el.classList.toggle("intro", named && now < c.introUntil);
+      c.nameEl.textContent = named ? ROLES[role] : "";
       c.el.classList.toggle("now", i === newest);
       c.el.classList.toggle("live", i === newest && !c.done);
       // A text higher than its card shows its end, under a fade at the top.
-      c.el.classList.toggle("long", c.textEl.scrollHeight > c.el.clientHeight + 1);
+      c.el.classList.toggle("long", c.textEl.scrollHeight > c.bodyEl.clientHeight + 1);
     });
   }
 
@@ -331,6 +451,9 @@
     card: card,
     mode: mode,
     flip: flip,
+    roles: roles,
+    roleName: roleName,
+    cast: cast,
     // For a check of the page.
     state: function () {
       return { onAir: onAir, wanted: wanted, tabs: all.length };

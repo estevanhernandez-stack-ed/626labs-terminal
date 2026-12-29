@@ -92,24 +92,42 @@ mod tests {
         }
     }
 
-    /// Four items. Copy needs a selection. Clear is off while a program
-    /// draws the whole screen: that screen is the program's.
+    /// The fixed items. Copy needs a selection. Clear is off while a program
+    /// draws the whole screen: that screen is the program's. "Role" opens
+    /// the second menu (the Stage's cast), and it holds no word of a program:
+    /// the name after it is from the fixed list of `ui/stage.js`.
     #[test]
-    fn the_menu_has_four_items() {
+    fn the_menu_has_its_fixed_items_and_the_role_menu() {
         let js = packed(include_str!("../ui/main.js"));
         for item in [
             "{label:\"Copy\",key:\"Ctrl+Shift+C\",enabled:term.hasSelection(),run:function(){copySelection(term);},}",
             "{label:\"Paste\",key:\"Ctrl+V\",enabled:mousePaste(tab),run:function(){pasteKey(tab);},}",
             "{label:\"Selectall\",key:\"\",enabled:true,run:function(){term.selectAll();},}",
             "{label:\"Clear\",key:\"\",enabled:term.buffer.active.type!==\"alternate\",run:function(){term.clear();},}",
+            "{label:\"Role:\"+window.Stage.roleName(tab),key:\"\",enabled:true,run:function(){roleMenu(tab,x,y);},}",
+            // The second menu: the list's roles, then the way back to none.
+            "varitems=window.Stage.roles().map(function(role){return{label:role.name,key:tab.role===role.id?\"On\":\"\",enabled:true,run:function(){showNotice(window.Stage.cast(tab,role.id));},};});",
+            "items.push({label:\"Norole\",key:tab.role?\"\":\"On\",enabled:true,run:function(){showNotice(window.Stage.cast(tab,null));},});",
         ] {
             assert!(js.contains(item), "{item}");
         }
-        assert_eq!(js.matches("label:\"").count(), 4);
+        // Copy, Paste, Select all, Clear, Role, and "No role" of the second
+        // menu. The broadcast item's label is one of two fixed texts.
+        assert_eq!(js.matches("label:\"").count(), 6);
+        assert_eq!(js.matches("label:").count(), 8);
+        // A role is set in one place, with a value of the list or null.
+        assert_eq!(js.matches("window.Stage.cast(").count(), 2);
+        assert_eq!(js.matches("roleMenu(").count(), 2);
+        // The window script reads a tab's role and never writes it.
+        assert_eq!(js.matches(".role=").count(), js.matches(".role===").count());
         // The focus goes back to the shell, but never past a waiting bar.
-        assert!(js.contains(
-            "function(){if(active===tab&&!tab.closed&&!(tab.bar&&tab.bar.pending))term.focus();}"
-        ));
+        assert_eq!(
+            js.matches(
+                "function(){if(active===tab&&!tab.closed&&!(tab.bar&&tab.bar.pending))term.focus();}"
+            )
+            .count(),
+            2
+        );
     }
 
     /// The menu closes before the item runs, so a copy finds the focus in

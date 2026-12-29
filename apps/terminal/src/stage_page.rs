@@ -64,9 +64,10 @@ fn a_card_is_text_and_never_markup() {
     }
     let js = packed(STAGE);
     // The places that set words: the fixed word, the two clears, a card,
-    // on the rail a word of the fixed table and the count, and the word of
-    // the state frame from its table.
-    assert_eq!(js.matches(".textContent=").count(), 7);
+    // on the rail a word of the fixed table and the count, the word of the
+    // state frame from its table, and a role's name from its table.
+    assert_eq!(js.matches(".textContent=").count(), 8);
+    assert!(js.contains("c.nameEl.textContent=named?ROLES[role]:\"\";"));
     assert!(js.contains("if(s.state!==null)s.stateEl.textContent=STATES[s.state];"));
     assert!(js.contains("s.cellsEl.textContent=\"\";"));
     assert!(js.contains("if(running!==null)s.wordEl.textContent=wordOf(running.kind);"));
@@ -112,7 +113,10 @@ fn a_tab_gets_its_stage_with_its_first_card_and_says_stand_by_after_5_minutes() 
     assert!(js.contains("varup=onAir&&wanted&&s.seen;s.layer.classList.toggle(\"up\",up);"));
     assert!(js.contains("varSTAND_BY_MS=5*60*1000;"));
     assert!(js.contains("s.layer.classList.toggle(\"idle\",Date.now()-s.last>=STAND_BY_MS);"));
-    assert!(js.contains("s.last=Date.now();s.seen=true;paint(tab);"));
+    assert!(js.contains(
+        "shown.forEach(function(other){other.stage.last=Date.now();other.stage.seen=true;paint(other);});"
+    ));
+    assert_eq!(js.matches(".seen=true").count(), 1);
     // What a tab keeps is small.
     assert!(js.contains("varKEEP=3;"));
     assert!(js.contains("varMAX_CHARS=6000;"));
@@ -242,7 +246,7 @@ fn the_stage_keeps_the_rules_of_a_stream() {
     assert!(css.contains("width:56px;height:5px;"));
     // With reduced motion a card only fades, and nothing pulses.
     assert!(css.contains(
-        "@media(prefers-reduced-motion:reduce){.stage-card{animation-name:stage-fade;}.stage-card.live::after{animation:none;}.stage.s-human.stage-state{animation:none;}}"
+        "@media(prefers-reduced-motion:reduce){.stage-card{animation-name:stage-fade;}.stage-card.live::after{animation:none;}.stage.s-human.stage-state{animation:none;}.stage-name{transition:none;}.stage-card.intro.stage-name{font-size:26px;}}"
     ));
     assert!(css.contains("@keyframesstage-fade{from{opacity:0;}}"));
 }
@@ -281,9 +285,9 @@ fn the_rail_draws_a_kind_from_a_fixed_table_and_nothing_else_of_a_call() {
     // The one class that comes from an event is that fixed kind.
     assert!(js.contains("varkind=kindOf(p);varnode=el(\"div\",\"stage-cellk-\"+kind);"));
     assert_eq!(js.matches("p.kind").count(), 2);
-    // Thirteen elements are made, and one class of them holds a kind.
-    assert_eq!(js.matches("el(\"div\",").count(), 13);
-    assert_eq!(js.matches("el(\"div\",\"stage").count(), 13);
+    // Seventeen elements are made, and one class of them holds a kind.
+    assert_eq!(js.matches("el(\"div\",").count(), 17);
+    assert_eq!(js.matches("el(\"div\",\"stage").count(), 17);
     // No command, no path, no name of a tool: the script reads these fields
     // of an event and no other.
     assert_eq!(
@@ -413,5 +417,108 @@ fn the_window_counts_a_tab_s_bells_and_a_touch_sees_them() {
         touched.find("tab.seenRings=tab.rings;").unwrap()
             < touched.find("if(tab.mark===null)return;").unwrap()
     );
-    assert!(main.contains("attnSeq:0,rings:0,seenRings:0,};"));
+    assert!(main.contains("attnSeq:0,rings:0,seenRings:0,role:null,"));
+}
+
+/// The role is the tab's, as a person set it in the tab menu. No event and
+/// no drop can carry one: the script reads no such field, and no Rust type
+/// of the Stage has one.
+#[test]
+fn the_role_comes_from_the_tab_and_never_from_a_drop_s_text() {
+    let js = packed(STAGE);
+    assert!(js.contains(
+        "functionroleOf(tab){varrole=tab.role;if(typeofrole!==\"string\"||role===\"\")returnnull;returnObject.prototype.hasOwnProperty.call(ROLES,role)?role:\"unknown\";}"
+    ));
+    assert!(!fields_read().iter().any(|f| f.contains("role")));
+    assert!(!js.contains("p.role") && !js.contains("p[\""));
+    // One writer of a tab's role, and it takes a name of the list or none.
+    assert_eq!(js.matches(".role=").count(), 1);
+    assert_eq!(js.matches(".role==").count(), 0);
+    assert!(js.contains(
+        "functioncast(tab,id){varknown=Object.prototype.hasOwnProperty.call(ROLES,id);tab.role=known?id:null;//"
+    ));
+    // A card keeps its tab, and the role is read from that tab at each paint.
+    assert!(js.contains("varrole=roleOf(c.from);"));
+    assert_eq!(js.matches("roleOf(").count(), 4);
+    for (name, source) in [
+        ("stage_hook.rs", include_str!("stage_hook.rs")),
+        ("stage_inbox.rs", include_str!("stage_inbox.rs")),
+        ("stage_rail.rs", include_str!("stage_rail.rs")),
+        ("stage_frame.rs", include_str!("stage_frame.rs")),
+        ("stage.rs", include_str!("stage.rs")),
+    ] {
+        assert!(!source.to_lowercase().contains("role"), "{name}");
+    }
+    // The window's listener passes the tab of the event's number.
+    assert!(page().contains("window.Stage.card(byId(p.tab),p);"));
+}
+
+#[test]
+fn a_tab_behind_shows_its_cards_on_other_tabs_only_with_a_role() {
+    let js = packed(STAGE);
+    assert!(js.contains("functionlisteners(from){returnroleOf(from)===null?[from]:withAll(from);}"));
+    assert!(js.contains("returnlisteners(from).filter(function(tab){vars=tab.stage;varcard=cardFor(s,from,p.messageId);"));
+    // Two tabs can send the same message id: a card is its tab's.
+    assert!(js.contains("if(s.cards[i].from===from&&s.cards[i].id===id)returns.cards[i];"));
+    // A stop ends only the cards of its own tab.
+    assert!(js.contains("other.stage.cards.forEach(function(c){if(c.from===tab)c.done=true;});"));
+    // A tab that loses its role takes its cards off the other tabs.
+    assert!(js.contains(
+        "if(!known){all.forEach(function(other){if(other===tab)return;other.stage.cards=other.stage.cards.filter(function(c){if(c.from!==tab)returntrue;c.el.remove();returnfalse;});});}"
+    ));
+    // The work rail and the state frame stay the tab's own.
+    assert!(js.contains("varshown=p.event===\"message\"?message(tab,p):tool(s,p)?[tab]:[];"));
+}
+
+#[test]
+fn a_role_has_a_colour_a_shape_and_a_name_and_an_unknown_one_is_grey() {
+    let js = packed(STAGE);
+    assert!(js.contains("varROLES={booth:\"Booth\",driver:\"Driver\",builder:\"Builder\",};"));
+    assert!(js.contains(
+        "varnamed=role!==null&&role!==\"unknown\";c.el.classList.toggle(\"cast\",role!==null);Object.keys(ROLES).forEach(function(id){c.el.classList.toggle(\"r-\"+id,role===id);});c.el.classList.toggle(\"named\",named);"
+    ));
+    assert!(js.contains("c.nameEl.textContent=named?ROLES[role]:\"\";"));
+    let css = packed(CSS);
+    // Grey with no shape and no name, unless the role is of the list.
+    assert!(css.contains(".stage-card.cast{--role:#7f8ea3;"));
+    assert!(css.contains(".stage-who{flex:00auto;display:none;"));
+    assert!(css.contains(".stage-card.named.stage-who{display:flex;}"));
+    for (role, colour) in [
+        ("booth", "var(--cyan)"),
+        ("driver", "#2ee6c9"),
+        ("builder", "var(--magenta)"),
+    ] {
+        assert!(
+            css.contains(&format!(".stage-card.r-{role}{{--role:{colour};}}")),
+            "{role}"
+        );
+        // Its own shape, so the roles differ without colour.
+        assert_eq!(
+            css.matches(&format!(
+                ".stage-card.r-{role}.stage-mark{{clip-path:polygon("
+            ))
+            .count(),
+            1,
+            "{role}"
+        );
+    }
+    let shapes: Vec<&str> = css
+        .match_indices(".stage-mark{clip-path:polygon(")
+        .map(|(at, _)| &css[at..at + css[at..].find('}').unwrap()])
+        .collect();
+    assert_eq!(shapes.len(), 3);
+    assert!(shapes[0] != shapes[1] && shapes[1] != shapes[2] && shapes[0] != shapes[2]);
+}
+
+#[test]
+fn the_name_of_a_new_speaker_shows_large_for_5_s() {
+    let js = packed(STAGE);
+    assert!(js.contains("varINTRO_MS=5000;"));
+    assert!(js.contains("varbefore=s.cards[s.cards.length-1];"));
+    assert!(js.contains("introUntil:!before||before.from!==from?Date.now()+INTRO_MS:0,"));
+    assert!(js.contains("c.el.classList.toggle(\"intro\",named&&now<c.introUntil);"));
+    let css = packed(CSS);
+    assert!(css.contains(".stage-card.intro.stage-who{background:var(--role);color:var(--bg-0);}"));
+    assert!(css.contains(".stage-card.intro.stage-name{font-size:34px;}"));
+    assert!(css.contains(".stage-name{transition:font-size900msease;}"));
 }
