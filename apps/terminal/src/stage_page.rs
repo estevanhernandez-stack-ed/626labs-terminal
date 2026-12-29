@@ -63,8 +63,12 @@ fn a_card_is_text_and_never_markup() {
         assert!(!STAGE.contains(word), "{word}");
     }
     let js = packed(STAGE);
-    // The three places that set words: the fixed word, the clear, a card.
-    assert_eq!(js.matches(".textContent=").count(), 3);
+    // The places that set words: the fixed word, the two clears, a card,
+    // and on the rail a word of the fixed table and the count.
+    assert_eq!(js.matches(".textContent=").count(), 6);
+    assert!(js.contains("s.cellsEl.textContent=\"\";"));
+    assert!(js.contains("if(running!==null)s.wordEl.textContent=wordOf(running.kind);"));
+    assert!(js.contains("s.moreEl.textContent=s.more>0?\"+\"+s.more:\"\";"));
     assert!(js.contains("idle.textContent=\"Standby\";"));
     assert!(js.contains("s.cardsEl.textContent=\"\";"));
     assert!(js.contains("card.textEl.textContent=card.text.trim();"));
@@ -92,7 +96,7 @@ fn off_air_nothing_is_kept_or_drawn() {
         js.contains("functionmode(on){onAir=on===true;if(!onAir)all.forEach(forget);paintAll();}")
     );
     assert!(js.contains(
-        "functionforget(tab){vars=tab.stage;s.cards=[];s.cardsEl.textContent=\"\";s.last=0;s.seen=false;}"
+        "functionforget(tab){vars=tab.stage;s.cards=[];s.cardsEl.textContent=\"\";s.last=0;s.seen=false;s.cells=[];s.cellsEl.textContent=\"\";s.more=0;s.moreFailed=false;}"
     ));
     // The page tells the Stage of each change of the mode, once.
     let main = page();
@@ -239,4 +243,98 @@ fn the_stage_keeps_the_rules_of_a_stream() {
         "@media(prefers-reduced-motion:reduce){.stage-card{animation-name:stage-fade;}.stage-card.live::after{animation:none;}}"
     ));
     assert!(css.contains("@keyframesstage-fade{from{opacity:0;}}"));
+}
+
+/// The fields of an event that the script reads: each `p.<name>`.
+fn fields_read() -> Vec<String> {
+    let bytes = STAGE.as_bytes();
+    let mut found: Vec<String> = STAGE
+        .match_indices("p.")
+        .filter(|(at, _)| {
+            *at == 0 || !(bytes[at - 1].is_ascii_alphanumeric() || b"_$.".contains(&bytes[at - 1]))
+        })
+        .map(|(at, _)| {
+            STAGE[at + 2..]
+                .chars()
+                .take_while(char::is_ascii_alphanumeric)
+                .collect()
+        })
+        .collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
+#[test]
+fn the_rail_draws_a_kind_from_a_fixed_table_and_nothing_else_of_a_call() {
+    let js = packed(STAGE);
+    assert!(js.contains(
+        "varWORDS={read:\"Reading\",write:\"Writing\",run:\"Running\",web:\"Ontheweb\",agent:\"Agentatwork\",};"
+    ));
+    // A kind that is not in the table is "other", and reads "Working".
+    assert!(js.contains(
+        "functionkindOf(p){returnObject.prototype.hasOwnProperty.call(WORDS,p.kind)?p.kind:\"other\";}"
+    ));
+    assert!(js.contains("functionwordOf(kind){returnkind===\"other\"?\"Working\":WORDS[kind];}"));
+    // The one class that comes from an event is that fixed kind.
+    assert!(js.contains("varkind=kindOf(p);varnode=el(\"div\",\"stage-cellk-\"+kind);"));
+    assert_eq!(js.matches("p.kind").count(), 2);
+    // Eleven elements are made, and one class of them holds a kind.
+    assert_eq!(js.matches("el(\"div\",").count(), 11);
+    assert_eq!(js.matches("el(\"div\",\"stage").count(), 11);
+    // No command, no path, no name of a tool: the script reads these fields
+    // of an event and no other.
+    assert_eq!(
+        fields_read(),
+        [
+            "count",
+            "event",
+            "final",
+            "kind",
+            "messageId",
+            "text",
+            "toolUseId"
+        ]
+    );
+    // The style sheet has a shape for each kind of the table, and for "other".
+    let css = packed(CSS);
+    for kind in ["read", "write", "run", "web", "agent", "other"] {
+        assert_eq!(
+            css.matches(&format!(".stage-cell.k-{kind}{{")).count(),
+            1,
+            "{kind}"
+        );
+    }
+}
+
+#[test]
+fn a_cell_dims_when_its_call_ends_and_a_failed_call_turns_magenta() {
+    let js = packed(STAGE);
+    assert!(js.contains(
+        "c.el.classList.toggle(\"done\",c.done&&!c.failed);c.el.classList.toggle(\"failed\",c.failed);"
+    ));
+    // A failed call with no cell of its own marks the count.
+    assert!(js.contains("}elseif(failed){s.moreFailed=s.more>0;}"));
+    // A stop ends every call that still runs.
+    assert!(js.contains("s.cells.forEach(function(c){c.done=true;});"));
+    let css = packed(CSS);
+    // To 35%, in 1.2 s: within 2 s, and not faster than 600 ms.
+    assert!(css.contains(".stage-cell.done{opacity:0.35;}"));
+    assert!(css.contains("transition:opacity1200msease,color700msease;"));
+    assert!(css.contains(".stage-cell.failed{color:var(--magenta);}"));
+    assert!(css.contains(".stage-more.failed{color:var(--magenta);}"));
+}
+
+#[test]
+fn the_rail_keeps_a_few_cells_and_the_pace_is_rust_s() {
+    let js = packed(STAGE);
+    assert!(js.contains("varMAX_CELLS=8;"));
+    assert!(js.contains("while(s.cells.length>MAX_CELLS)s.cells.shift().el.remove();"));
+    assert!(js.contains(
+        "if(typeofp.count!==\"number\"||!(p.count>=1))returnfalse;s.more=Math.min(Math.floor(p.count),MAX_MORE);"
+    ));
+    // One new cell in 800 ms for a tab; the tests are in `stage_rail.rs`.
+    let rail = packed(include_str!("stage_rail.rs"));
+    assert!(rail.contains("pubconstEVERY:Duration=Duration::from_millis(800);"));
+    assert!(rail.contains("ifnow.saturating_duration_since(tab.cell)>=EVERY{"));
 }

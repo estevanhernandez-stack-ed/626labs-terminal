@@ -142,6 +142,26 @@ body.broadcast .on-air { display: inline-block; }
 .stage-idle { display: none; margin: auto; padding-bottom: 14px; border-bottom: 5px solid var(--cyan); font-size: 64px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--fg-2); animation: stage-fade 900ms ease backwards; }
 .stage.idle .stage-cards { display: none; }
 .stage.idle .stage-idle { display: block; }
+/* The work rail: one cell for each tool call, a shape for its kind. A cell
+   dims to 35% when its call ends, in 1.2s. A failed call turns magenta and
+   stays bright. The word is of the call that runs now. */
+.stage-rail { flex: 0 0 auto; display: none; align-items: center; gap: 14px; min-height: 64px; margin-bottom: 16px; padding: 0 6px 12px 10px; border-bottom: 3px solid #22364d; color: var(--cyan); }
+.stage-rail.has { display: flex; }
+.stage.idle .stage-rail { display: none; }
+.stage-word { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 28px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--fg-1); transition: color 900ms ease; }
+.stage-rail.rest .stage-word { color: transparent; }
+.stage-cells { flex: 0 0 auto; display: flex; align-items: center; gap: 12px; }
+.stage-cell { flex: 0 0 auto; width: 36px; height: 36px; background: currentColor; transition: opacity 1200ms ease, color 700ms ease; animation: stage-fade 700ms ease backwards; }
+.stage-cell.done { opacity: 0.35; }
+.stage-cell.failed { color: var(--magenta); }
+.stage-cell.k-read { background: none; border: 7px solid currentColor; border-radius: 50%; }
+.stage-cell.k-write { border-radius: 7px; }
+.stage-cell.k-run { clip-path: polygon(10% 2%, 98% 50%, 10% 98%); }
+.stage-cell.k-web { clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
+.stage-cell.k-agent { clip-path: polygon(34% 0, 66% 0, 66% 34%, 100% 34%, 100% 66%, 66% 66%, 66% 100%, 34% 100%, 34% 66%, 0 66%, 0 34%, 34% 34%); }
+.stage-cell.k-other { height: 12px; border-radius: 6px; }
+.stage-more { flex: 0 0 auto; font-size: 26px; font-weight: 700; color: var(--fg-2); transition: color 700ms ease; }
+.stage-more.failed { color: var(--magenta); }
 @keyframes stage-in { from { opacity: 0; transform: translateY(20px); } }
 @keyframes stage-fade { from { opacity: 0; } }
 @keyframes stage-live { from { opacity: 0.35; } to { opacity: 1; } }
