@@ -49,6 +49,8 @@ struct Tab {
 pub struct Sessions {
     next: Mutex<u32>,
     tabs: Mutex<HashMap<u32, Tab>>,
+    /// Each tab's stage token and the hook settings file (`stage.rs`).
+    pub(crate) stage: crate::stage::Stage,
     /// The start files of each result tab, kept while its shell lives.
     #[cfg(unix)]
     inits: Mutex<HashMap<u32, crate::shell_report::unix::InitDir>>,
@@ -435,6 +437,13 @@ fn tab_command(
     on_air: bool,
 ) -> CommandBuilder {
     let mut cmd = shell_command(shell, dir, args, env);
+    // The stage names are this tab's own or none: one from the Terminal's own
+    // start is taken away (`stage.rs`).
+    for name in [crate::stage::TOKEN_VAR, crate::stage::SETTINGS_VAR] {
+        if !env.iter().any(|(n, _)| n == name) {
+            cmd.env_remove(name);
+        }
+    }
     if on_air {
         cmd.env(ON_AIR, "1");
         cmd.env(HIDE_CWD, "1");
@@ -606,6 +615,8 @@ impl Sessions {
         };
         let mut set = crate::mdv::env_here(id);
         set.extend_from_slice(env);
+        // The stage hook's token, and its settings file (`stage.rs`).
+        set.extend(self.stage.tab_env(id));
         // Read once: the tab keeps what it started with.
         let mode = app.state::<crate::broadcast::Broadcast>().inner().clone();
         let on_air = mode.is_on();
@@ -629,7 +640,10 @@ impl Sessions {
             (args, short)
         };
         let cmd = tab_command(&shell, &dir, &args, &set, on_air);
-        let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
+        let child = pair.slave.spawn_command(cmd).map_err(|e| {
+            self.stage.tokens.forget(id);
+            e.to_string()
+        })?;
         drop(pair.slave);
         let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
         let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
@@ -662,6 +676,7 @@ impl Sessions {
                         drop(tabs);
                         #[cfg(unix)]
                         sessions.forget_init(id);
+                        sessions.stage.tokens.forget(id);
                         let _ = watcher.emit("pty-exit", Exited { id });
                         break;
                     }
@@ -724,6 +739,7 @@ impl Sessions {
         if let Ok(mut tabs) = self.tabs.lock() {
             end_tabs(tabs.remove(&id));
         }
+        self.stage.tokens.forget(id);
         #[cfg(unix)]
         self.forget_init(id);
     }
@@ -740,6 +756,7 @@ impl Sessions {
         if let Ok(mut tabs) = self.tabs.lock() {
             end_tabs(tabs.drain().map(|(_, tab)| tab));
         }
+        self.stage.tokens.forget_all();
         #[cfg(unix)]
         if let Ok(mut inits) = self.inits.lock() {
             inits.clear();
@@ -1008,6 +1025,68 @@ mod tests {
         assert!(cmd.get_env("CLAUDE_CODE_HIDE_CWD") == theirs.get_env("CLAUDE_CODE_HIDE_CWD"));
         for shell in ["pwsh.exe", "powershell.exe", "cmd.exe", "zsh", "bash"] {
             assert!(tab_args(Path::new(shell), &[], false).is_empty(), "{shell}");
+        }
+    }
+
+    /// On air or not, a tab gets its own stage token and, when the file was
+    /// written, the path of the hook settings.
+    #[test]
+    fn a_tab_gets_its_stage_token_and_the_settings_path() {
+        let profile = std::env::temp_dir().join(format!("626-pty-stage-{}", std::process::id()));
+        std::fs::create_dir_all(&profile).unwrap();
+        let stage = crate::stage::Stage::default();
+        stage.start(Some(&profile), Some(&profile.join("terminal.exe")));
+        let env = stage.tab_env(7);
+        for on_air in [true, false] {
+            let cmd = tab_command(
+                Path::new("cmd.exe"),
+                &std::env::temp_dir(),
+                &[],
+                &env,
+                on_air,
+            );
+            let get = |name: &str| cmd.get_env(name).and_then(|v| v.to_str());
+            assert!(get("LABS_STAGE_TOKEN").is_some_and(|t| stage.tokens.check(7, t)));
+            assert!(
+                get("LABS_STAGE_SETTINGS").is_some_and(|p| Path::new(p).ends_with("hooks.json"))
+            );
+        }
+        let _ = std::fs::remove_dir_all(&profile);
+    }
+
+    /// A tab that is given neither has neither, whatever the Terminal's own
+    /// start had.
+    #[test]
+    fn a_tab_inherits_no_stage_name() {
+        let cmd = tab_command(Path::new("cmd.exe"), &std::env::temp_dir(), &[], &[], false);
+        assert!(cmd.get_env("LABS_STAGE_TOKEN").is_none());
+        assert!(cmd.get_env("LABS_STAGE_SETTINGS").is_none());
+    }
+
+    /// A tab whose shell is killed has no token any more.
+    #[test]
+    fn a_killed_tab_s_token_is_forgotten() {
+        let sessions = Sessions::default();
+        let one = sessions.stage.tokens.issue(1);
+        let two = sessions.stage.tokens.issue(2);
+        sessions.kill(1);
+        assert!(!sessions.stage.tokens.check(1, &one));
+        assert!(sessions.stage.tokens.check(2, &two));
+        sessions.kill_all();
+        assert!(!sessions.stage.tokens.check(2, &two));
+    }
+
+    /// The shell that ends by itself, and one that could not start.
+    #[test]
+    fn a_tab_with_no_shell_keeps_no_token() {
+        let source = include_str!("pty.rs");
+        let source = source.split("mod tests {").next().unwrap();
+        let packed: String = source.split_whitespace().collect();
+        for once in [
+            "sessions.stage.tokens.forget(id);let_=watcher.emit(\"pty-exit\",Exited{id});",
+            "spawn_command(cmd).map_err(|e|{self.stage.tokens.forget(id);e.to_string()})?;",
+        ] {
+            assert_eq!(packed.matches(once).count(), 1, "{once}");
         }
     }
 

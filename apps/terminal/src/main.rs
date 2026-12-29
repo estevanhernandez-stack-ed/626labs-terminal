@@ -40,6 +40,8 @@ mod shell_report;
 mod smoke;
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod smoke_mac;
+mod stage;
+mod stage_hook;
 mod tabmenu;
 mod title;
 mod vendor;
@@ -900,6 +902,14 @@ fn stage_tally(
 
 fn main() {
     let _ = dll::limit();
+    // A Claude Code hook: no window and no Tauri code (`stage_hook.rs`).
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == stage_hook::FLAG)
+    {
+        stage_hook::run();
+        return;
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     // A restart after an update, or the first run after an install.
     #[cfg(target_os = "macos")]
@@ -936,6 +946,12 @@ fn main() {
             resume::Resumes::none()
         })
         .setup(|app| {
+            // Before the first tab: a tab is told of the file only when this
+            // run wrote it (`stage.rs`).
+            app.state::<Sessions>().stage.start(
+                profile_folder().as_deref(),
+                std::env::current_exe().ok().as_deref(),
+            );
             // The one window. On air it opens without taking the keyboard.
             front::open_main(app)?;
             // The link waits for `ui_ready`; this starts it anyway after 15 s.

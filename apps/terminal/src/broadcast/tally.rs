@@ -16,13 +16,11 @@
 //! number ([`Front`]); the word comes from [`State`], a fixed list; `onAir`
 //! and `at` come from Rust.
 
+use super::stage_dir::{self, FOLDER};
 use serde::Serialize;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// The parts of the folder under the profile folder.
-const FOLDER: [&str; 3] = [".626labs", "terminal", "stage"];
 pub const FILE: &str = "state.json";
 
 /// What the tab in front does: the only words the file can hold.
@@ -121,58 +119,12 @@ pub fn path_in(profile: &Path) -> PathBuf {
         .join(FILE)
 }
 
-fn refused() -> std::io::Error {
-    std::io::ErrorKind::InvalidInput.into()
-}
-
 /// A temp file in the same folder, then one rename. No part under the profile
-/// folder and not the file may be a link (a junction is one): each folder is
-/// checked before the next is made. On Unix the folders are 0700 (`.626labs`
-/// keeps its mode) and the file 0600.
+/// folder and not the file may be a link: see `stage_dir.rs`.
 fn write(profile: &Path, tally: &Tally) -> std::io::Result<()> {
-    let mut folder = profile.to_path_buf();
-    for (depth, part) in FOLDER.iter().enumerate() {
-        folder.push(part);
-        match std::fs::create_dir(&folder) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
-        }
-        if !std::fs::symlink_metadata(&folder)?.is_dir() {
-            return Err(refused());
-        }
-        #[cfg(unix)]
-        if depth > 0 {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))?;
-        }
-        #[cfg(not(unix))]
-        let _ = depth;
-    }
-    let file = path_in(profile);
-    if std::fs::symlink_metadata(&file).is_ok_and(|m| !m.is_file()) {
-        return Err(refused());
-    }
+    let folder = stage_dir::make(profile, &FOLDER)?;
     let temp = folder.join(format!("{FILE}.{}.626tmp", std::process::id()));
-    // One left by a crash. A link here is removed, not followed.
-    let _ = std::fs::remove_file(&temp);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
-    let mut new = options.open(&temp)?;
-    let written = serde_json::to_vec(tally)
-        .map_err(std::io::Error::from)
-        .and_then(|bytes| new.write_all(&bytes));
-    drop(new);
-    let done = written.and_then(|()| std::fs::rename(&temp, &file));
-    if done.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-    done
+    stage_dir::put(&path_in(profile), &temp, &serde_json::to_vec(tally)?)
 }
 
 #[cfg(test)]

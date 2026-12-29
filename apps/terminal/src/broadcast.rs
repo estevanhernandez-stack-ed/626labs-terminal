@@ -6,6 +6,7 @@
 //! - `stream` is the filter over a tab's output, chunk by chunk.
 //! - `file` is `broadcast.json`: the stored switch and the aliases.
 //! - `tally` is `stage\state.json`: what the tab in front does, on air.
+//! - `stage_dir` is the `stage` folder, for the tally file and the stage hook.
 //! - `replay` (tests only) measures what a full-screen program's repaint
 //!   can get past the stream filter.
 //! - [`pump`] (here) runs a tab's output through its filter before the
@@ -20,6 +21,7 @@ pub mod mask;
 // The measurement of the stream filter's gap: tests and a harness only.
 #[cfg(test)]
 mod replay;
+pub mod stage_dir;
 pub mod stream;
 pub mod tally;
 
