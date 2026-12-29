@@ -184,6 +184,21 @@ body.broadcast .on-air { display: inline-block; }
 .stage-card.r-host .stage-mark { clip-path: polygon(25% 3%, 75% 3%, 100% 50%, 75% 97%, 25% 97%, 0 50%); }
 .stage-card.r-driver .stage-mark { clip-path: polygon(0 0, 52% 0, 100% 50%, 52% 100%, 0 100%, 48% 50%); }
 .stage-card.r-builder .stage-mark { clip-path: polygon(0 0, 38% 0, 38% 20%, 20% 20%, 20% 80%, 38% 80%, 38% 100%, 0 100%, 0 0, 62% 0, 62% 20%, 80% 20%, 80% 80%, 62% 80%, 62% 100%, 100% 100%, 100% 0, 62% 0); }
+/* The pictures of the person's pack (broadcast/pack.rs), drawn on canvases
+   from bytes that Rust checked. The Stage's picture has a box between the
+   rail and the cards. Two canvases take turns in it, so one picture fades
+   out while the next fades in, in 900ms: a picture is the brightest thing
+   on the Stage, and no change of brightness is faster than 600ms. A face
+   stands in the place of a role's shape, in a ring of the role's colour. */
+.stage-shot { flex: 0 0 auto; position: relative; height: 0; overflow: hidden; transition: opacity 600ms ease; }
+.stage.pictured .stage-shot { height: 42%; margin-bottom: 16px; }
+.stage.aside .stage-shot { opacity: 0; }
+.stage-shot-pic { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0; transition: opacity 900ms ease; }
+.stage-shot-pic.on { opacity: 1; }
+.stage-face { display: none; width: 100%; height: 100%; }
+.stage-card.faced .stage-face { display: block; }
+.stage-card.cast.faced .stage-mark { box-sizing: border-box; width: 44px; height: 44px; clip-path: none; background: none; border: 3px solid currentColor; border-radius: 50%; overflow: hidden; }
+.stage-card.cast.faced:not(.now) .stage-mark { width: 36px; height: 36px; }
 .stage-card.intro .stage-who { background: var(--role); color: var(--bg-0); }
 .stage-card.intro .stage-name { font-size: 34px; }
 .stage-idle { display: none; margin: auto; padding-bottom: 14px; border-bottom: 5px solid var(--cyan); font-size: 64px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--fg-2); transition: opacity 600ms ease; animation: stage-fade 900ms ease backwards; }

@@ -86,6 +86,29 @@
   var NAME = /^[A-Za-z0-9](?:[A-Za-z0-9 ]{0,14}[A-Za-z0-9])?$/;
   var TWO = "host";
   var given = {};
+  // The picture pack: pictures that the person put in a folder
+  // (broadcast/pack.rs). The page has the names only. `reader` is the one
+  // call that gives a picture's bytes, and main.js hands it over.
+  var PICTURE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
+  var MAX_PACK = 64;
+  // A line that shows a picture: "[picture: name]", alone on its line. Only
+  // a line of a tab with this role counts.
+  var SHOW = /^\s*\[picture:\s*([A-Za-z0-9][A-Za-z0-9 -]{0,31})\]\s*$/i;
+  var SHOWS = "host";
+  // The types that Rust lets through, by a file's first byte.
+  var TYPES = { 137: "image/png", 255: "image/jpeg", 82: "image/webp" };
+  // A read picture is kept with this many pixels a side at most, and this
+  // many are kept.
+  var KEPT_SIDE = 1280;
+  var MAX_KEPT = 12;
+  // A face on a card is a square of this many pixels.
+  var FACE = 96;
+  // The Stage's picture comes and goes in this time.
+  var SHOT_MS = 900;
+  var packed = {};
+  var reader = null;
+  var kept = {};
+  var order = [];
   // How long the name of a new speaker shows large.
   var INTRO_MS = 5000;
   // How long after a key or a click the Stage stays aside for the person.
@@ -133,6 +156,12 @@
     rail.appendChild(cells);
     rail.appendChild(more);
     layer.appendChild(rail);
+    // The Stage's picture: two canvases that take turns.
+    var box = el("div", "stage-shot");
+    var shots = [el("canvas", "stage-shot-pic"), el("canvas", "stage-shot-pic")];
+    box.appendChild(shots[0]);
+    box.appendChild(shots[1]);
+    layer.appendChild(box);
     var cards = el("div", "stage-cards");
     var idle = el("div", "stage-idle");
     idle.textContent = "Stand by";
@@ -162,6 +191,12 @@
       levels: [],
       workSince: 0,
       workFor: 0,
+      shotEls: shots,
+      // The canvas that shows, or -1, the name of its picture, and when the
+      // last change of the picture is over.
+      shotOn: -1,
+      shot: null,
+      shotUntil: 0,
     };
     all.push(tab);
   }
@@ -188,6 +223,7 @@
     s.levels = [];
     s.workSince = 0;
     s.workFor = 0;
+    if (s.shot !== null) shot(s, null, null);
   }
 
   // The end of a long text. A cut never leaves half of a character.
@@ -318,7 +354,11 @@
     var node = el("div", "stage-card");
     var who = el("div", "stage-who");
     var name = el("div", "stage-name");
-    who.appendChild(el("div", "stage-mark"));
+    var mark = el("div", "stage-mark");
+    // A face of the pack is drawn here, in the place of the role's shape.
+    var face = el("canvas", "stage-face");
+    mark.appendChild(face);
+    who.appendChild(mark);
     who.appendChild(name);
     var body = el("div", "stage-body");
     var text = el("div", "stage-text");
@@ -340,6 +380,11 @@
       done: false,
       // The Host's second voice is 1 (two names in broadcast.json).
       voice: 0,
+      // The picture that a line of the card asked for, and the face that is
+      // drawn on the card: names of the pack, or null.
+      picture: null,
+      face: null,
+      faceEl: face,
       // Another speaker than the card before: its name shows large for a time.
       introUntil: !before || before.from !== from ? Date.now() + INTRO_MS : 0,
     };
@@ -349,7 +394,9 @@
   }
 
   function write(card, more) {
-    card.text = tail(joined(card.text, more));
+    // In a Host tab, a line that shows a picture of the pack is not text.
+    var words = roleOf(card.from) === SHOWS ? shown(card, more) : more;
+    card.text = tail(joined(card.text, words));
     // An empty line at the start or the end is not drawn.
     card.textEl.textContent = card.text.trim();
   }
@@ -399,9 +446,10 @@
         return;
       }
       flush();
-      // The other host's turn: the card that has words is ended. A card
-      // with no words yet takes the mark, and a host goes on in its own.
-      if (card && card.text.trim() !== "" && card.voice !== said.voice) {
+      // The other host's turn: the card that has words or a picture is
+      // ended. An empty card takes the mark, and a host goes on in its own.
+      var used = card && (card.text.trim() !== "" || card.picture !== null);
+      if (used && card.voice !== said.voice) {
         card.done = true;
         card = null;
       }
@@ -505,6 +553,175 @@
     if (running !== null) s.wordEl.textContent = wordOf(running.kind);
     s.moreEl.textContent = s.more > 0 ? "+" + s.more : "";
     s.moreEl.classList.toggle("failed", s.moreFailed);
+  }
+
+  // ---- The pictures.
+
+  // Takes the names of the pack and the call that reads one (main.js, with
+  // the broadcast view). Every picture that was read is let go, and each
+  // Stage's picture fades out: the pack can be another one now. Nothing is
+  // drawn here. The view comes with a change of the mode: going off air the
+  // cards are forgotten next, so no picture is asked for then.
+  function pack(list, read) {
+    packed = {};
+    kept = {};
+    order = [];
+    reader = typeof read === "function" ? read : null;
+    if (Array.isArray(list)) {
+      list.slice(0, MAX_PACK).forEach(function (name) {
+        if (typeof name === "string" && PICTURE.test(name)) packed[name] = true;
+      });
+    }
+    all.forEach(function (tab) {
+      tab.stage.cards.forEach(function (c) {
+        paintFace(c, null);
+      });
+      if (tab.stage.shot !== null) shot(tab.stage, null, null);
+    });
+  }
+
+  // The pack's name for a word: small letters, and a hyphen for each
+  // space. Null for a word that is no name of the pack.
+  function packName(word) {
+    var name = word.trim().toLowerCase().replace(/ +/g, "-");
+    return Object.prototype.hasOwnProperty.call(packed, name) ? name : null;
+  }
+
+  // The picture that a line asks for, or null: the line is plain text.
+  function pictureOf(line) {
+    var m = SHOW.exec(line);
+    return m ? packName(m[1]) : null;
+  }
+
+  // Takes the lines that show a picture out of a batch. The card keeps the
+  // last name.
+  function shown(card, more) {
+    return more
+      .split("\n")
+      .filter(function (line) {
+        var name = pictureOf(line);
+        if (name !== null) card.picture = name;
+        return name === null;
+      })
+      .join("\n");
+  }
+
+  // The picture that is a speaker's face: the one with the speaker's name,
+  // or for the first voice the one with the role's own word. Null with none.
+  function faceOf(role, voice) {
+    var own = packName(nameOf(role, voice));
+    return own !== null || voice === 1 ? own : packName(role);
+  }
+
+  // A read picture, ready to draw, or null: not read yet, or refused. The
+  // first ask starts the read. Rust checked the bytes (the type, the size,
+  // no animation). Here they are decoded with no element and no address,
+  // and kept small.
+  function picture(name) {
+    var have = kept[name];
+    if (have === undefined && reader !== null) {
+      var mine = kept;
+      kept[name] = "wait";
+      Promise.resolve(name)
+        .then(reader)
+        .then(function (bytes) {
+          var type = TYPES[new Uint8Array(bytes, 0, 1)[0]];
+          if (!type) throw new Error("type");
+          return createImageBitmap(new Blob([bytes], { type: type }));
+        })
+        .then(function (bitmap) {
+          var small = shrunk(bitmap);
+          bitmap.close();
+          // A pack that came since then forgot this read.
+          if (kept !== mine) return;
+          kept[name] = small;
+          order.push(name);
+          while (order.length > MAX_KEPT) delete kept[order.shift()];
+          paintAll();
+        })
+        .catch(function () {
+          if (kept === mine) kept[name] = "none";
+        });
+      return null;
+    }
+    return have && have !== "wait" && have !== "none" ? have : null;
+  }
+
+  // A decoded picture as a canvas of KEPT_SIDE pixels a side at most.
+  function shrunk(bitmap) {
+    var scale = Math.min(1, KEPT_SIDE / Math.max(bitmap.width, bitmap.height));
+    var canvas = el("canvas", "");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    return canvas;
+  }
+
+  // Draws a read picture on a canvas of the page: whole, or as a square of
+  // `side` pixels cut from its middle (a face).
+  function copy(source, canvas, side) {
+    var w = source.width;
+    var h = source.height;
+    var cut = Math.min(w, h);
+    canvas.width = side > 0 ? side : w;
+    canvas.height = side > 0 ? side : h;
+    var ctx = canvas.getContext("2d");
+    if (side > 0) ctx.drawImage(source, (w - cut) / 2, (h - cut) / 2, cut, cut, 0, 0, side, side);
+    else ctx.drawImage(source, 0, 0);
+  }
+
+  // Draws a card's face once, or takes it off. A face that is not read yet
+  // is tried again at the next look, and the role's shape shows till then.
+  function paintFace(c, name) {
+    var source = name !== null && name !== c.face ? picture(name) : null;
+    if (name !== null && name !== c.face && source === null) name = null;
+    if (name !== c.face) {
+      if (name === null) c.faceEl.width = 0;
+      else copy(source, c.faceEl, FACE);
+      c.face = name;
+    }
+    c.el.classList.toggle("faced", c.face !== null);
+  }
+
+  // The Stage's picture is that of its newest card that has one, and a
+  // picture that was refused does not count. It stays while that card is
+  // on the Stage. Two canvases take turns: one picture fades out while the
+  // next fades in, and no change starts before the last one is over.
+  function paintShot(s, idle, now) {
+    var want = null;
+    for (var i = s.cards.length - 1; i >= 0 && want === null && !idle; i--) {
+      if (kept[s.cards[i].picture] !== "none") want = s.cards[i].picture;
+    }
+    var source = want !== null ? picture(want) : null;
+    // A picture that is not read yet changes nothing.
+    var waits = want !== null && source === null && kept[want] === "wait";
+    if (source === null) want = null;
+    if (!waits && want !== s.shot && now >= s.shotUntil) shot(s, want, source);
+    // The box keeps its room until the last picture has faded out.
+    s.layer.classList.toggle("pictured", s.shot !== null || now < s.shotUntil);
+  }
+
+  // Changes a Stage's picture. The next one is drawn on the canvas that is
+  // not in use, and the two change places. With no next one the picture
+  // only fades out. A canvas lets its pixels go after its fade.
+  function shot(s, name, source) {
+    var next = -1;
+    if (name !== null) {
+      next = s.shotOn === 0 ? 1 : 0;
+      copy(source, s.shotEls[next], 0);
+    }
+    s.shotEls.forEach(function (node, i) {
+      node.classList.toggle("on", i === next);
+    });
+    s.shotOn = next;
+    s.shot = name;
+    s.shotUntil = Date.now() + SHOT_MS;
+    setTimeout(function () {
+      if (Date.now() < s.shotUntil) return;
+      s.shotEls.forEach(function (node, i) {
+        if (i !== s.shotOn) node.width = 0;
+      });
+    }, SHOT_MS + 100);
   }
 
   // ---- The state frame.
@@ -660,6 +877,7 @@
     paintFrame(s);
     paintPulse(s);
     var now = Date.now();
+    paintShot(s, s.layer.classList.contains("idle"), now);
     var newest = s.cards.length - 1;
     s.cards.forEach(function (c, i) {
       // The role is the speaker's own, as it is now. A role that is not in
@@ -678,6 +896,7 @@
       c.el.classList.toggle("v-1", two && c.voice !== 1);
       c.el.classList.toggle("v-2", two && c.voice === 1);
       c.nameEl.textContent = named ? nameOf(role, c.voice) : "";
+      paintFace(c, named ? faceOf(role, c.voice) : null);
       c.el.classList.toggle("now", i === newest);
       c.el.classList.toggle("live", i === newest && !c.done);
     });
@@ -743,6 +962,7 @@
     roles: roles,
     roleName: roleName,
     names: names,
+    pack: pack,
     cast: cast,
     person: person,
     typed: typed,

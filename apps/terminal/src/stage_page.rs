@@ -103,7 +103,7 @@ fn off_air_nothing_is_kept_or_drawn() {
         js.contains("functionmode(on){onAir=on===true;if(!onAir)all.forEach(forget);paintAll();}")
     );
     assert!(js.contains(
-        "functionforget(tab){vars=tab.stage;s.cards=[];s.cardsEl.textContent=\"\";s.last=0;s.seen=false;s.cells=[];s.cellsEl.textContent=\"\";s.more=0;s.moreFailed=false;s.state=null;s.keyAt=0;s.holdUntil=0;s.heard=0;s.levels=[];s.workSince=0;s.workFor=0;}"
+        "functionforget(tab){vars=tab.stage;s.cards=[];s.cardsEl.textContent=\"\";s.last=0;s.seen=false;s.cells=[];s.cellsEl.textContent=\"\";s.more=0;s.moreFailed=false;s.state=null;s.keyAt=0;s.holdUntil=0;s.heard=0;s.levels=[];s.workSince=0;s.workFor=0;if(s.shot!==null)shot(s,null,null);}"
     ));
     // The page tells the Stage of each change of the mode, once.
     let main = page();
@@ -298,9 +298,9 @@ fn the_rail_draws_a_kind_from_a_fixed_table_and_nothing_else_of_a_call() {
     // The one class that comes from an event is that fixed kind.
     assert!(js.contains("varkind=kindOf(p);varnode=el(\"div\",\"stage-cellk-\"+kind);"));
     assert_eq!(js.matches("p.kind").count(), 2);
-    // Twenty-one elements are made, and one class of them holds a kind.
-    assert_eq!(js.matches("el(\"div\",").count(), 21);
-    assert_eq!(js.matches("el(\"div\",\"stage").count(), 21);
+    // Twenty-two elements are made, and one class of them holds a kind.
+    assert_eq!(js.matches("el(\"div\",").count(), 22);
+    assert_eq!(js.matches("el(\"div\",\"stage").count(), 22);
     // No command, no path, no name of a tool: the script reads these fields
     // of an event and no other.
     assert_eq!(
@@ -406,7 +406,7 @@ fn the_frame_brings_no_stage_up_and_goes_with_the_mode() {
     assert!(js.contains(
         "functioncard(tab,p){if(!onAir||!tab||!tab.stage||!p)return;vars=tab.stage;if(p.event===\"frame\"){"
     ));
-    assert!(js.contains("s.more=0;s.moreFailed=false;s.state=null;s.keyAt=0;s.holdUntil=0;s.heard=0;s.levels=[];s.workSince=0;s.workFor=0;}"));
+    assert!(js.contains("s.more=0;s.moreFailed=false;s.state=null;s.keyAt=0;s.holdUntil=0;s.heard=0;s.levels=[];s.workSince=0;s.workFor=0;if(s.shot!==null)shot(s,null,null);}"));
     // With no Stage up the frame's parts are not seen: they are in the layer.
     assert!(js.contains(
         "varframe=el(\"div\",\"stage-frame\");varhead=el(\"div\",\"stage-head\");varstate=el(\"div\",\"stage-state\");varclock=el(\"div\",\"stage-clock\");varpulse=el(\"div\",\"stage-pulse\");varbeats=[];for(vari=0;i<BEATS;i++)beats.push(pulse.appendChild(el(\"div\",\"stage-beat\")));head.appendChild(state);head.appendChild(clock);head.appendChild(pulse);layer.appendChild(frame);layer.appendChild(head);"
@@ -556,7 +556,7 @@ fn the_stage_steps_aside_for_the_person_and_comes_back_with_news() {
     assert!(css.contains(
         ".stage.aside.stage-cards,.stage.aside.stage-rail,.stage.aside.stage-idle{opacity:0;}"
     ));
-    assert_eq!(css.matches(".stage.aside").count(), 5);
+    assert_eq!(css.matches(".stage.aside").count(), 6);
     assert!(css.contains(
         "transition:opacity600msease,background-color600msease,visibility0slinear600ms;}"
     ));
@@ -610,7 +610,7 @@ fn the_role_comes_from_the_tab_and_never_from_a_drop_s_text() {
     ));
     // A card keeps its tab, and the role is read from that tab at each paint.
     assert!(js.contains("varrole=roleOf(c.from);"));
-    assert_eq!(js.matches("roleOf(").count(), 8);
+    assert_eq!(js.matches("roleOf(").count(), 9);
     for (name, source) in [
         ("stage_hook.rs", include_str!("stage_hook.rs")),
         ("stage_inbox.rs", include_str!("stage_inbox.rs")),
@@ -645,12 +645,12 @@ fn a_name_on_a_card_is_one_that_the_person_wrote() {
     assert!(js.contains("names:names,"));
     let main = packed(include_str!("../ui/main.js"));
     assert!(main.contains(
-        "window.Stage.names(view.cast);if(was===broadcast.on)return;window.Stage.mode(broadcast.on);"
+        "window.Stage.names(view.cast);window.Stage.pack(view.pictures,stagePicture);if(was===broadcast.on)return;window.Stage.mode(broadcast.on);"
     ));
     assert_eq!(main.matches("window.Stage.names(").count(), 1);
     let mode = packed(include_str!("broadcast.rs"));
     assert!(mode.contains("pubstructView{pubon:bool,pubnotice:Option<String>,"));
-    assert!(mode.contains("pubcast:cast::Cast,}"));
+    assert!(mode.contains("pubcast:cast::Cast,") && mode.contains("pubpictures:Vec<String>,}"));
     // The word on a card, in the menu and in the notice: the person's
     // name, or the role's own word.
     assert!(js.contains(
@@ -683,12 +683,12 @@ fn a_host_tab_with_two_names_speaks_with_two_voices() {
         "functionspeak(s,from,id,text,card,pair){varlines=[];functionflush(){varmore=lines.join(\"\\n\");varnone=lines.length===0||(!card&&more.trim()===\"\");lines=[];if(none)return;if(!card)card=newCard(s,from,id);write(card,more);}text.split(\"\\n\").forEach(function(line){varsaid=markOf(line,pair);if(!said){lines.push(line);return;}flush();"
     ));
     assert!(js.contains(
-        "if(card&&card.text.trim()!==\"\"&&card.voice!==said.voice){card.done=true;card=null;}if(!card)card=newCard(s,from,id);card.voice=said.voice;lines.push(said.rest);});flush();returncard;}"
+        "varused=card&&(card.text.trim()!==\"\"||card.picture!==null);if(used&&card.voice!==said.voice){card.done=true;card=null;}if(!card)card=newCard(s,from,id);card.voice=said.voice;lines.push(said.rest);});flush();returncard;}"
     ));
     assert!(js.contains(
         "if(!card&&p.text===\"\")returnfalse;if(pair)card=speak(s,from,p.messageId,p.text,card,pair);else{if(!card)card=newCard(s,from,p.messageId);write(card,p.text);}if(card&&p.final===true)card.done=true;returncard!==null;});}"
     ));
-    assert!(js.contains("functionwrite(card,more){card.text=tail(joined(card.text,more));"));
+    assert!(js.contains("functionwrite(card,more){"));
     // The voice of a card is 0, and a mark is its one writer.
     assert!(js.contains("done:false,"));
     assert!(js.contains("voice:0,"));
@@ -703,6 +703,164 @@ fn a_host_tab_with_two_names_speaks_with_two_voices() {
     ));
     assert!(packed(CSS).contains(
         ".stage-card.v-1{margin-right:10%;}.stage-card.v-2{--role:var(--voice-2,#ffc857);margin-left:10%;}.stage-card.v-2::before{left:auto;right:0;}.stage-card.r-host.v-2.stage-mark{clip-path:polygon(50%0,100%50%,50%100%,050%);}"
+    ));
+}
+
+/// The picture pack (`broadcast/pack.rs`). The page has the names only. A
+/// picture is drawn on a canvas from bytes that Rust checked: the page has
+/// no picture element and no address of a picture, and the content policy
+/// has no source for one.
+#[test]
+fn a_picture_of_the_pack_is_drawn_from_checked_bytes_and_has_no_address() {
+    let js = packed(STAGE);
+    // The names come with the broadcast view, with the one call that reads.
+    assert!(js.contains("varPICTURE=/^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;varMAX_PACK=64;"));
+    assert!(js.contains(
+        "functionpack(list,read){packed={};kept={};order=[];reader=typeofread===\"function\"?read:null;if(Array.isArray(list)){list.slice(0,MAX_PACK).forEach(function(name){if(typeofname===\"string\"&&PICTURE.test(name))packed[name]=true;});}"
+    ));
+    assert_eq!(js.matches("packed[name]=").count(), 1);
+    // The pack comes with a change of the mode, before the Stage hears of
+    // it. It draws nothing, so going off air asks for no picture.
+    assert!(js.contains(
+        "all.forEach(function(tab){tab.stage.cards.forEach(function(c){paintFace(c,null);});if(tab.stage.shot!==null)shot(tab.stage,null,null);});}"
+    ));
+    assert_eq!(js.matches("pack(").count(), 1);
+    assert!(js.contains("pack:pack,"));
+    let main = packed(include_str!("../ui/main.js"));
+    assert!(
+        main.contains("functionstagePicture(name){returninvoke(\"stage_picture\",{name:name});}")
+    );
+    assert_eq!(main.matches("stage_picture").count(), 1);
+    assert_eq!(main.matches("stagePicture").count(), 2);
+    assert_eq!(main.matches("window.Stage.pack(").count(), 1);
+    // Rust: on air only, a name of its own list, then the checks of the
+    // pack. The page gives a name and gets bytes.
+    let mode = packed(include_str!("broadcast.rs"));
+    assert!(mode.contains(
+        "pubfnpicture(&self,profile:Option<&Path>,name:&str)->Option<Vec<u8>>{if!self.is_on()||!self.pictures().iter().any(|have|have==name){returnNone;}pack::read(profile?,name)}"
+    ));
+    let rust = packed(include_str!("main.rs"));
+    assert!(rust.contains(
+        "fnstage_picture(mode:State<'_,broadcast::Broadcast>,name:String,)->Result<tauri::ipc::Response,String>{mode.picture(profile_folder().as_deref(),&name).map(tauri::ipc::Response::new).ok_or_else(||\"Nopicture.\".to_owned())}"
+    ));
+    assert_eq!(rust.matches("pack::").count(), 0);
+    assert!(rust.contains("get_broadcast,set_broadcast,stage_picture,"));
+    // The read: one asker, the type by the first byte, and a decode with no
+    // element.
+    assert!(js.contains("varTYPES={137:\"image/png\",255:\"image/jpeg\",82:\"image/webp\"};"));
+    assert!(js.contains(
+        "if(have===undefined&&reader!==null){varmine=kept;kept[name]=\"wait\";Promise.resolve(name).then(reader).then(function(bytes){vartype=TYPES[newUint8Array(bytes,0,1)[0]];if(!type)thrownewError(\"type\");returncreateImageBitmap(newBlob([bytes],{type:type}));})"
+    ));
+    assert_eq!(js.matches(".then(reader)").count(), 1);
+    assert_eq!(js.matches("reader(").count(), 0);
+    assert_eq!(js.matches("createImageBitmap(").count(), 1);
+    assert_eq!(js.matches("newBlob(").count(), 1);
+    for word in [
+        "newImage",
+        "<img",
+        ".src=",
+        "createObjectURL",
+        "innerHTML",
+        "toDataURL",
+        "toBlob",
+        "getImageData",
+    ] {
+        assert!(!STAGE.contains(word) && !js.contains(word), "{word}");
+    }
+    // A read picture is kept small, and few are kept. A read that a new
+    // pack forgot is dropped, and a refused one is not asked for again.
+    assert!(js.contains("varKEPT_SIDE=1280;varMAX_KEPT=12;"));
+    assert!(js.contains(
+        "functionshrunk(bitmap){varscale=Math.min(1,KEPT_SIDE/Math.max(bitmap.width,bitmap.height));"
+    ));
+    assert!(js.contains(
+        "if(kept!==mine)return;kept[name]=small;order.push(name);while(order.length>MAX_KEPT)deletekept[order.shift()];paintAll();}).catch(function(){if(kept===mine)kept[name]=\"none\";});returnnull;}"
+    ));
+    assert!(js.contains("returnhave&&have!==\"wait\"&&have!==\"none\"?have:null;}"));
+    assert!(js.contains("varsmall=shrunk(bitmap);bitmap.close();"));
+    // Four canvases are made: two for a Stage's picture, one for a card's
+    // face, one for a read picture.
+    assert_eq!(js.matches("el(\"canvas\",").count(), 4);
+    assert_eq!(js.matches("createElement(").count(), 1);
+    // The page's own file has no picture element, and the policy has no
+    // source for a picture.
+    let html = include_str!("../ui/index.html");
+    assert!(!html.contains("<img") && !html.contains("<canvas"));
+    let conf = include_str!("../tauri.conf.json");
+    for word in ["img-src", "blob:", "data:", "assetProtocol", "asset:"] {
+        assert!(!conf.contains(word), "{word}");
+    }
+}
+
+#[test]
+fn a_host_s_line_shows_a_picture_and_a_face_stands_for_a_shape() {
+    let js = packed(STAGE);
+    let css = packed(CSS);
+    // The mark: alone on its line, in a Host tab, for a name of the pack.
+    // Any other line is text.
+    assert!(js.contains(
+        "varSHOW=/^\\s*\\[picture:\\s*([A-Za-z0-9][A-Za-z0-9-]{0,31})\\]\\s*$/i;varSHOWS=\"host\";"
+    ));
+    assert!(STAGE.contains("[A-Za-z0-9 -]{0,31}"));
+    assert!(js.contains(
+        "functionpackName(word){varname=word.trim().toLowerCase().replace(/+/g,\"-\");returnObject.prototype.hasOwnProperty.call(packed,name)?name:null;}"
+    ));
+    assert!(
+        js.contains("functionpictureOf(line){varm=SHOW.exec(line);returnm?packName(m[1]):null;}")
+    );
+    assert!(js.contains(
+        "varwords=roleOf(card.from)===SHOWS?shown(card,more):more;card.text=tail(joined(card.text,words));"
+    ));
+    assert!(js.contains(
+        "functionshown(card,more){returnmore.split(\"\\n\").filter(function(line){varname=pictureOf(line);if(name!==null)card.picture=name;returnname===null;}).join(\"\\n\");}"
+    ));
+    assert_eq!(js.matches(".picture=").count(), 1);
+    assert_eq!(js.matches("pictureOf(").count(), 2);
+    assert_eq!(js.matches("shown(").count(), 2);
+    assert_eq!(js.matches("packName(").count(), 4);
+    // The Stage's picture is that of its newest card that has one, and not
+    // at Stand by. A picture that is not read yet changes nothing, and no
+    // change starts before the last one is over.
+    assert!(js.contains(
+        "functionpaintShot(s,idle,now){varwant=null;for(vari=s.cards.length-1;i>=0&&want===null&&!idle;i--){if(kept[s.cards[i].picture]!==\"none\")want=s.cards[i].picture;}varsource=want!==null?picture(want):null;"
+    ));
+    assert!(js.contains(
+        "varwaits=want!==null&&source===null&&kept[want]===\"wait\";if(source===null)want=null;if(!waits&&want!==s.shot&&now>=s.shotUntil)shot(s,want,source);"
+    ));
+    assert!(js.contains("s.layer.classList.toggle(\"pictured\",s.shot!==null||now<s.shotUntil);}"));
+    assert!(js.contains("paintShot(s,s.layer.classList.contains(\"idle\"),now);"));
+    // Two canvases take turns, so one picture fades out while the next
+    // fades in. A canvas lets its pixels go after its fade.
+    assert!(js.contains(
+        "functionshot(s,name,source){varnext=-1;if(name!==null){next=s.shotOn===0?1:0;copy(source,s.shotEls[next],0);}s.shotEls.forEach(function(node,i){node.classList.toggle(\"on\",i===next);});s.shotOn=next;s.shot=name;s.shotUntil=Date.now()+SHOT_MS;setTimeout(function(){if(Date.now()<s.shotUntil)return;s.shotEls.forEach(function(node,i){if(i!==s.shotOn)node.width=0;});},SHOT_MS+100);}"
+    ));
+    assert_eq!(js.matches("shot(s,").count(), 3);
+    assert_eq!(js.matches("shot(tab.stage,").count(), 1);
+    // For a stream: a picture is the brightest thing on the Stage, and it
+    // comes and goes in 900 ms. Its box has no height with no picture, so
+    // the picture is in the page before it shows and its fade runs.
+    assert!(js.contains("varSHOT_MS=900;"));
+    assert!(css.contains(
+        ".stage-shot{flex:00auto;position:relative;height:0;overflow:hidden;transition:opacity600msease;}.stage.pictured.stage-shot{height:42%;margin-bottom:16px;}.stage.aside.stage-shot{opacity:0;}.stage-shot-pic{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0;transition:opacity900msease;}.stage-shot-pic.on{opacity:1;}"
+    ));
+    assert_eq!(css.matches(".stage-shot").count(), 5);
+    // A face: the picture with the speaker's name, or for the first voice
+    // the one with the role's own word. It is drawn once on its card.
+    assert!(js.contains(
+        "functionfaceOf(role,voice){varown=packName(nameOf(role,voice));returnown!==null||voice===1?own:packName(role);}"
+    ));
+    assert!(js.contains(
+        "functionpaintFace(c,name){varsource=name!==null&&name!==c.face?picture(name):null;if(name!==null&&name!==c.face&&source===null)name=null;if(name!==c.face){if(name===null)c.faceEl.width=0;elsecopy(source,c.faceEl,FACE);c.face=name;}c.el.classList.toggle(\"faced\",c.face!==null);}"
+    ));
+    assert!(js.contains("paintFace(c,named?faceOf(role,c.voice):null);"));
+    assert!(js.contains("varFACE=96;"));
+    // The face stands in the place of the role's shape, in a ring of the
+    // role's colour that is 3 px wide. Its rule comes after the shapes.
+    let ring = ".stage-card.cast.faced.stage-mark{box-sizing:border-box;width:44px;height:44px;clip-path:none;background:none;border:3pxsolidcurrentColor;border-radius:50%;overflow:hidden;}";
+    assert!(css.contains(ring));
+    assert!(css.find(ring).unwrap() > css.rfind(".stage-mark{clip-path:polygon(").unwrap());
+    assert!(css.contains(
+        ".stage-face{display:none;width:100%;height:100%;}.stage-card.faced.stage-face{display:block;}"
     ));
 }
 
