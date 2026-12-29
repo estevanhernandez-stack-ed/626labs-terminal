@@ -625,9 +625,13 @@
       Promise.resolve(name)
         .then(reader)
         .then(function (bytes) {
-          var type = TYPES[new Uint8Array(bytes, 0, 1)[0]];
+          // The bytes come as a buffer, or as a list of numbers: Tauri
+          // sends the list when the page's calls go over messages, and on
+          // Windows they do. A list in a Blob would be its digits as text.
+          var data = bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : Uint8Array.from(bytes);
+          var type = TYPES[data[0]];
           if (!type) throw new Error("type");
-          return createImageBitmap(new Blob([bytes], { type: type }));
+          return createImageBitmap(new Blob([data], { type: type }));
         })
         .then(function (bitmap) {
           var small = shrunk(bitmap);
