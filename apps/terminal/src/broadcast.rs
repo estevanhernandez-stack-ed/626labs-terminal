@@ -450,6 +450,29 @@ mod tests {
         assert!(!view.html.contains("Users"), "{}", view.html);
     }
 
+    /// The on-air layout lives in the page; these pins hold its parts.
+    #[test]
+    fn the_on_air_layout_is_in_the_page() {
+        let packed = |s: &str| -> String { s.split_whitespace().collect() };
+        let page = packed(include_str!("../ui/index.html"));
+        assert!(page.contains(
+            "<spanclass=\"on-air\"id=\"on-air\"aria-live=\"polite\">ONAIR</span></header>"
+        ));
+        let css = packed(include_str!("../ui/style.css"));
+        assert!(css.contains(".on-air{display:none;"));
+        assert!(css.contains("body.broadcast.on-air{display:inline-block;}"));
+        let paths = packed(include_str!("../ui/paths.js"));
+        assert!(paths.contains(
+            "onscreenaremasked.if(document.body.classList.contains(\"broadcast\")){callback(undefined);return;}"
+        ));
+        let main = packed(include_str!("../ui/main.js"));
+        assert!(main.contains("varFONT_SIZE=14;varBROADCAST_FONT_SIZE=18;"));
+        assert!(main.contains("document.body.classList.toggle(\"broadcast\",broadcast.on);"));
+        assert!(main.contains("if(broadcast.on)term.options.fontSize=BROADCAST_FONT_SIZE;"));
+        // A hidden tab is fitted when it is shown.
+        assert!(main.contains("window.Gpu.wake(tab);refit(tab);"));
+    }
+
     #[test]
     fn display_masks_only_with_the_mode_on() {
         let mode = Broadcast::default();

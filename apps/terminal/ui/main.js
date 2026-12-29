@@ -577,6 +577,18 @@
   // way to flip it (the key, the tab menu, the macOS menu) ends in the
   // `broadcast` event.
   var broadcast = { on: false };
+  // The font of every tab: 14, and 18 on air so a phone can read the stream.
+  var FONT_SIZE = 14;
+  var BROADCAST_FONT_SIZE = 18;
+
+  // A tab's font for the mode. The tab in front is fitted at once; a hidden
+  // tab has no size, and is fitted when it is shown (activate).
+  function fontFor(tab) {
+    var size = broadcast.on ? BROADCAST_FONT_SIZE : FONT_SIZE;
+    if (tab.term.options.fontSize === size) return;
+    tab.term.options.fontSize = size;
+    if (tab === active) refit(tab);
+  }
 
   function showBroadcast(view) {
     var was = broadcast.on;
@@ -588,6 +600,7 @@
     // on screen stays as it was drawn; new output follows the mode.
     tabs.forEach(function (tab) {
       if (tab.closed) return;
+      fontFor(tab);
       if (tab.folder !== undefined) shownFolder(tab);
       if (tab.rawTitle !== undefined) retitle(tab);
       window.DocPanel.refresh(tab);
@@ -837,6 +850,8 @@
 
     if (opts && opts.bar) attachBar(tab, opts.bar);
     activate(tab);
+    // On air every tab has the larger font, a new one too.
+    if (broadcast.on) term.options.fontSize = BROADCAST_FONT_SIZE;
     term.open(host);
     window.Gpu.attach(tab);
     try {
