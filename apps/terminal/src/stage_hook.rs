@@ -18,15 +18,15 @@ use std::path::{Path, PathBuf};
 /// The argument that starts the hook mode. It is the first one.
 pub const FLAG: &str = "--stage-hook";
 /// The parts of the inbox under the profile folder.
-const INBOX: [&str; 4] = [".626labs", "terminal", "stage", "inbox"];
+pub(crate) const INBOX: [&str; 4] = [".626labs", "terminal", "stage", "inbox"];
 /// The most stdin the hook reads. A larger input gives no drop.
 const MAX_STDIN: u64 = 256 * 1024;
 /// The longest text of a message's drop, in bytes.
 const MAX_TEXT: usize = 16 * 1024;
 /// The highest batch number of a message.
-const MAX_INDEX: u32 = 10_000;
+pub(crate) const MAX_INDEX: u32 = 10_000;
 /// The longest duration of a tool: one day, in ms.
-const MAX_DURATION_MS: u64 = 86_400_000;
+pub(crate) const MAX_DURATION_MS: u64 = 86_400_000;
 /// The longest tool use id.
 const MAX_ID: usize = 80;
 /// With this many files in the inbox, no more are written.
@@ -47,7 +47,7 @@ struct Input {
 }
 
 /// What a tool does: the only words a drop holds for a tool.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ToolKind {
     Read,
@@ -69,8 +69,9 @@ pub fn kind_of(tool_name: &str) -> ToolKind {
     }
 }
 
-/// What happened, as the drop says it.
-#[derive(Debug, PartialEq, Eq, Serialize)]
+/// What happened, as the drop says it. The reader of the inbox
+/// (`stage_inbox.rs`) parses it back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "event",
     rename_all = "camelCase",
@@ -107,7 +108,7 @@ pub enum Event {
 }
 
 /// One drop file.
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Drop {
     pub v: u8,
@@ -134,7 +135,7 @@ fn token_shape(token: &str) -> bool {
 }
 
 /// The shape of a UUID: 8-4-4-4-12 hex.
-fn uuid_shape(id: &str) -> bool {
+pub(crate) fn uuid_shape(id: &str) -> bool {
     id.len() == 36
         && id.bytes().enumerate().all(|(i, b)| match i {
             8 | 13 | 18 | 23 => b == b'-',
@@ -142,7 +143,7 @@ fn uuid_shape(id: &str) -> bool {
         })
 }
 
-fn tool_id(id: Option<String>) -> Option<String> {
+pub(crate) fn tool_id(id: Option<String>) -> Option<String> {
     id.filter(|id| {
         (1..=MAX_ID).contains(&id.len())
             && id
@@ -154,7 +155,7 @@ fn tool_id(id: Option<String>) -> Option<String> {
 /// A message's text for the disk: masked, then cut to [`MAX_TEXT`] at a
 /// character boundary. The mask runs on the whole text first: a cut before it
 /// could leave the start of a secret or a name, too short to be seen as one.
-fn masked(delta: &str, aliases: &Aliases) -> String {
+pub(crate) fn masked(delta: &str, aliases: &Aliases) -> String {
     let mut text = mask_text(delta, aliases);
     let mut end = text.len().min(MAX_TEXT);
     while !text.is_char_boundary(end) {

@@ -44,6 +44,7 @@ mod smoke;
 mod smoke_mac;
 mod stage;
 mod stage_hook;
+mod stage_inbox;
 mod tabmenu;
 mod title;
 mod vendor;
@@ -859,6 +860,8 @@ fn set_broadcast(
         view.on,
         approval::now_ms(),
     );
+    app.state::<stage_inbox::Inbox>()
+        .switched(profile_folder().as_deref(), was_on, view.on);
     front::mode_changed(&app);
     let _ = app.emit("broadcast", &view);
     view
@@ -876,6 +879,8 @@ pub(crate) fn flip_broadcast(app: &tauri::AppHandle) {
         view.on,
         approval::now_ms(),
     );
+    app.state::<stage_inbox::Inbox>()
+        .switched(profile_folder().as_deref(), was_on, view.on);
     front::mode_changed(app);
     let _ = app.emit("broadcast", &view);
 }
@@ -945,6 +950,7 @@ fn main() {
         .manage(approval::Approvals::default())
         .manage(UiGate::default())
         .manage(edit::Closing::default())
+        .manage(stage_inbox::Inbox::default())
         .manage(if connected::here() {
             resume::Resumes::open()
         } else {
@@ -957,6 +963,8 @@ fn main() {
                 profile_folder().as_deref(),
                 std::env::current_exe().ok().as_deref(),
             );
+            // The reader of the hook's drops; it first clears what is left.
+            stage_inbox::start(app.handle().clone());
             // The one window. On air it opens without taking the keyboard.
             front::open_main(app)?;
             // The link waits for `ui_ready`; this starts it anyway after 15 s.
