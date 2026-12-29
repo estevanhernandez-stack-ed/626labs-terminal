@@ -775,6 +775,47 @@ fn approval_decide_inner(
     approval::decide_and_send(approvals, id, choice, approval::now_ms(), &mut &*stream)
 }
 
+/// The profile folder that holds `.626labs\terminal\broadcast.json`.
+fn profile_folder() -> Option<std::path::PathBuf> {
+    std::env::var_os(folder::PROFILE_VAR)
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+}
+
+/// Broadcast mode as the file left it.
+fn broadcast_at_start() -> broadcast::Broadcast {
+    let mode = broadcast::Broadcast::default();
+    mode.load(profile_folder().as_deref());
+    mode
+}
+
+/// Whether broadcast mode is on, for the window at start.
+#[tauri::command]
+fn get_broadcast(mode: State<'_, broadcast::Broadcast>) -> broadcast::View {
+    mode.view()
+}
+
+/// Turns broadcast mode on or off for the whole window (the key, the tab
+/// menu). Every part of the window hears the `broadcast` event.
+#[tauri::command]
+fn set_broadcast(
+    app: tauri::AppHandle,
+    mode: State<'_, broadcast::Broadcast>,
+    on: bool,
+) -> broadcast::View {
+    let view = mode.switch(profile_folder().as_deref(), on);
+    let _ = app.emit("broadcast", &view);
+    view
+}
+
+/// The macOS menu item: the other state.
+#[cfg(target_os = "macos")]
+pub(crate) fn flip_broadcast(app: &tauri::AppHandle) {
+    let mode = app.state::<broadcast::Broadcast>();
+    let view = mode.switch(profile_folder().as_deref(), !mode.is_on());
+    let _ = app.emit("broadcast", &view);
+}
+
 fn main() {
     let _ = dll::limit();
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -811,7 +852,7 @@ fn main() {
             }
         }))
         .manage(Sessions::default())
-        .manage(broadcast::Broadcast::default())
+        .manage(broadcast_at_start())
         .manage(agent_link::LinkState::default())
         .manage(approval::Approvals::default())
         .manage(UiGate::default())
@@ -886,6 +927,8 @@ fn main() {
             ui_ready,
             agent_link_status,
             connected::connected_terminal,
+            get_broadcast,
+            set_broadcast,
             smoke_scenario,
             #[cfg(debug_assertions)]
             smoke::smoke_report,

@@ -426,7 +426,7 @@
   }
 
   // The actions of the window that a shell must not get (keys.js).
-  var TAB_ACTIONS = ["new", "close", "next", "prev"];
+  var TAB_ACTIONS = ["new", "close", "next", "prev", "broadcast"];
 
   // Copies the selected text of a tab. xterm answers the page's own copy
   // event with its selection; the clipboard call is for a web view that
@@ -516,6 +516,14 @@
           },
         },
         {
+          label: broadcast.on ? "Turn broadcast mode off" : "Turn broadcast mode on",
+          key: window.Keys.hint("broadcast"),
+          enabled: true,
+          run: function () {
+            setBroadcast(!broadcast.on);
+          },
+        },
+        {
           label: "Clear",
           key: "",
           enabled: term.buffer.active.type !== "alternate",
@@ -536,6 +544,25 @@
       if (active) closeTab(active);
     } else if (which === "next") step(1);
     else if (which === "prev") step(-1);
+    else if (which === "broadcast") setBroadcast(!broadcast.on);
+  }
+
+  // ---- Broadcast mode (broadcast.rs): one switch for the whole window. Rust
+  // masks the output before it comes here; the page shows the state. Every
+  // way to flip it (the key, the tab menu, the macOS menu) ends in the
+  // `broadcast` event.
+  var broadcast = { on: false };
+
+  function showBroadcast(view) {
+    broadcast.on = view.on === true;
+    document.body.classList.toggle("broadcast", broadcast.on);
+    if (view.notice) showNotice(view.notice);
+  }
+
+  function setBroadcast(on) {
+    invoke("set_broadcast", { on: on }).then(function () {}, function (err) {
+      showNotice("Broadcast mode could not change: " + err);
+    });
   }
 
   // opts.adopt: the pty id of a shell Rust already opened (an approval tab).
@@ -1053,6 +1080,11 @@
     if (tab) tab.term.write(p.data);
     else pending.push(p);
   });
+
+  on("broadcast", function (event) {
+    showBroadcast(event.payload);
+  });
+  invoke("get_broadcast").then(showBroadcast, function () {});
 
   on("pty-exit", function (event) {
     var tab = byId(event.payload.id);

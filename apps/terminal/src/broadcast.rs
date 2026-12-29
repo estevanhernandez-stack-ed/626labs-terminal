@@ -4,6 +4,7 @@
 //!
 //! - `mask` is the pure function over one piece of text.
 //! - `stream` is the filter over a tab's output, chunk by chunk.
+//! - `file` is `broadcast.json`: the stored switch and the aliases.
 //! - [`pump`] (here) runs a tab's output through its filter before the
 //!   `pty-output` emit, and fails closed.
 //!
@@ -11,17 +12,27 @@
 //! reader reads it for each chunk, so a toggle applies to the next chunk in
 //! every tab.
 
+pub mod file;
 pub mod mask;
 pub mod stream;
 
 use mask::Aliases;
+use serde::Serialize;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, RwLock};
 
 /// What a tab shows in place of a chunk that the mask could not judge.
 pub const MASK_LINE: &str = "\r\n[broadcast mode hid some output here]\r\n";
+
+/// The state the window shows, and why a choice was not saved.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct View {
+    pub on: bool,
+    pub notice: Option<String>,
+}
 
 #[derive(Default)]
 struct Inner {
@@ -40,8 +51,6 @@ impl Broadcast {
         self.inner.on.load(Ordering::SeqCst)
     }
 
-    // The toggle and the window's text (next items).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn set_on(&self, on: bool) {
         self.inner.on.store(on, Ordering::SeqCst);
     }
@@ -53,8 +62,6 @@ impl Broadcast {
         }
     }
 
-    // The toggle and the window's text (next items).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn set_aliases(&self, aliases: Aliases) {
         let new = Arc::new(aliases);
         match self.inner.aliases.write() {
@@ -63,9 +70,43 @@ impl Broadcast {
         }
     }
 
+    /// The stored state at start: a missing or broken file is off with no
+    /// aliases. With no profile folder, the same.
+    pub fn load(&self, profile: Option<&Path>) {
+        let loaded = profile.map_or(file::Loaded::Missing, file::read);
+        self.set_aliases(Aliases::new(loaded.aliases()));
+        self.set_on(loaded.on());
+    }
+
+    /// Turns the mode on or off for the whole window, and saves it. The
+    /// aliases are read again first, so an edit of the file counts at the
+    /// next toggle. The switch holds for this run even when it is not saved.
+    pub fn switch(&self, profile: Option<&Path>, on: bool) -> View {
+        let loaded = profile.map_or(file::Loaded::Missing, file::read);
+        if let file::Loaded::Good { .. } = loaded {
+            self.set_aliases(Aliases::new(loaded.aliases()));
+        }
+        self.set_on(on);
+        let saved = match profile {
+            Some(p) => file::save(p, on),
+            None => Err(file::NotSaved::Write),
+        };
+        View {
+            on,
+            notice: saved.err().map(|e| e.message().to_owned()),
+        }
+    }
+
+    pub fn view(&self) -> View {
+        View {
+            on: self.is_on(),
+            notice: None,
+        }
+    }
+
     /// `text` masked when the mode is on, as it is when it is off. For text
     /// that does not come through a tab's stream.
-    // The toggle and the window's text (next items).
+    // The window's other text (next item).
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn display(&self, text: &str) -> String {
         if self.is_on() {
@@ -265,6 +306,34 @@ mod tests {
             );
             assert_eq!(got, MASK_LINE);
         }
+    }
+
+    #[test]
+    fn a_switch_is_saved_and_loaded_after_a_restart() {
+        let profile =
+            std::env::temp_dir().join(format!("626-broadcast-switch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&profile);
+        std::fs::create_dir_all(&profile).unwrap();
+        let mode = Broadcast::default();
+        mode.load(Some(&profile));
+        assert!(!mode.is_on());
+        assert_eq!(
+            mode.switch(Some(&profile), true),
+            View {
+                on: true,
+                notice: None
+            }
+        );
+        // A new window reads it back.
+        let again = Broadcast::default();
+        again.load(Some(&profile));
+        assert!(again.is_on());
+        // A broken file: the switch still works for this run, and says so.
+        std::fs::write(file::path_in(&profile), b"{ broken").unwrap();
+        let v = again.switch(Some(&profile), false);
+        assert!(!again.is_on());
+        assert_eq!(v.notice.as_deref(), Some(file::NotSaved::Broken.message()));
+        let _ = std::fs::remove_dir_all(&profile);
     }
 
     #[test]

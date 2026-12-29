@@ -13,6 +13,10 @@
 //! A connected Terminal (`connected.rs`) has one more item, "Start the
 //! Agent", enabled while the link is down. It is a native item: no command
 //! of the window reaches it, and a smoke run refuses it.
+//!
+//! Window holds "Broadcast Mode", which turns broadcast mode on or off
+//! (`broadcast.rs`). It has no key of its own: Cmd+Shift+B reaches the page
+//! first, and the page turns it over (`ui/keys.js`).
 
 use tauri::menu::{IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Manager, Wry};
@@ -20,6 +24,7 @@ use tauri::{AppHandle, Manager, Wry};
 const QUIT: &str = "quit";
 const CLOSE_WINDOW: &str = "close-window";
 const START_AGENT: &str = "start-agent";
+const BROADCAST: &str = "broadcast";
 
 /// The item, kept so the link can turn it on and off. `Menu::get` does not
 /// look inside a submenu.
@@ -103,6 +108,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
             &PredefinedMenuItem::minimize(app, None)?,
             &PredefinedMenuItem::maximize(app, Some("Zoom"))?,
             &PredefinedMenuItem::separator(app)?,
+            &MenuItem::with_id(app, BROADCAST, "Broadcast Mode", true, None::<&str>)?,
+            &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, CLOSE_WINDOW, "Close Window", true, Some("Cmd+Shift+W"))?,
         ],
     )?;
@@ -110,6 +117,10 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
 }
 
 pub fn on_event(app: &AppHandle, event: MenuEvent) {
+    if event.id() == BROADCAST {
+        crate::flip_broadcast(app);
+        return;
+    }
     if event.id() == START_AGENT {
         let up = app
             .state::<crate::agent_link::LinkState>()
