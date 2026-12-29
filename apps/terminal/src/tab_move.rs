@@ -3,8 +3,11 @@
 //!
 //! Each command acts for the window whose page called it: the hold, the
 //! cancel and the carry for the window that holds the tab, the claim and
-//! the end for the new window. A page names only the tab. No program
-//! starts a move: the only caller is the page's "Move to new window".
+//! the end for the new window. A page names only the tab, and whether it
+//! was dragged out. No program starts a move: the callers are the page's
+//! "Move to new window" and a drag of the tab out of the strip
+//! (`ui/tear.js`). For a drag the new window opens where the pointer is,
+//! and Rust reads that place itself.
 
 use std::time::Duration;
 
@@ -54,6 +57,7 @@ pub fn tab_move_hold(
     approvals: State<'_, Approvals>,
     held: State<'_, Windows>,
     id: u32,
+    dropped: Option<bool>,
 ) -> Result<(), String> {
     if !sessions.is_open(id) {
         return Err(ENDED.to_owned());
@@ -64,9 +68,17 @@ pub fn tab_move_hold(
     }
     let label = window.label().to_owned();
     let open = windows::open(&app);
+    // A tab that was dragged out: the new window opens where the pointer
+    // is now. The page gives no place.
+    let at = (dropped == Some(true))
+        .then(|| app.cursor_position().ok())
+        .flatten();
     let turn = held.hold(id, &label, &open, || {
         let _ = app.emit_to(label.as_str(), "tab-held", Held { id });
     })?;
+    if let Some(at) = at {
+        held.dropped(id, &label, (at.x, at.y));
+    }
     // A hold with no carry ends by itself: the tab must not stay silent.
     let app = app.clone();
     std::thread::spawn(move || {
@@ -109,8 +121,9 @@ pub fn tab_move_out(
         }
     };
     let to = config.label.clone();
+    let at = held.drop_point(id, &from);
     held.carry(id, &from, &to, carry)?;
-    if let Err(why) = crate::front::build_more(&app, config) {
+    if let Err(why) = crate::front::build_at(&app, config, at) {
         // No window: the tab is back where it was, with what was kept.
         held.back(id, &from, &to);
         release(&app, id, Some(&from), None);

@@ -8,6 +8,7 @@
 const MAIN: &str = include_str!("../ui/main.js");
 const CARRY: &str = include_str!("../ui/carry.js");
 const HTML: &str = include_str!("../ui/index.html");
+const TEAR: &str = include_str!("../ui/tear.js");
 const COMMANDS: &str = include_str!("tab_move.rs");
 
 fn packed(text: &str) -> String {
@@ -15,19 +16,21 @@ fn packed(text: &str) -> String {
 }
 
 #[test]
-fn the_menu_item_is_the_one_way_to_start_a_move() {
+fn the_menu_item_and_a_drag_are_the_ways_to_start_a_move() {
     let main = packed(MAIN);
     assert!(main.contains(
         "{label:\"Movetonewwindow\",key:\"\",enabled:mayMove(tab),run:function(){moveOut(tab);},}"
     ));
-    assert_eq!(main.matches("moveOut(").count(), 2);
+    // The menu item, a tab dragged out, and the function itself.
+    assert_eq!(main.matches("moveOut(").count(), 3);
+    assert_eq!(main.matches("moveOut(tab,true);").count(), 1);
     // The last tab stays, and so does a tab with a request that waits, a
     // tab with unsaved text, a tab whose shell ended and a tab on its way.
     assert!(main.contains(
         "functionmayMove(tab){return(tabs.length>1&&tab.id!==null&&!tab.closed&&!tab.exited&&tab.moving!==true&&!(tab.bar&&tab.bar.pending)&&!window.DocPanel.unsaved(tab));}"
     ));
     assert!(main.contains(
-        "functionmoveOut(tab){if(!mayMove(tab))return;tab.moving=true;invoke(\"tab_move_hold\",{id:tab.id}).then(null,function(err){tab.moving=false;showNotice(String(err));});}"
+        "functionmoveOut(tab,dropped){if(!mayMove(tab))return;tab.moving=true;invoke(\"tab_move_hold\",{id:tab.id,dropped:dropped===true}).then(null,function(err){tab.moving=false;showNotice(String(err));});}"
     ));
     // Each command of the move has one caller in the page.
     for name in [
@@ -49,12 +52,134 @@ fn the_menu_item_is_the_one_way_to_start_a_move() {
         ("stage.js", include_str!("../ui/stage.js")),
         ("link.js", include_str!("../ui/link.js")),
         ("tabmenu.js", include_str!("../ui/tabmenu.js")),
+        ("tear.js", TEAR),
     ] {
         assert!(
             !src.contains("tab_move") && !src.contains("tab_claim"),
             "{name}"
         );
     }
+}
+
+/// A tab that is dragged out of the strip moves like the menu item's tab.
+/// The file that reads the drag calls nothing: it asks whether the tab can
+/// move, and says when it was let go off the strip.
+#[test]
+fn a_drag_out_of_the_strip_is_read_in_one_file_that_calls_nothing() {
+    let code = TEAR
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for word in [
+        "invoke",
+        "__TAURI__",
+        "fetch(",
+        "screenX",
+        "screenY",
+        "innerHTML",
+        "location",
+    ] {
+        assert!(!code.contains(word), "{word}");
+    }
+    let tear = packed(&code);
+    assert!(tear.contains("varSTART=6;varAWAY=24;"));
+    assert!(tear.contains("window.TabTear={attach:attach,away:away,START:START,AWAY:AWAY};"));
+    // Off the strip: out of the window, or far above or below the strip.
+    assert!(tear.contains(
+        "functionaway(p,strip,view){return(p.x<0||p.y<0||p.x>view.w||p.y>view.h||p.y<strip.top-AWAY||p.y>strip.bottom+AWAY);}"
+    ));
+    // The main button only, one drag at a time, and not on the close button.
+    assert!(tear.contains("if(now||e.button!==0||e.isPrimary===false)return;"));
+    assert!(tear.contains("if(e.target&&e.target.closest&&e.target.closest(\"button\"))return;"));
+    // A press that does not move far is a click.
+    assert!(tear.contains(
+        "if(!d.moved&&Math.abs(e.clientX-d.x)+Math.abs(e.clientY-d.y)<START)return;d.moved=true;el.classList.toggle(\"tearing\",off(e)&&may());"
+    ));
+    // The tab goes only when it is let go off the strip and can move.
+    assert!(tear.contains("stop();if(d.moved&&off(e)&&may()){dropped=true;drop();}"));
+    // The click that the browser sends after a drop does not reach the
+    // tab, and a press with no click before it keeps nothing.
+    assert!(tear.contains(
+        "window.addEventListener(\"click\",function(e){if(!dropped)return;dropped=false;e.preventDefault();e.stopPropagation();},true);window.addEventListener(\"pointerdown\",function(){dropped=false;},true);"
+    ));
+    assert_eq!(tear.matches("dropped=true;").count(), 1);
+    assert_eq!(tear.matches("drop()").count(), 1);
+    // A drag that is cut short moves nothing.
+    assert!(tear.contains(
+        "el.addEventListener(\"pointercancel\",function(){if(now&&now.el===el)stop();});el.addEventListener(\"lostpointercapture\",function(){if(now&&now.el===el)stop();});"
+    ));
+    assert!(tear.contains(
+        "window.addEventListener(\"keydown\",function(e){if(!now||e.key!==\"Escape\")return;e.preventDefault();e.stopPropagation();stop();},true);window.addEventListener(\"blur\",stop);"
+    ));
+    // The page gives the tab its drag, with the same rule as the menu item.
+    let main = packed(MAIN);
+    assert!(main.contains(
+        "window.TabTear.attach(tabEl,tabList,function(){returnmayMove(tab);},function(){moveOut(tab,true);});"
+    ));
+    assert_eq!(main.matches("TabTear").count(), 1);
+    let html = packed(HTML);
+    let at = |needle: &str| html.find(needle).unwrap_or_else(|| panic!("{needle}"));
+    assert!(at("<scriptsrc=\"tear.js\">") < at("<scriptsrc=\"main.js\">"));
+    assert!(packed(include_str!("../ui/style.css")).contains(
+        ".tab.tearing{outline:2pxdashedvar(--cyan);outline-offset:-3px;cursor:grabbing;}"
+    ));
+}
+
+/// The page says only that the tab was dropped. Rust reads where the
+/// pointer is, and puts the new window there.
+#[test]
+fn rust_reads_the_place_of_a_drop_and_the_page_gives_none() {
+    let code = COMMANDS.split("\nmod tests {").next().unwrap_or(COMMANDS);
+    let code = packed(code);
+    let hold = &code[code.find("pubfntab_move_hold(").expect("hold")..];
+    let hold = &hold[..hold.find("pubfntab_move_cancel(").expect("cancel")];
+    assert!(hold.contains("id:u32,dropped:Option<bool>,)->Result<(),String>{"));
+    assert!(
+        hold.contains("letat=(dropped==Some(true)).then(||app.cursor_position().ok()).flatten();")
+    );
+    assert!(hold.contains("ifletSome(at)=at{held.dropped(id,&label,(at.x,at.y));}"));
+    let call = ["cursor", "_position("].concat();
+    assert_eq!(code.matches(&call).count(), 1);
+    for (name, src) in [
+        ("main.rs", include_str!("main.rs")),
+        ("front.rs", include_str!("front.rs")),
+        ("windows.rs", include_str!("windows.rs")),
+        ("pty.rs", include_str!("pty.rs")),
+    ] {
+        assert!(!src.contains(&call), "{name}");
+    }
+    // The point is read before the carry gives the tab its window.
+    let out = &code[code.find("pubfntab_move_out(").expect("out")..];
+    let out = &out[..out.find("pubfntab_claim(").expect("claim")];
+    let at = |needle: &str| out.find(needle).unwrap_or_else(|| panic!("{needle}"));
+    assert!(at("letat=held.drop_point(id,&from);") < at("held.carry(id,&from,&to,carry)?;"));
+    // No number of the page is a place: the commands take the tab's
+    // number, the flag and the carry, and the carry has no place.
+    assert!(!code.contains("f64"));
+    let windows = include_str!("windows.rs");
+    let carry = &windows[windows.find("pub struct Carry {").expect("carry")..];
+    let carry = &carry[..carry.find("\n}").expect("end")];
+    // The struct and its seven parts.
+    assert_eq!(carry.matches("pub ").count(), 8);
+    for word in ["f64", "f32", "i32", "i64"] {
+        assert!(!carry.contains(word), "{word}");
+    }
+    // The window is made hidden, put in its place, and then shown.
+    let front = include_str!("front.rs");
+    let front = packed(front.split("#[cfg(test)]").next().unwrap_or(front));
+    assert!(front.contains(
+        "pubfnbuild_at(app:&AppHandle,mutconfig:tauri::utils::config::WindowConfig,at:Option<(f64,f64)>,)->Result<String,String>{ifat.is_some(){config.visible=false;}"
+    ));
+    assert!(front.contains(
+        "ifletSome(at)=at{ifletSome((x,y))=spot(app,&window,at){let_=window.set_position(tauri::PhysicalPosition::new(x,y));}let_=window.show();}Ok(config.label)}"
+    ));
+    assert!(front.contains(
+        "letscreen=app.monitor_from_point(at.0,at.1).ok().flatten()?;letarea=screen.work_area();"
+    ));
+    assert!(front.contains(
+        "letsize=windows::scaled((size.width,size.height),window.scale_factor().unwrap_or(1.0),screen.scale_factor(),);Some(windows::place(at,(area.position.x,area.position.y,area.size.width,area.size.height,),size,screen.scale_factor(),))"
+    ));
 }
 
 #[test]
@@ -280,9 +405,9 @@ fn each_command_acts_for_the_window_that_called_it() {
     );
     assert!(at("if!carry.fits(){") < at("crate::front::plan_more(&app)"));
     assert!(at("crate::front::plan_more(&app)") < at("held.carry(id,&from,&to,carry)?;"));
-    assert!(at("held.carry(id,&from,&to,carry)?;") < at("crate::front::build_more(&app,config)"));
+    assert!(at("held.carry(id,&from,&to,carry)?;") < at("crate::front::build_at(&app,config,at)"));
     // No window: the tab is in its old window again, with what was kept.
-    assert!(out.contains("ifletErr(why)=crate::front::build_more(&app,config){"));
+    assert!(out.contains("ifletErr(why)=crate::front::build_at(&app,config,at){"));
     assert!(out.contains(
         "held.back(id,&from,&to);release(&app,id,Some(&from),None);returnErr(why);}Ok(())}"
     ));
