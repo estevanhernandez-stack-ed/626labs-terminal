@@ -99,9 +99,12 @@ fn the_script_asks_rust_for_nothing_and_opens_nothing() {
 fn off_air_nothing_is_kept_or_drawn() {
     let js = packed(STAGE);
     assert!(js.contains("functioncard(tab,p){if(!onAir||!tab||!tab.stage||!p)return;"));
-    assert!(
-        js.contains("functionmode(on){onAir=on===true;if(!onAir)all.forEach(forget);paintAll();}")
-    );
+    // Going on air, the Stage is on again: the key's "off" is for one show.
+    assert!(js.contains(
+        "functionmode(on){onAir=on===true;if(!onAir)all.forEach(forget);elsewanted=true;paintAll();}"
+    ));
+    assert!(js.contains("varwanted=true;"));
+    assert_eq!(js.matches("wanted=").count(), 3);
     assert!(js.contains(
         "functionforget(tab){vars=tab.stage;s.cards=[];s.cardsEl.textContent=\"\";s.last=0;s.seen=false;s.cells=[];s.cellsEl.textContent=\"\";s.more=0;s.moreFailed=false;s.state=null;s.keyAt=0;s.holdUntil=0;s.heard=0;s.levels=[];s.workSince=0;s.workFor=0;if(s.shot!==null)shot(s,null,null);}"
     ));
@@ -114,7 +117,12 @@ fn off_air_nothing_is_kept_or_drawn() {
 #[test]
 fn a_tab_gets_its_stage_with_its_first_card_and_says_stand_by_after_5_minutes() {
     let js = packed(STAGE);
-    assert!(js.contains("varup=onAir&&wanted&&s.seen;s.layer.classList.toggle(\"up\",up);"));
+    // A tab with a role does not wait for a card: it is up from the moment
+    // it is on air, and it says Stand by (its last news is at 0).
+    assert!(js.contains(
+        "varup=onAir&&wanted&&(s.seen||roleOf(tab)!==null);s.layer.classList.toggle(\"up\",up);"
+    ));
+    assert!(js.contains("s.last=0;s.seen=false;"));
     assert!(js.contains("varSTAND_BY_MS=5*60*1000;"));
     assert!(js.contains("s.layer.classList.toggle(\"idle\",Date.now()-s.last>=STAND_BY_MS);"));
     assert!(js.contains(
@@ -623,7 +631,9 @@ fn the_role_comes_from_the_tab_and_never_from_a_drop_s_text() {
     ));
     // A card keeps its tab, and the role is read from that tab at each paint.
     assert!(js.contains("varrole=roleOf(c.from);"));
-    assert_eq!(js.matches("roleOf(").count(), 9);
+    // Ten places read it. One of them is the Stage of the tab itself: with
+    // a role, it is up on air before its first card.
+    assert_eq!(js.matches("roleOf(").count(), 10);
     for (name, source) in [
         ("stage_hook.rs", include_str!("stage_hook.rs")),
         ("stage_inbox.rs", include_str!("stage_inbox.rs")),

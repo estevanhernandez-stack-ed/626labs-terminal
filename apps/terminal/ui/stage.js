@@ -872,7 +872,10 @@
 
   function paint(tab) {
     var s = tab.stage;
-    var up = onAir && wanted && s.seen;
+    // A tab with a role has its Stage from the moment it is on air, and it
+    // says Stand by until its first news: on a stream such a tab does not
+    // show as it is only because nothing was said yet.
+    var up = onAir && wanted && (s.seen || roleOf(tab) !== null);
     s.layer.classList.toggle("up", up);
     if (!up) return;
     s.layer.classList.toggle("aside", isAside(s, Date.now()));
@@ -932,10 +935,13 @@
     all.forEach(paint);
   }
 
-  // Broadcast mode changed. Going off air, every card is forgotten.
+  // Broadcast mode changed. Going off air, every card is forgotten. Going
+  // on air, the Stage is on: a Stage that the key turned off in the last
+  // show does not stay off for this one.
   function mode(on) {
     onAir = on === true;
     if (!onAir) all.forEach(forget);
+    else wanted = true;
     paintAll();
   }
 
