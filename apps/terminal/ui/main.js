@@ -84,6 +84,7 @@
     var state = words ? ", " + words.toLowerCase() : t && t.working === true ? ", working" : "";
     if (more) state += ", progress " + more.toLowerCase();
     tab.tabEl.setAttribute("aria-label", name + state);
+    tally();
   }
 
   // The words for a tab's progress: our own, never the program's.
@@ -261,6 +262,7 @@
     // container, never on a button, so a stray Enter cannot approve.
     if (tab.bar && tab.bar.pending) tab.bar.el.focus();
     else tab.term.focus();
+    tally();
   }
 
   // A tab with unsaved text in its editor asks first (edit.js).
@@ -595,6 +597,7 @@
     broadcast.on = view.on === true;
     document.body.classList.toggle("broadcast", broadcast.on);
     if (view.notice) showNotice(view.notice);
+    tally();
     if (was === broadcast.on) return;
     // What already shows is drawn again, masked or not. The output that is
     // on screen stays as it was drawn; new output follows the mode.
@@ -606,6 +609,31 @@
       window.DocPanel.refresh(tab);
     });
   }
+
+  // The state of the tab in front, for the tally file (tally.rs). Booleans
+  // and a number go to Rust, no text of a tab. On air only: on a change, and
+  // on each beat so the file does not go stale.
+  var tallySent = "";
+  function tally(beat) {
+    if (!broadcast.on) {
+      tallySent = "";
+      return;
+    }
+    var tab = active && !active.closed ? active : null;
+    var said = {
+      hasTab: tab !== null,
+      working: !!(tab && !tab.exited && tab.view && tab.view.working === true),
+      asks: !!(tab && ((tab.mark && tab.mark.kind === "asks") || (tab.bar && tab.bar.pending))),
+      percent: tab && tab.progress && typeof tab.progress.percent === "number" ? tab.progress.percent : null,
+    };
+    var key = JSON.stringify(said);
+    if (!beat && key === tallySent) return;
+    tallySent = key;
+    invoke("stage_tally", said).then(null, function () {});
+  }
+  setInterval(function () {
+    tally(true);
+  }, 5000);
 
   function retitle(tab) {
     var seq = ++tab.titleSeq;
@@ -1112,6 +1140,7 @@
     if (wasPending && !bar.pending && active === tab && document.activeElement === bar.el) {
       tab.term.focus();
     }
+    tally();
   }
 
   function tabForBar(id) {
