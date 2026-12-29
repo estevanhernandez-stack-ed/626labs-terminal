@@ -309,14 +309,15 @@ mod tests {
         text.split_whitespace().collect()
     }
 
-    /// The command takes booleans and a number: no argument can carry text of
-    /// a tab. The writer's word is the enum.
+    /// The command takes booleans and numbers: no argument can carry text of
+    /// a tab. The writer's word is the enum. The tab's number and its two
+    /// bell counts are for the state frame (`stage_frame.rs`), not the file.
     #[test]
     fn no_text_can_reach_the_file() {
         let main = packed(include_str!("../main.rs"));
         assert_eq!(
             main.matches(
-                "#[tauri::command]fnstage_tally(mode:State<'_,broadcast::Broadcast>,has_tab:bool,working:bool,asks:bool,percent:Option<u8>,){"
+                "#[tauri::command]#[allow(clippy::too_many_arguments)]fnstage_tally(mode:State<'_,broadcast::Broadcast>,inbox:State<'_,stage_inbox::Inbox>,has_tab:bool,working:bool,asks:bool,percent:Option<u8>,tab:Option<u32>,rings:u32,seen_rings:u32,){"
             )
             .count(),
             1
@@ -339,13 +340,14 @@ mod tests {
         assert_eq!(main.matches("tally::report(").count(), 1);
     }
 
-    /// The page sends the four values and nothing else, only on air, and its
-    /// beat goes through the same gate.
+    /// The page sends the four values of the file, the tab's number and its
+    /// two bell counts for the state frame, and nothing else. Only on air,
+    /// and its beat goes through the same gate.
     #[test]
-    fn the_page_sends_four_values_and_only_on_air() {
+    fn the_page_sends_seven_values_and_only_on_air() {
         let js = packed(include_str!("../../ui/main.js"));
         assert!(js.contains(
-            "functiontally(){if(!broadcast.on){tallySent=\"\";return;}vartab=active&&!active.closed?active:null;varsaid={hasTab:tab!==null,working:!!(tab&&!tab.exited&&tab.view&&tab.view.working===true),asks:!!(tab&&((tab.mark&&tab.mark.kind===\"asks\")||(tab.bar&&tab.bar.pending))),percent:tab&&tab.progress&&typeoftab.progress.percent===\"number\"?tab.progress.percent:null,};"
+            "functiontally(){if(!broadcast.on){tallySent=\"\";return;}vartab=active&&!active.closed?active:null;varsaid={hasTab:tab!==null,working:!!(tab&&!tab.exited&&tab.view&&tab.view.working===true),asks:!!(tab&&((tab.mark&&tab.mark.kind===\"asks\")||(tab.bar&&tab.bar.pending))),percent:tab&&tab.progress&&typeoftab.progress.percent===\"number\"?tab.progress.percent:null,tab:tab?tab.id:null,rings:tab?tab.rings:0,seenRings:tab?tab.seenRings:0,};"
         ));
         assert!(js.contains(
             "varnow=Date.now();if(key===tallySent&&now-tallyAt<TALLY_BEAT_MS)return;tallySent=key;tallyAt=now;invoke(\"stage_tally\",said).then(null,function(){});}setInterval(tally,TALLY_LOOK_MS);"

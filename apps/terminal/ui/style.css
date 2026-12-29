@@ -142,6 +142,18 @@ body.broadcast .on-air { display: inline-block; }
 .stage-idle { display: none; margin: auto; padding-bottom: 14px; border-bottom: 5px solid var(--cyan); font-size: 64px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--fg-2); animation: stage-fade 900ms ease backwards; }
 .stage.idle .stage-cards { display: none; }
 .stage.idle .stage-idle { display: block; }
+/* The state frame: a line around the Stage and one large word, in the
+   colour of the state. The colour changes in 900ms. "Needs a human" also
+   breathes, slowly, and not under reduced motion. */
+.stage-frame { position: absolute; inset: 0; border: 4px solid transparent; transition: border-color 900ms ease; }
+.stage-state { flex: 0 0 auto; align-self: flex-start; display: none; margin-bottom: 14px; padding: 4px 18px 6px; border-radius: 8px; background: var(--state); color: var(--bg-0); font-size: 34px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; white-space: nowrap; transition: background-color 900ms ease; }
+.stage.s-working { --state: var(--cyan); }
+.stage.s-waiting { --state: #7f8ea3; }
+.stage.s-human { --state: var(--magenta); }
+.stage.s-done { --state: #2ee6c9; }
+.stage.s-working .stage-frame, .stage.s-waiting .stage-frame, .stage.s-human .stage-frame, .stage.s-done .stage-frame { border-color: var(--state); }
+.stage.s-working .stage-state, .stage.s-waiting .stage-state, .stage.s-human .stage-state, .stage.s-done .stage-state { display: block; }
+.stage.s-human .stage-state { animation: stage-breathe 1800ms ease-in-out infinite alternate; }
 /* The work rail: one cell for each tool call, a shape for its kind. A cell
    dims to 35% when its call ends, in 1.2s. A failed call turns magenta and
    stays bright. The word is of the call that runs now. */
@@ -165,9 +177,11 @@ body.broadcast .on-air { display: inline-block; }
 @keyframes stage-in { from { opacity: 0; transform: translateY(20px); } }
 @keyframes stage-fade { from { opacity: 0; } }
 @keyframes stage-live { from { opacity: 0.35; } to { opacity: 1; } }
+@keyframes stage-breathe { from { opacity: 0.6; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) {
   .stage-card { animation-name: stage-fade; }
   .stage-card.live::after { animation: none; }
+  .stage.s-human .stage-state { animation: none; }
 }
 #term .xterm .xterm-viewport { overflow-y: hidden; background-color: transparent; } /* xterm.js 6 scrolls in an element of its own; this one kept a native scroll bar and a black ground, and both showed under the last row */
 .approval { flex: 0 0 auto; margin: 0 8px 6px 0; padding: 0.55rem 0.75rem; background: var(--bg-1); border: 1px solid var(--border-1); border-left: 4px solid var(--magenta); border-radius: 4px; font-family: var(--font-display); font-size: 0.85rem; outline: none; }

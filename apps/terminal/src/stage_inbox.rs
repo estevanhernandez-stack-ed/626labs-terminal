@@ -12,6 +12,7 @@
 use crate::broadcast::mask::Aliases;
 use crate::broadcast::{stage_dir, Broadcast, MASK_LINE};
 use crate::pty::Sessions;
+use crate::stage_frame::Frame;
 use crate::stage_hook::{self, Event, INBOX, MAX_DURATION_MS, MAX_INDEX};
 use crate::stage_rail::{Rail, Shown};
 use serde::Serialize;
@@ -416,11 +417,11 @@ impl Order {
     }
 }
 
-/// What the app keeps for the inbox: the order of the batches, and the limit
-/// of the work rail (`stage_rail.rs`). The first lock holds a pass and a clear
-/// apart.
+/// What the app keeps for the Stage: the order of the batches, the limit of
+/// the work rail (`stage_rail.rs`) and the state frame (`stage_frame.rs`).
+/// The first lock holds a pass and a clear apart.
 #[derive(Default)]
-pub struct Inbox(Mutex<Order>, Mutex<Rail>);
+pub struct Inbox(Mutex<Order>, Mutex<Rail>, Frame);
 
 impl Inbox {
     fn order(&self) -> MutexGuard<'_, Order> {
@@ -435,6 +436,12 @@ impl Inbox {
     /// too close together are counted, not sent one by one.
     pub fn limited(&self, cards: Vec<Card>, at: Instant) -> Vec<Shown> {
         self.rail().step(cards, at)
+    }
+
+    /// The state frame: the page's reports go in, and the loop asks it for
+    /// the word.
+    pub fn frame(&self) -> &Frame {
+        &self.2
     }
 
     /// One look of the loop. Off air it reads nothing.
@@ -468,6 +475,7 @@ impl Inbox {
     /// After a switch of the mode, in either direction: the drops and the
     /// held batches are from another moment.
     pub fn switched(&self, profile: Option<&Path>, was_on: bool, on: bool) {
+        self.2.switched(was_on, on);
         if was_on != on {
             let mut order = self.order();
             *order = Order::default();
@@ -496,7 +504,12 @@ pub fn start(app: tauri::AppHandle) {
         if done.failed {
             say();
         }
-        for shown in &app.state::<Inbox>().limited(done.cards, at) {
+        let inbox = app.state::<Inbox>();
+        let mut shown = inbox.limited(done.cards, at);
+        let on = app.state::<Broadcast>().is_on();
+        let word = inbox.frame().tick(on, crate::approval::now_ms());
+        shown.extend(word.map(Shown::Frame));
+        for shown in &shown {
             let _ = app.emit("stage", shown);
         }
     });
@@ -1155,6 +1168,46 @@ mod tests {
         ));
     }
 
+    /// A switch of the mode also starts the state frame again, and the
+    /// page's report is its one way in.
+    #[test]
+    fn a_switch_starts_the_state_frame_again() {
+        use crate::stage_frame::{Front, Word};
+        let kept = Inbox::default();
+        let front = Front {
+            tab: Some(7),
+            working: true,
+            asks: false,
+            rings: 0,
+            seen_rings: 0,
+        };
+        kept.frame().report(true, front, 1_000);
+        assert_eq!(
+            kept.frame().tick(true, 1_000).map(|s| s.state),
+            Some(Word::Working)
+        );
+        // No change of the mode: the word is kept, so it is not said again.
+        kept.switched(None, true, true);
+        assert_eq!(kept.frame().tick(true, 9_000), None);
+        kept.switched(None, true, false);
+        kept.switched(None, false, true);
+        assert_eq!(kept.frame().tick(true, 9_500), None);
+        kept.frame().report(true, front, 9_600);
+        assert_eq!(
+            kept.frame().tick(true, 9_600).map(|s| s.state),
+            Some(Word::Working)
+        );
+        let main = code(include_str!("main.rs"));
+        assert_eq!(
+            main.matches("inbox.frame().report(mode.is_on(),seen,approval::now_ms());")
+                .count(),
+            1
+        );
+        assert_eq!(main.matches(".frame()").count(), 1);
+        assert_eq!(here().matches(".frame().tick(").count(), 1);
+        assert!(here().contains("self.2.switched(was_on,on);"));
+    }
+
     /// The code of a file, with no comments, no tests and no spaces.
     fn code(source: &str) -> String {
         let source = source.split("mod tests {").next().unwrap_or(source);
@@ -1177,8 +1230,10 @@ mod tests {
         let tick = &here[here.find("pubfntick(").unwrap()..];
         assert!(tick.find(gate).unwrap() < tick.find("stage_dir::find(").unwrap());
         // The thread does no file work of its own: its one look is `tick`.
+        // The other `tick` is the state frame's, which has no file.
         let start = &here[here.find("pubfnstart(").unwrap()..];
-        assert_eq!(start.matches(".tick(").count(), 1);
+        assert_eq!(start.matches(".tick(").count(), 2);
+        assert_eq!(start.matches(".frame().tick(").count(), 1);
         assert_eq!(start.matches("clear(").count(), 1);
         for no in ["pass(", "read_", "read(", "std::fs"] {
             assert!(!start.contains(no), "{no}");
@@ -1204,11 +1259,12 @@ mod tests {
         let call = ["emit(", "\"stage\""].concat();
         assert_eq!(here().matches(&call).count(), 1);
         assert!(here().contains(&format!(
-            "forshownin&app.state::<Inbox>().limited(done.cards,at){{let_=app.{call},shown);}}"
+            "letmutshown=inbox.limited(done.cards,at);leton=app.state::<Broadcast>().is_on();letword=inbox.frame().tick(on,crate::approval::now_ms());shown.extend(word.map(Shown::Frame));forshownin&shown{{let_=app.{call},shown);}}"
         )));
-        // What is sent is a card, or a count of the work rail with no text.
+        // What is sent is a card, a count of the work rail or a word of the
+        // state frame. The last two hold no text.
         let rail = code(include_str!("stage_rail.rs"));
-        assert!(rail.contains("pubenumShown{Card(Card),More(More),}"));
+        assert!(rail.contains("pubenumShown{Card(Card),More(More),Frame(Said),}"));
         assert!(rail.contains("pubstructMore{pubtab:u32,pubevent:&'staticstr,pubcount:u32,}"));
         for (name, source) in [
             ("main.rs", include_str!("main.rs")),
