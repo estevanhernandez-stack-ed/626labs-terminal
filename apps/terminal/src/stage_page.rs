@@ -511,7 +511,7 @@ fn the_role_comes_from_the_tab_and_never_from_a_drop_s_text() {
     ));
     // A card keeps its tab, and the role is read from that tab at each paint.
     assert!(js.contains("varrole=roleOf(c.from);"));
-    assert_eq!(js.matches("roleOf(").count(), 4);
+    assert_eq!(js.matches("roleOf(").count(), 7);
     for (name, source) in [
         ("stage_hook.rs", include_str!("stage_hook.rs")),
         ("stage_inbox.rs", include_str!("stage_inbox.rs")),
@@ -526,18 +526,24 @@ fn the_role_comes_from_the_tab_and_never_from_a_drop_s_text() {
 }
 
 #[test]
-fn a_tab_behind_shows_its_cards_on_other_tabs_only_with_a_role() {
+fn a_tab_shows_another_tab_s_cards_only_when_both_have_a_role() {
     let js = packed(STAGE);
-    assert!(js.contains("functionlisteners(from){returnroleOf(from)===null?[from]:withAll(from);}"));
+    assert!(js.contains(
+        "functionlisteners(from){if(roleOf(from)===null)return[from];returnwithAll(from).filter(function(tab){returntab===from||roleOf(tab)!==null;});}"
+    ));
     assert!(js.contains("returnlisteners(from).filter(function(tab){vars=tab.stage;varcard=cardFor(s,from,p.messageId);"));
     // Two tabs can send the same message id: a card is its tab's.
     assert!(js.contains("if(s.cards[i].from===from&&s.cards[i].id===id)returns.cards[i];"));
     // A stop ends only the cards of its own tab.
     assert!(js.contains("other.stage.cards.forEach(function(c){if(c.from===tab)c.done=true;});"));
-    // A tab that loses its role takes its cards off the other tabs.
+    // A tab with no role is on its own. A tab that loses its role takes its
+    // cards off the other tabs, and the cards of the other tabs leave its
+    // Stage; a Stage that held only such cards goes with them.
+    assert!(js.contains("if(!known)sweep();paintAll();"));
     assert!(js.contains(
-        "if(!known){all.forEach(function(other){if(other===tab)return;other.stage.cards=other.stage.cards.filter(function(c){if(c.from!==tab)returntrue;c.el.remove();returnfalse;});});}"
+        "functionsweep(){all.forEach(function(tab){vars=tab.stage;varalone=roleOf(tab)===null;s.cards=s.cards.filter(function(c){if(c.from===tab||(!alone&&roleOf(c.from)!==null))returntrue;c.el.remove();returnfalse;});if(s.cards.length===0&&s.cells.length===0)s.seen=false;});}"
     ));
+    assert_eq!(js.matches("sweep()").count(), 2);
     // The work rail and the state frame stay the tab's own.
     assert!(js.contains("varshown=p.event===\"message\"?message(tab,p):tool(s,p)?[tab]:[];"));
 }
