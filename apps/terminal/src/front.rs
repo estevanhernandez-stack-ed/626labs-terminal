@@ -71,6 +71,14 @@ pub fn open_main(app: &tauri::App) -> tauri::Result<()> {
 /// Not from a command that runs on the main thread: making a window there
 /// hangs on Windows.
 pub fn open_more(app: &AppHandle) -> Result<String, String> {
+    let config = plan_more(app)?;
+    build_more(app, config)
+}
+
+/// The next window, not made yet: its label, title and class. A tab that
+/// moves keeps its carry for that label before the window is there
+/// (`tab_move.rs`).
+pub fn plan_more(app: &AppHandle) -> Result<tauri::utils::config::WindowConfig, String> {
     let open = windows::open(app);
     let mut config = app
         .config()
@@ -86,6 +94,14 @@ pub fn open_more(app: &AppHandle) -> Result<String, String> {
         config.title = windows::side_title(n);
         config.window_classname = Some(windows::SIDE_CLASS.to_owned());
     }
+    Ok(config)
+}
+
+/// Makes the window of a plan. Gives its label.
+pub fn build_more(
+    app: &AppHandle,
+    config: tauri::utils::config::WindowConfig,
+) -> Result<String, String> {
     tauri::WebviewWindowBuilder::from_config(app, &config)
         .and_then(|builder| builder.build())
         .map_err(|_| NOT_OPENED.to_owned())?;
@@ -270,6 +286,19 @@ mod tests {
         let main = packed(include_str!("main.rs"));
         let open = ["front::open", "_more("].concat();
         assert_eq!(main.matches(&open).count(), 1);
+        // One more window is planned and then built. A tab that moves keeps
+        // its carry for the planned label before the window is there.
+        assert!(here.contains(
+            "pubfnopen_more(app:&AppHandle)->Result<String,String>{letconfig=plan_more(app)?;build_more(app,config)}"
+        ));
+        assert!(here.contains(
+            &[
+                "pubfnbuild_more(app:&AppHandle,config:tauri::utils::config::WindowConfig,)->Result<String,String>{tauri::",
+                &call,
+                "app,&config)"
+            ]
+            .concat()
+        ));
         assert!(main.contains(
             "#[tauri::command(async)]fnwindow_new(app:tauri::AppHandle)->Result<(),String>{front::open_more(&app).map(|_|())}"
         ));

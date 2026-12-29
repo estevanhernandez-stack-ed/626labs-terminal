@@ -106,19 +106,29 @@ mod tests {
             "{label:\"Clear\",key:\"\",enabled:term.buffer.active.type!==\"alternate\",run:function(){term.clear();},}",
             "{label:\"Role:\"+window.Stage.roleName(tab),key:\"\",enabled:true,run:function(){roleMenu(tab,x,y);},}",
             "{label:\"Newwindow\",key:window.Keys.hint(\"window\"),enabled:true,run:newWindow,}",
+            "{label:\"Movetonewwindow\",key:\"\",enabled:mayMove(tab),run:function(){moveOut(tab);},}",
             // The second menu: the list's roles, then the way back to none.
             "varitems=window.Stage.roles().map(function(role){return{label:role.name,key:tab.role===role.id?\"On\":\"\",enabled:true,run:function(){showNotice(window.Stage.cast(tab,role.id));},};});",
             "items.push({label:\"Norole\",key:tab.role?\"\":\"On\",enabled:true,run:function(){showNotice(window.Stage.cast(tab,null));},});",
         ] {
             assert!(js.contains(item), "{item}");
         }
-        // Copy, Paste, Select all, Clear, Role, New window, and "No role" of
-        // the second menu. The broadcast item's label is one of two fixed
-        // texts.
-        assert_eq!(js.matches("label:\"").count(), 7);
-        assert_eq!(js.matches("label:").count(), 9);
-        // A role is set in one place, with a value of the list or null.
-        assert_eq!(js.matches("window.Stage.cast(").count(), 2);
+        // Copy, Paste, Select all, Clear, Role, New window, Move to new
+        // window, and "No role" of the second menu. The broadcast item's
+        // label is one of two fixed texts.
+        assert_eq!(js.matches("label:\"").count(), 8);
+        assert_eq!(js.matches("label:").count(), 10);
+        // A role is set by the role menu, with a value of the list or null,
+        // and for a tab that moved here with the role it had: the Stage
+        // takes a value of its list or none.
+        assert_eq!(js.matches("window.Stage.cast(").count(), 3);
+        assert!(js.contains("if(carry.role)window.Stage.cast(tab,carry.role);"));
+        let stage = include_str!("../ui/stage.js")
+            .split_whitespace()
+            .collect::<String>();
+        assert!(stage.contains(
+            "functioncast(tab,id){varknown=Object.prototype.hasOwnProperty.call(ROLES,id);tab.role=known?id:null;"
+        ));
         assert_eq!(js.matches("roleMenu(").count(), 2);
         // The window script reads a tab's role and never writes it.
         assert_eq!(js.matches(".role=").count(), js.matches(".role===").count());

@@ -13,11 +13,31 @@
 //! What belongs to no tab yet (a second start, a file to show, a notice, a
 //! tab for the Agent's request) goes to the window that the person used
 //! last. Broadcast mode and the Agent link's state go to every window.
+//!
+//! A tab can move to a new window. Its shell goes on and keeps its number.
+//! The move has four steps, each by the page's own call:
+//!
+//! 1. The page that holds the tab asks for a hold. From then on, what the
+//!    shell makes is kept here, in order, and reaches no page. The page is
+//!    told with one event, sent after everything that came before it, so
+//!    the page knows that its screen is complete.
+//! 2. The page hands over what the new page needs to draw the tab (the
+//!    carry: the screen as text, its size, the folder, the title, the role
+//!    and the file in the panel). The new window is made, and it owns the
+//!    tab from then on.
+//! 3. The new page claims the carry, once.
+//! 4. The new page says that the tab stands. What was kept is sent to it,
+//!    in order, and the move is over.
+//!
+//! A hold that is not followed by step 2 ends by itself, and the tab stays
+//! where it is. A new window that closes before step 4 ends the tab's
+//! shell, as any window does for its tabs. No program starts a move.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::front::MAIN;
@@ -32,6 +52,84 @@ pub const SIDE_CLASS: &str = "Terminal626Side";
 pub const MAX_SIDES: usize = 7;
 /// What the person reads when no more windows open.
 pub const FULL: &str = "No more windows. Close one first.";
+
+/// The most text of a carried screen, in bytes.
+pub const MAX_SCREEN: usize = 4_000_000;
+/// The most that is kept for a tab on its way, in bytes of text. Past it
+/// the oldest pieces go: the tab's program draws its screen again when the
+/// new page gives it its size.
+pub const MAX_HELD: usize = 8_000_000;
+/// How long a hold waits for the carry.
+pub const HOLD_MS: u64 = 10_000;
+/// What the person reads when a tab cannot move.
+pub const NOT_HERE: &str = "This tab is not in this window.";
+pub const ON_ITS_WAY: &str = "This tab is on its way to another window.";
+pub const NOT_HELD: &str = "The move ran out of time. The tab stays here.";
+pub const BAD_CARRY: &str = "The tab could not move. It stays here.";
+
+/// What a new page needs to draw a tab that moved to it. The old page
+/// makes it; it is kept in memory only, and given out once.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Carry {
+    /// The screen and its scrollback, as the text that draws them again.
+    pub screen: String,
+    pub cols: u16,
+    pub rows: u16,
+    pub folder: String,
+    /// The title that the tab's program set, as it sent it.
+    pub title: Option<String>,
+    /// The tab's role on the Stage: an id of the page's fixed list.
+    pub role: Option<String>,
+    /// The file in the tab's Markdown panel.
+    pub doc: Option<String>,
+}
+
+impl Carry {
+    /// True when every part is inside its limits.
+    pub fn fits(&self) -> bool {
+        let short = |text: &Option<String>, most: usize| {
+            text.as_ref()
+                .is_none_or(|t| !t.is_empty() && t.len() <= most)
+        };
+        let role_ok = self.role.as_ref().is_none_or(|r| {
+            r.len() <= 32
+                && r.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        });
+        self.screen.len() <= MAX_SCREEN
+            && (1..=1000).contains(&self.cols)
+            && (1..=500).contains(&self.rows)
+            && self.folder.len() <= 2048
+            && short(&self.title, 1024)
+            && short(&self.role, 32)
+            && role_ok
+            && short(&self.doc, 2048)
+    }
+}
+
+/// A tab on its way to another window.
+struct Move {
+    /// The window that lets it go.
+    from: String,
+    /// The window that it goes to, once that window is made.
+    to: Option<String>,
+    /// What its shell made on the way: the event and its payload, in order.
+    held: VecDeque<(String, Value)>,
+    bytes: usize,
+    /// This hold, and no later one of the same tab.
+    turn: u64,
+}
+
+/// The size of a payload, near enough for the limit.
+fn weight(value: &Value) -> usize {
+    match value {
+        Value::String(text) => text.len() + 8,
+        Value::Array(list) => list.iter().map(weight).sum::<usize>() + 8,
+        Value::Object(map) => map.iter().map(|(k, v)| k.len() + weight(v)).sum::<usize>() + 8,
+        _ => 8,
+    }
+}
 
 /// The label of the side window with this number.
 pub fn side_label(n: u32) -> String {
@@ -73,6 +171,12 @@ struct Inner {
     ready: HashSet<String>,
     /// The window of each tab.
     owners: HashMap<u32, String>,
+    /// The tabs on their way to another window.
+    moving: HashMap<u32, Move>,
+    /// The carry that waits for each new window.
+    carried: HashMap<String, (u32, Carry)>,
+    /// How many holds were given.
+    turns: u64,
 }
 
 /// The windows and their tabs.
@@ -112,9 +216,189 @@ impl Windows {
         self.with(|i| i.owners.insert(tab, label.to_owned()));
     }
 
-    /// The tab's shell is gone.
+    /// The tab's shell is gone, and so is a move of it.
     pub fn forget(&self, tab: u32) {
-        self.with(|i| i.owners.remove(&tab));
+        self.with(|i| {
+            i.owners.remove(&tab);
+            i.moving.remove(&tab);
+            i.carried.retain(|_, (t, _)| *t != tab);
+        });
+    }
+
+    /// True when one more side window can open, with these windows open.
+    pub fn room(open: &[String]) -> bool {
+        let first = open.iter().any(|l| l == MAIN);
+        // With no first window the next window is the first one again.
+        !first || open.iter().filter(|l| side_number(l).is_some()).count() < MAX_SIDES
+    }
+
+    /// Step 1 of a move. `from` is the window whose page asks. `said` tells
+    /// that page, and runs before any later output of the tab can be sent,
+    /// so the page hears it after everything that came before. Gives the
+    /// number of this hold.
+    pub fn hold(
+        &self,
+        tab: u32,
+        from: &str,
+        open: &[String],
+        said: impl FnOnce(),
+    ) -> Result<u64, &'static str> {
+        self.with(|i| {
+            if i.owners.get(&tab).map(String::as_str) != Some(from)
+                || !open.iter().any(|l| l == from)
+            {
+                return Err(NOT_HERE);
+            }
+            if i.moving.contains_key(&tab) {
+                return Err(ON_ITS_WAY);
+            }
+            if !Self::room(open) {
+                return Err(FULL);
+            }
+            i.turns += 1;
+            let turn = i.turns;
+            i.moving.insert(
+                tab,
+                Move {
+                    from: from.to_owned(),
+                    to: None,
+                    held: VecDeque::new(),
+                    bytes: 0,
+                    turn,
+                },
+            );
+            said();
+            Ok(turn)
+        })
+    }
+
+    /// A hold ends with no move: by the page's word (`turn` is none), or
+    /// because the carry did not come in time. What was kept goes back to
+    /// the window that holds the tab, in order. True when a hold ended.
+    pub fn release(
+        &self,
+        tab: u32,
+        from: Option<&str>,
+        turn: Option<u64>,
+        mut send: impl FnMut(&str, &str, &Value),
+    ) -> bool {
+        self.with(|i| {
+            let ours = i.moving.get(&tab).is_some_and(|m| {
+                m.to.is_none()
+                    && from.is_none_or(|f| m.from == f)
+                    && turn.is_none_or(|t| m.turn == t)
+            });
+            if !ours {
+                return false;
+            }
+            if let Some(m) = i.moving.remove(&tab) {
+                for (event, value) in &m.held {
+                    send(&m.from, event, value);
+                }
+            }
+            true
+        })
+    }
+
+    /// True while this window's page may hand over the carry of the tab.
+    pub fn held_by(&self, tab: u32, from: &str) -> bool {
+        self.with(|i| {
+            i.moving
+                .get(&tab)
+                .is_some_and(|m| m.to.is_none() && m.from == from)
+        })
+    }
+
+    /// Step 2 of a move: the new window `to` is made, and it owns the tab.
+    pub fn carry(&self, tab: u32, from: &str, to: &str, carry: Carry) -> Result<(), &'static str> {
+        self.with(|i| {
+            let Some(m) = i.moving.get_mut(&tab) else {
+                return Err(NOT_HELD);
+            };
+            if m.to.is_some() || m.from != from || to == from {
+                return Err(NOT_HELD);
+            }
+            m.to = Some(to.to_owned());
+            i.owners.insert(tab, to.to_owned());
+            i.carried.insert(to.to_owned(), (tab, carry));
+            Ok(())
+        })
+    }
+
+    /// The new window could not be made: the tab is in its old window
+    /// again, still held.
+    pub fn back(&self, tab: u32, from: &str, to: &str) {
+        self.with(|i| {
+            let ours = i
+                .moving
+                .get(&tab)
+                .is_some_and(|m| m.from == from && m.to.as_deref() == Some(to));
+            if !ours {
+                return;
+            }
+            if let Some(m) = i.moving.get_mut(&tab) {
+                m.to = None;
+            }
+            i.owners.insert(tab, from.to_owned());
+            i.carried.remove(to);
+        });
+    }
+
+    /// Step 3 of a move: the carry for this window, once.
+    pub fn claim(&self, label: &str) -> Option<(u32, Carry)> {
+        self.with(|i| i.carried.remove(label))
+    }
+
+    /// Step 4 of a move: the tab stands in its new window. What was kept
+    /// is sent there, in order. True when a move ended.
+    pub fn arrived(&self, tab: u32, label: &str, mut send: impl FnMut(&str, &Value)) -> bool {
+        self.with(|i| {
+            let ours = i
+                .moving
+                .get(&tab)
+                .is_some_and(|m| m.to.as_deref() == Some(label))
+                && !i.carried.contains_key(label);
+            if !ours {
+                return false;
+            }
+            if let Some(m) = i.moving.remove(&tab) {
+                for (event, value) in &m.held {
+                    send(event, value);
+                }
+            }
+            true
+        })
+    }
+
+    /// Where an event of a tab goes. A tab on its way keeps it: `kept`
+    /// gives the payload. Any other tab sends it to its window with `send`.
+    /// One lock is held from the check to the send, so a hold never comes
+    /// between them. False only when a send failed.
+    pub fn route(
+        &self,
+        tab: u32,
+        event: &str,
+        kept: impl FnOnce() -> Option<Value>,
+        send: impl FnOnce(&str) -> bool,
+    ) -> bool {
+        self.with(|i| {
+            if let Some(m) = i.moving.get_mut(&tab) {
+                if let Some(value) = kept() {
+                    m.bytes += weight(&value);
+                    m.held.push_back((event.to_owned(), value));
+                    while m.bytes > MAX_HELD && m.held.len() > 1 {
+                        if let Some((_, old)) = m.held.pop_front() {
+                            m.bytes = m.bytes.saturating_sub(weight(&old));
+                        }
+                    }
+                }
+                return true;
+            }
+            match i.owners.get(&tab) {
+                Some(label) => send(label),
+                None => true,
+            }
+        })
     }
 
     /// The page of this window listens.
@@ -131,6 +415,7 @@ impl Windows {
     pub fn gone(&self, label: &str) -> Vec<u32> {
         self.with(|i| {
             i.ready.remove(label);
+            i.carried.remove(label);
             if i.last.as_deref() == Some(label) {
                 i.last = None;
             }
@@ -171,6 +456,7 @@ impl Windows {
     }
 
     /// The window that owns a tab. A closed window owns none (`gone`).
+    #[cfg(test)]
     pub fn owner(&self, tab: u32) -> Option<String> {
         self.with(|i| i.owners.get(&tab).cloned())
     }
@@ -218,11 +504,15 @@ pub fn of(app: &AppHandle, tab: u32) -> Option<String> {
 /// the open windows: a closed window owns no tab, and an event for a label
 /// with no window reaches no listener.
 pub fn emit_tab<S: Serialize + Clone>(app: &AppHandle, tab: u32, event: &str, payload: S) -> bool {
-    let owner = app.try_state::<Windows>().and_then(|held| held.owner(tab));
-    match owner {
-        Some(label) => app.emit_to(label, event, payload).is_ok(),
-        None => true,
-    }
+    let Some(held) = app.try_state::<Windows>() else {
+        return true;
+    };
+    held.route(
+        tab,
+        event,
+        || serde_json::to_value(&payload).ok(),
+        |label| app.emit_to(label, event, &payload).is_ok(),
+    )
 }
 
 /// Sends an event to the window that the person used last.
@@ -329,6 +619,277 @@ mod tests {
         // A move: the tab is in the other window from then on.
         w.own(2, "main");
         assert_eq!(w.of(2, &both).as_deref(), Some("main"));
+    }
+
+    fn carry() -> Carry {
+        Carry {
+            screen: "$ echo hi\r\nhi".into(),
+            cols: 120,
+            rows: 30,
+            folder: "C:\\work".into(),
+            title: Some("build".into()),
+            role: Some("host".into()),
+            doc: None,
+        }
+    }
+
+    /// Sends one event of a tab the way `emit_tab` does, and writes down
+    /// where it went.
+    fn send(w: &Windows, tab: u32, text: &str, log: &std::cell::RefCell<Vec<String>>) {
+        w.route(
+            tab,
+            "pty-output",
+            || Some(Value::String(text.to_owned())),
+            |label| {
+                log.borrow_mut().push(format!("{label}:{text}"));
+                true
+            },
+        );
+    }
+
+    #[test]
+    fn a_hold_is_for_a_tab_of_the_asking_window_with_room_for_one_more() {
+        let w = Windows::default();
+        let both = labels(&["main", "side-1"]);
+        w.own(1, "main");
+        w.own(2, "side-1");
+        let said = std::cell::Cell::new(0);
+        let say = || said.set(said.get() + 1);
+        // Another window's tab, a tab of no window, a window that is gone.
+        assert_eq!(w.hold(2, "main", &both, say), Err(NOT_HERE));
+        assert_eq!(w.hold(9, "main", &both, say), Err(NOT_HERE));
+        assert_eq!(w.hold(2, "side-1", &labels(&["main"]), say), Err(NOT_HERE));
+        // No room: the first window and seven more are open.
+        let full = labels(&[
+            "main", "side-1", "side-2", "side-3", "side-4", "side-5", "side-6", "side-7",
+        ]);
+        assert_eq!(w.hold(1, "main", &full, say), Err(FULL));
+        assert!(!Windows::room(&full));
+        assert!(Windows::room(&full[..7]));
+        // With no first window the new window is the first one again.
+        assert!(Windows::room(&full[1..]));
+        assert_eq!(said.get(), 0);
+        // The page is told once, inside the hold.
+        assert_eq!(w.hold(1, "main", &both, say), Ok(1));
+        assert_eq!(said.get(), 1);
+        assert!(w.held_by(1, "main"));
+        assert!(!w.held_by(1, "side-1"));
+        assert!(!w.held_by(2, "side-1"));
+        // Not twice.
+        assert_eq!(w.hold(1, "main", &both, say), Err(ON_ITS_WAY));
+        assert_eq!(said.get(), 1);
+        // Each hold has its own number.
+        assert_eq!(w.hold(2, "side-1", &both, say), Ok(2));
+    }
+
+    #[test]
+    fn what_a_held_tab_makes_is_kept_in_order_and_goes_back_when_the_hold_ends() {
+        let w = Windows::default();
+        let open = labels(&["main"]);
+        let log = std::cell::RefCell::new(Vec::new());
+        w.own(1, "main");
+        w.own(2, "main");
+        send(&w, 1, "a", &log);
+        let turn = w.hold(1, "main", &open, || ()).unwrap();
+        send(&w, 1, "b", &log);
+        send(&w, 2, "other", &log);
+        send(&w, 1, "c", &log);
+        // Nothing of the held tab went out; the other tab is not touched.
+        assert_eq!(*log.borrow(), ["main:a", "main:other"]);
+        // Not by another window's word, and not by an older hold's clock.
+        let back = |label: &str, event: &str, value: &Value| {
+            log.borrow_mut()
+                .push(format!("{label}:{event}:{}", value.as_str().unwrap()));
+        };
+        assert!(!w.release(1, Some("side-1"), None, back));
+        assert!(!w.release(1, None, Some(turn + 1), back));
+        assert!(!w.release(2, Some("main"), None, back));
+        assert!(w.held_by(1, "main"));
+        // The clock of this hold: all of it goes back, in order.
+        assert!(w.release(1, None, Some(turn), back));
+        assert_eq!(
+            log.borrow()[2..],
+            ["main:pty-output:b", "main:pty-output:c"]
+        );
+        assert!(!w.held_by(1, "main"));
+        assert!(!w.release(1, None, Some(turn), back));
+        // The tab is as it was.
+        send(&w, 1, "d", &log);
+        assert_eq!(log.borrow().last().unwrap(), "main:d");
+        assert_eq!(w.owner(1).as_deref(), Some("main"));
+        // By the page's word.
+        w.hold(1, "main", &open, || ()).unwrap();
+        assert!(w.release(1, Some("main"), None, back));
+    }
+
+    #[test]
+    fn a_moved_tab_is_in_the_new_window_and_gets_what_was_kept_after_its_screen() {
+        let w = Windows::default();
+        let open = labels(&["main"]);
+        let log = std::cell::RefCell::new(Vec::new());
+        w.own(1, "main");
+        let turn = w.hold(1, "main", &open, || ()).unwrap();
+        send(&w, 1, "a", &log);
+        // Only the window that holds the tab hands it over, and not to
+        // itself.
+        assert_eq!(w.carry(1, "side-1", "side-2", carry()), Err(NOT_HELD));
+        assert_eq!(w.carry(1, "main", "main", carry()), Err(NOT_HELD));
+        assert_eq!(w.carry(2, "main", "side-1", carry()), Err(NOT_HELD));
+        assert_eq!(w.owner(1).as_deref(), Some("main"));
+        assert_eq!(w.carry(1, "main", "side-1", carry()), Ok(()));
+        assert_eq!(w.owner(1).as_deref(), Some("side-1"));
+        // Once.
+        assert_eq!(w.carry(1, "main", "side-3", carry()), Err(NOT_HELD));
+        assert!(!w.held_by(1, "main"));
+        // The hold's clock and the old page's cancel end nothing now.
+        let never = |_: &str, _: &str, _: &Value| panic!("nothing goes back");
+        assert!(!w.release(1, None, Some(turn), never));
+        assert!(!w.release(1, Some("main"), None, never));
+        send(&w, 1, "b", &log);
+        assert!(log.borrow().is_empty());
+        // Not before the new page has the carry, and only for that page.
+        let none = |_: &str, _: &Value| panic!("nothing is sent");
+        assert!(!w.arrived(1, "side-1", none));
+        assert_eq!(w.claim("main"), None);
+        assert_eq!(w.claim("side-1"), Some((1, carry())));
+        assert_eq!(w.claim("side-1"), None);
+        assert!(!w.arrived(1, "main", none));
+        assert!(!w.arrived(2, "side-1", none));
+        let got = std::cell::RefCell::new(Vec::new());
+        assert!(w.arrived(1, "side-1", |event, value| {
+            got.borrow_mut()
+                .push(format!("{event}:{}", value.as_str().unwrap()));
+        }));
+        assert_eq!(*got.borrow(), ["pty-output:a", "pty-output:b"]);
+        assert!(!w.arrived(1, "side-1", none));
+        // From here on the tab's output goes to the new window.
+        send(&w, 1, "c", &log);
+        assert_eq!(*log.borrow(), ["side-1:c"]);
+    }
+
+    #[test]
+    fn a_move_that_fails_or_whose_window_closes_leaves_no_tab_in_between() {
+        let w = Windows::default();
+        let open = labels(&["main"]);
+        // The window could not be made: the tab is held in its old window
+        // again, and the carry is gone.
+        w.own(1, "main");
+        w.hold(1, "main", &open, || ()).unwrap();
+        w.carry(1, "main", "side-1", carry()).unwrap();
+        w.back(1, "side-1", "main");
+        assert_eq!(w.owner(1).as_deref(), Some("side-1"));
+        w.back(1, "main", "side-2");
+        assert_eq!(w.owner(1).as_deref(), Some("side-1"));
+        w.back(1, "main", "side-1");
+        assert_eq!(w.owner(1).as_deref(), Some("main"));
+        assert_eq!(w.claim("side-1"), None);
+        assert!(w.held_by(1, "main"));
+        assert!(w.release(1, Some("main"), None, |_, _, _| ()));
+        // The new window closed before its page drew the tab: the window
+        // gives up the tab as any window does, and its shell ends.
+        w.hold(1, "main", &open, || ()).unwrap();
+        w.carry(1, "main", "side-2", carry()).unwrap();
+        assert_eq!(w.gone("main"), Vec::<u32>::new());
+        assert_eq!(w.gone("side-2"), vec![1]);
+        assert_eq!(w.claim("side-2"), None);
+        w.forget(1);
+        assert!(!w.arrived(1, "side-2", |_, _| panic!("the tab is gone")));
+        // The old window closed while it held the tab: the same.
+        w.own(2, "main");
+        w.hold(2, "main", &open, || ()).unwrap();
+        assert_eq!(w.gone("main"), vec![2]);
+        w.forget(2);
+        assert!(!w.held_by(2, "main"));
+        assert!(!w.release(2, None, None, |_, _, _| panic!("the tab is gone")));
+        // A shell that ended takes its move with it, carry and all.
+        w.own(3, "main");
+        w.hold(3, "main", &open, || ()).unwrap();
+        w.carry(3, "main", "side-3", carry()).unwrap();
+        w.forget(3);
+        assert_eq!(w.claim("side-3"), None);
+    }
+
+    #[test]
+    fn what_is_kept_has_a_limit_and_the_oldest_goes_first() {
+        let w = Windows::default();
+        w.own(1, "main");
+        w.hold(1, "main", &labels(&["main"]), || ()).unwrap();
+        let piece = "x".repeat(1_000_000);
+        for n in 0..12 {
+            w.route(
+                1,
+                "pty-output",
+                || Some(Value::String(format!("{n}{piece}"))),
+                |_| panic!("a held tab sends nothing"),
+            );
+        }
+        // A payload that cannot be made is not kept, and nothing breaks.
+        w.route(1, "pty-output", || None, |_| panic!("held"));
+        let mut first = Vec::new();
+        let mut bytes = 0;
+        assert!(w.release(1, None, None, |_, _, value| {
+            let text = value.as_str().unwrap();
+            first.push(text[..text.len() - piece.len()].to_owned());
+            bytes += text.len();
+        }));
+        assert!(bytes <= MAX_HELD, "{bytes}");
+        // The newest are whole and in order.
+        assert_eq!(first, ["5", "6", "7", "8", "9", "10", "11"]);
+        assert_eq!(MAX_HELD, 8_000_000);
+        assert_eq!(
+            weight(&serde_json::json!({"id": 1, "data": "abcd"})),
+            6 + 8 + 12 + 8
+        );
+    }
+
+    #[test]
+    fn a_carry_has_limits_and_no_part_that_is_not_named() {
+        assert!(carry().fits());
+        let with = |change: &dyn Fn(&mut Carry)| {
+            let mut c = carry();
+            change(&mut c);
+            c.fits()
+        };
+        assert!(with(&|c| c.screen = "x".repeat(MAX_SCREEN)));
+        assert!(!with(&|c| c.screen = "x".repeat(MAX_SCREEN + 1)));
+        assert!(with(&|c| c.screen = String::new()));
+        assert!(!with(&|c| c.cols = 0));
+        assert!(!with(&|c| c.cols = 1001));
+        assert!(!with(&|c| c.rows = 0));
+        assert!(!with(&|c| c.rows = 501));
+        assert!(with(&|c| c.folder = String::new()));
+        assert!(!with(&|c| c.folder = "x".repeat(2049)));
+        assert!(with(&|c| c.title = None));
+        assert!(!with(&|c| c.title = Some(String::new())));
+        assert!(!with(&|c| c.title = Some("x".repeat(1025))));
+        assert!(with(&|c| c.role = None));
+        for bad in ["", "Host", "host ", "a/b", "<b>", "ho\u{202e}st"] {
+            assert!(!with(&|c| c.role = Some(bad.into())), "{bad:?}");
+        }
+        assert!(!with(&|c| c.role = Some("a".repeat(33))));
+        assert!(with(&|c| c.doc = Some("C:\\work\\notes.md".into())));
+        assert!(!with(&|c| c.doc = Some("x".repeat(2049))));
+        // The page's names, and nothing more than these parts.
+        let json = serde_json::to_value(carry()).unwrap();
+        let mut keys: Vec<&str> = json
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["cols", "doc", "folder", "role", "rows", "screen", "title"]
+        );
+        assert_eq!(
+            serde_json::from_value::<Carry>(json.clone()).unwrap(),
+            carry()
+        );
+        let mut more = json;
+        more["label"] = "side-1".into();
+        assert!(serde_json::from_value::<Carry>(more).is_err());
+        assert_eq!(MAX_SCREEN, 4_000_000);
     }
 
     #[test]
@@ -438,8 +999,8 @@ mod tests {
             assert!(!src.contains(&call), "{name}");
             assert!(!src.contains("TAURI__.event"), "{name}");
         }
-        // The twelve events that the page hears.
-        assert_eq!(page.matches("on(\"").count(), 8);
+        // The thirteen events that the page hears.
+        assert_eq!(page.matches("on(\"").count(), 9);
         assert_eq!(page.matches("listen(\"").count(), 4);
     }
 
@@ -505,16 +1066,22 @@ mod tests {
     fn a_send_from_here_names_its_window() {
         let here = code(include_str!("windows.rs"));
         let to = ["Some(label)=>app.emit", "_to(label,event,payload).is_ok(),"].concat();
-        assert_eq!(here.matches(&to).count(), 2);
+        assert_eq!(here.matches(&to).count(), 1);
         assert_eq!(here.matches(&["emit", "_to("].concat()).count(), 2);
         assert!(!here.contains(&["app.em", "it("].concat()));
+        // A tab's event: kept while the tab is on its way, else to the
+        // tab's window, with one lock from the check to the send.
         assert!(here.contains(
             &[
-                "letowner=app.try_state::<Windows>().and_then(|held|held.owner(tab));matchowner{",
-                &to
+                "held.route(tab,event,||serde_json::to_value(&payload).ok(),|label|app.emit",
+                "_to(label,event,&payload).is_ok(),)"
             ]
             .concat()
         ));
+        assert!(here.contains(
+            "self.with(|i|{ifletSome(m)=i.moving.get_mut(&tab){ifletSome(value)=kept(){"
+        ));
+        assert!(here.contains("matchi.owners.get(&tab){Some(label)=>send(label),None=>true,}"));
         // Not once for each piece of output.
         let body = &here[here.find("pubfnemit_tab<").expect("emit_tab")..];
         let body = &body[..body.find("pubfnemit_front<").expect("emit_front")];

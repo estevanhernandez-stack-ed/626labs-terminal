@@ -72,6 +72,11 @@ impl State {
     }
 }
 
+/// What the person reads when a tab cannot move to another window.
+pub const MOVE_WAITS: &str = "A request waits in this tab. Answer it first.";
+pub const MOVE_OWES: &str =
+    "This tab's command reports its end to the Lab. The tab can move when the command ends.";
+
 struct Entry {
     tab: Option<u32>,
     sender_name: String,
@@ -367,6 +372,37 @@ impl Machine {
             },
         );
         ProposeOutcome::Accepted { folder }
+    }
+
+    /// Why a tab cannot move to another window now, or nothing.
+    pub fn holds_tab(&self, tab: u32) -> Option<&'static str> {
+        let mine = || self.entries.values().filter(|e| e.tab == Some(tab));
+        if mine().any(|e| e.state.is_open()) {
+            return Some(MOVE_WAITS);
+        }
+        // The page finds the command's end with marks in its own screen,
+        // and they do not move with the tab.
+        let owes = |e: &Entry| {
+            e.return_result
+                && e.nonce.is_some()
+                && !e.reported
+                && matches!(e.state, State::Running(_))
+        };
+        if mine().any(owes) {
+            return Some(MOVE_OWES);
+        }
+        None
+    }
+
+    /// The bar of the request that a tab was opened for, as it stands, for
+    /// the window that the tab moves to.
+    pub fn bar_of(&self, tab: u32) -> Option<BarView> {
+        let id = self
+            .order
+            .iter()
+            .rev()
+            .find(|id| self.entries.get(*id).is_some_and(|e| e.tab == Some(tab)))?;
+        self.view(id)
     }
 
     /// Ties the proposal to the tab whose shell was just opened.
@@ -947,6 +983,56 @@ mod tests {
         running(&mut m, "a");
         let big = "x".repeat(MAX_OUTPUT_BYTES + 1);
         assert_eq!(m.on_finished(7, NONCE, 0, &big), None);
+    }
+
+    #[test]
+    fn a_tab_with_a_request_that_waits_or_a_result_that_is_owed_cannot_move() {
+        let mut m = Machine::default();
+        assert_eq!(m.holds_tab(7), None);
+        // It waits for the person, or for the run after the phone's yes.
+        proposed(&mut m, "a");
+        assert_eq!(m.holds_tab(7), Some(MOVE_WAITS));
+        assert_eq!(m.holds_tab(8), None);
+        assert!(m.on_phone_decision("a", "once", NOW));
+        assert_eq!(m.holds_tab(7), Some(MOVE_WAITS));
+        m.on_withdraw("a");
+        assert_eq!(m.holds_tab(7), None);
+        // Denied: nothing holds the tab.
+        proposed(&mut m, "b");
+        m.decide("b", "deny", NOW).unwrap();
+        assert_eq!(m.holds_tab(7), None);
+        // A command that runs and reports its end: until it has.
+        let mut m = Machine::default();
+        running(&mut m, "c");
+        assert_eq!(m.holds_tab(7), Some(MOVE_OWES));
+        assert!(m.on_finished(7, NONCE, 0, "ok").is_some());
+        assert_eq!(m.holds_tab(7), None);
+        // A command that runs and reports nothing does not hold the tab.
+        let mut m = Machine::default();
+        proposed(&mut m, "d");
+        m.decide("d", "once", NOW).unwrap();
+        assert!(m
+            .on_run_approved("d", &tmp(), "npm test", NOW, false)
+            .is_some());
+        assert_eq!(m.holds_tab(7), None);
+    }
+
+    #[test]
+    fn the_bar_of_a_tab_is_the_one_of_its_newest_request() {
+        let mut m = Machine::default();
+        assert!(m.bar_of(7).is_none());
+        proposed(&mut m, "a");
+        m.decide("a", "deny", NOW).unwrap();
+        assert_eq!(m.bar_of(7).map(|v| v.id), Some("a".to_owned()));
+        assert!(m.bar_of(8).is_none());
+        proposed(&mut m, "b");
+        m.bind_tab("b", 9);
+        assert_eq!(m.bar_of(7).map(|v| v.id), Some("a".to_owned()));
+        assert_eq!(m.bar_of(9).map(|v| v.id), Some("b".to_owned()));
+        // A later request of the same tab: its bar is the one that shows.
+        proposed(&mut m, "c");
+        assert_eq!(m.bar_of(7).map(|v| v.id), Some("c".to_owned()));
+        assert_eq!(m.bar_of(9).map(|v| v.id), Some("b".to_owned()));
     }
 
     fn proposed(m: &mut Machine, id: &str) {
