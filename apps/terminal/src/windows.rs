@@ -108,6 +108,57 @@ impl Carry {
     }
 }
 
+/// Where the pointer is on the new window when a tab is dropped: on its
+/// title bar, this far from its left and top edge. Logical pixels.
+pub const GRIP: (f64, f64) = (80.0, 16.0);
+
+/// The corner of a window that opens where a tab was dropped: its title
+/// bar under the pointer, and all of it on the pointer's screen when it
+/// fits. `at` is the pointer, `area` the screen's work area as left, top,
+/// width and height, `size` the window: all in physical pixels.
+pub fn place(
+    at: (f64, f64),
+    area: (i32, i32, u32, u32),
+    size: (u32, u32),
+    scale: f64,
+) -> (i32, i32) {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let fit = |want: f64, low: i32, room: u32, len: u32| {
+        let low = i64::from(low);
+        let high = low + i64::from(room.saturating_sub(len));
+        // A number that is no number is the low edge.
+        let want = if want.is_finite() {
+            want.round() as i64
+        } else {
+            low
+        };
+        i32::try_from(want.clamp(low, high)).unwrap_or(i32::MAX)
+    };
+    (
+        fit(at.0 - GRIP.0 * scale, area.0, area.2, size.0),
+        fit(at.1 - GRIP.1 * scale, area.1, area.3, size.1),
+    )
+}
+
+/// The size that a window has on a screen with another scale: Windows
+/// gives a window its new size when it lands there.
+pub fn scaled(size: (u32, u32), from: f64, to: f64) -> (u32, u32) {
+    let good = |s: f64| s.is_finite() && s > 0.0;
+    if !good(from) || !good(to) {
+        return size;
+    }
+    let grow = |len: u32| {
+        (f64::from(len) * to / from)
+            .round()
+            .min(f64::from(u32::MAX)) as u32
+    };
+    (grow(size.0), grow(size.1))
+}
+
 /// A tab on its way to another window.
 struct Move {
     /// The window that lets it go.
@@ -119,6 +170,8 @@ struct Move {
     bytes: usize,
     /// This hold, and no later one of the same tab.
     turn: u64,
+    /// Where the tab was dropped, when it was dragged out.
+    at: Option<(f64, f64)>,
 }
 
 /// The size of a payload, near enough for the limit.
@@ -265,6 +318,7 @@ impl Windows {
                     held: VecDeque::new(),
                     bytes: 0,
                     turn,
+                    at: None,
                 },
             );
             said();
@@ -297,6 +351,28 @@ impl Windows {
                 }
             }
             true
+        })
+    }
+
+    /// The held tab was dragged out and let go at this point of the
+    /// desktop. Only for the window that holds it.
+    pub fn dropped(&self, tab: u32, from: &str, at: (f64, f64)) {
+        self.with(|i| {
+            if let Some(m) = i.moving.get_mut(&tab) {
+                if m.to.is_none() && m.from == from && at.0.is_finite() && at.1.is_finite() {
+                    m.at = Some(at);
+                }
+            }
+        });
+    }
+
+    /// Where the held tab was dropped, or nothing for a move by the menu.
+    pub fn drop_point(&self, tab: u32, from: &str) -> Option<(f64, f64)> {
+        self.with(|i| {
+            i.moving
+                .get(&tab)
+                .filter(|m| m.to.is_none() && m.from == from)
+                .and_then(|m| m.at)
         })
     }
 
@@ -680,6 +756,96 @@ mod tests {
         assert_eq!(said.get(), 1);
         // Each hold has its own number.
         assert_eq!(w.hold(2, "side-1", &both, say), Ok(2));
+    }
+
+    /// A window for a dropped tab: its title bar under the pointer, and
+    /// all of it on the pointer's screen.
+    #[test]
+    fn a_window_for_a_dropped_tab_opens_under_the_pointer_and_on_its_screen() {
+        let screen = (0, 0, 1920, 1040);
+        let size = (960, 600);
+        assert_eq!(GRIP, (80.0, 16.0));
+        assert_eq!(place((500.0, 300.0), screen, size, 1.0), (420, 284));
+        // The grip grows with the screen's scale.
+        assert_eq!(
+            place((500.0, 300.0), (0, 0, 2880, 1560), (1440, 900), 1.5),
+            (380, 276)
+        );
+        // Near an edge the window stays on the screen.
+        assert_eq!(place((1900.0, 1030.0), screen, size, 1.0), (960, 440));
+        assert_eq!(place((10.0, 5.0), screen, size, 1.0), (0, 0));
+        // A screen to the left of the first one has places below zero.
+        assert_eq!(
+            place((-1000.0, 200.0), (-1920, 0, 1920, 1040), size, 1.0),
+            (-1080, 184)
+        );
+        // A window that is larger than the screen starts at its corner.
+        assert_eq!(
+            place((500.0, 300.0), (40, 30, 800, 500), size, 1.0),
+            (40, 30)
+        );
+        // Numbers that are no numbers, and numbers out of range.
+        assert_eq!(
+            place((f64::NAN, f64::INFINITY), (10, 20, 1920, 1040), size, 1.0),
+            (10, 20)
+        );
+        assert_eq!(place((1e300, -1e300), screen, size, 1.0), (960, 0));
+        assert_eq!(place((500.0, 300.0), screen, size, 0.0), (420, 284));
+        assert_eq!(place((500.0, 300.0), screen, size, f64::NAN), (420, 284));
+        // The size on a screen with another scale.
+        assert_eq!(scaled((960, 600), 1.0, 1.5), (1440, 900));
+        assert_eq!(scaled((1440, 900), 1.5, 1.0), (960, 600));
+        assert_eq!(scaled((961, 601), 1.0, 1.25), (1201, 751));
+        assert_eq!(scaled(size, 0.0, 1.5), size);
+        assert_eq!(scaled(size, 1.0, f64::NAN), size);
+        assert_eq!(scaled((u32::MAX, 1), 1.0, 4.0), (u32::MAX, 4));
+    }
+
+    /// The drop point belongs to one hold of one tab, of the window that
+    /// holds it, and is gone when the hold ends or the tab has its window.
+    #[test]
+    fn a_drop_point_is_kept_for_the_held_tab_of_its_window_only() {
+        let w = Windows::default();
+        let both = labels(&["main", "side-1"]);
+        w.own(1, "main");
+        w.own(2, "side-1");
+        // No hold, no point.
+        w.dropped(1, "main", (10.0, 20.0));
+        assert_eq!(w.drop_point(1, "main"), None);
+        assert_eq!(w.hold(1, "main", &both, || ()), Ok(1));
+        // A move by the menu has none.
+        assert_eq!(w.drop_point(1, "main"), None);
+        // Not from another window, and not a point that is no number.
+        w.dropped(1, "side-1", (10.0, 20.0));
+        w.dropped(1, "main", (f64::NAN, 20.0));
+        w.dropped(1, "main", (10.0, f64::INFINITY));
+        assert_eq!(w.drop_point(1, "main"), None);
+        w.dropped(1, "main", (-300.5, 20.0));
+        assert_eq!(w.drop_point(1, "main"), Some((-300.5, 20.0)));
+        assert_eq!(w.drop_point(1, "side-1"), None);
+        assert_eq!(w.drop_point(2, "side-1"), None);
+        // With the carry the tab has its window, and the point is used up.
+        assert_eq!(w.carry(1, "main", "side-2", carry()), Ok(()));
+        assert_eq!(w.drop_point(1, "main"), None);
+        w.dropped(1, "main", (1.0, 2.0));
+        assert_eq!(w.drop_point(1, "main"), None);
+        // A hold that ends takes its point with it.
+        assert_eq!(w.hold(2, "side-1", &both, || ()), Ok(2));
+        w.dropped(2, "side-1", (5.0, 6.0));
+        assert!(w.release(2, Some("side-1"), None, |_, _, _| ()));
+        assert_eq!(w.hold(2, "side-1", &both, || ()), Ok(3));
+        assert_eq!(w.drop_point(2, "side-1"), None);
+        // The point is taken only while the tab is held and has no window yet.
+        let text = include_str!("windows.rs");
+        let code: String = text
+            .split("\nmod tests {")
+            .next()
+            .unwrap_or(text)
+            .split_whitespace()
+            .collect();
+        assert!(code.contains(
+            "ifm.to.is_none()&&m.from==from&&at.0.is_finite()&&at.1.is_finite(){m.at=Some(at);}"
+        ));
     }
 
     #[test]

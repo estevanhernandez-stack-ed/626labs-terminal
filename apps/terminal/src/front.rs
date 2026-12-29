@@ -102,10 +102,54 @@ pub fn build_more(
     app: &AppHandle,
     config: tauri::utils::config::WindowConfig,
 ) -> Result<String, String> {
-    tauri::WebviewWindowBuilder::from_config(app, &config)
+    build_at(app, config, None)
+}
+
+/// Makes the window of a plan. With `at`, the point of the desktop where
+/// the person dropped a tab, the window opens with its title bar under
+/// that point. It is made hidden and shown in its place, so it does not
+/// jump. With no screen at the point, it opens where any window does.
+pub fn build_at(
+    app: &AppHandle,
+    mut config: tauri::utils::config::WindowConfig,
+    at: Option<(f64, f64)>,
+) -> Result<String, String> {
+    if at.is_some() {
+        config.visible = false;
+    }
+    let window = tauri::WebviewWindowBuilder::from_config(app, &config)
         .and_then(|builder| builder.build())
         .map_err(|_| NOT_OPENED.to_owned())?;
+    if let Some(at) = at {
+        if let Some((x, y)) = spot(app, &window, at) {
+            let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+        }
+        let _ = window.show();
+    }
     Ok(config.label)
+}
+
+/// The corner for a window at a drop point, on the screen of that point.
+fn spot(app: &AppHandle, window: &tauri::WebviewWindow, at: (f64, f64)) -> Option<(i32, i32)> {
+    let screen = app.monitor_from_point(at.0, at.1).ok().flatten()?;
+    let area = screen.work_area();
+    let size = window.outer_size().ok()?;
+    let size = windows::scaled(
+        (size.width, size.height),
+        window.scale_factor().unwrap_or(1.0),
+        screen.scale_factor(),
+    );
+    Some(windows::place(
+        at,
+        (
+            area.position.x,
+            area.position.y,
+            area.size.width,
+            area.size.height,
+        ),
+        size,
+        screen.scale_factor(),
+    ))
 }
 
 /// The window to bring forward: the one that holds `tab`, or with no tab
@@ -293,11 +337,15 @@ mod tests {
         ));
         assert!(here.contains(
             &[
-                "pubfnbuild_more(app:&AppHandle,config:tauri::utils::config::WindowConfig,)->Result<String,String>{tauri::",
+                "ifat.is_some(){config.visible=false;}letwindow=tauri::",
                 &call,
                 "app,&config)"
             ]
             .concat()
+        ));
+        // A plain new window opens where any window does.
+        assert!(here.contains(
+            "pubfnbuild_more(app:&AppHandle,config:tauri::utils::config::WindowConfig,)->Result<String,String>{build_at(app,config,None)}"
         ));
         assert!(main.contains(
             "#[tauri::command(async)]fnwindow_new(app:tauri::AppHandle)->Result<(),String>{front::open_more(&app).map(|_|())}"

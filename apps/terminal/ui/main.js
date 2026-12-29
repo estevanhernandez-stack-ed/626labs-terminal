@@ -749,10 +749,12 @@
     );
   }
 
-  function moveOut(tab) {
+  // `dropped`: the tab was dragged out. The new window then opens where the
+  // pointer is; Rust reads that place itself.
+  function moveOut(tab, dropped) {
     if (!mayMove(tab)) return;
     tab.moving = true;
-    invoke("tab_move_hold", { id: tab.id }).then(null, function (err) {
+    invoke("tab_move_hold", { id: tab.id, dropped: dropped === true }).then(null, function (err) {
       tab.moving = false;
       showNotice(String(err));
     });
@@ -1053,6 +1055,18 @@
     tabEl.addEventListener("click", function () {
       activate(tab);
     });
+    // Dragged out of the strip, the tab moves to a new window where it is
+    // let go (tear.js reads the drag).
+    window.TabTear.attach(
+      tabEl,
+      tabList,
+      function () {
+        return mayMove(tab);
+      },
+      function () {
+        moveOut(tab, true);
+      }
+    );
     closeEl.addEventListener("click", function (e) {
       e.stopPropagation();
       closeTab(tab);

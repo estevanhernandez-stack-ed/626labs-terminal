@@ -65,6 +65,8 @@ body.broadcast .on-air { display: inline-block; }
 .tab-list { display: flex; min-width: 0; overflow: hidden; }
 .tab { position: relative; display: flex; align-items: center; gap: 0.4rem; max-width: 180px; min-width: 60px; padding: 0 0.5rem 0 0.75rem; font-family: var(--font-display); font-size: 0.78rem; color: var(--fg-3); cursor: pointer; border-right: 1px solid var(--border-1); border-bottom: 2px solid transparent; }
 .tab.active { color: var(--fg-1); background: var(--bg-0); border-bottom-color: var(--cyan); }
+/* A tab that is dragged off the strip: letting go moves it to a new window (tear.js). */
+.tab.tearing { outline: 2px dashed var(--cyan); outline-offset: -3px; cursor: grabbing; }
 .tab .tab-title { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab.working .tab-title::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 0.4rem; border-radius: 50%; background: var(--cyan); vertical-align: middle; animation: tab-working 1.6s ease-in-out infinite; }
 .tab.asks { color: var(--fg-1); }
