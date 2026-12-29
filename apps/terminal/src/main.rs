@@ -16,6 +16,7 @@ mod doc;
 mod edit;
 mod faces;
 mod folder;
+mod front;
 mod gpu;
 mod host;
 mod letters;
@@ -249,15 +250,7 @@ fn open_addresses<S: AsRef<str>>(app: &tauri::AppHandle, addresses: &[S]) {
     if addresses.is_empty() {
         return;
     }
-    #[cfg(not(debug_assertions))]
-    let window = app.get_webview_window("main");
-    #[cfg(debug_assertions)]
-    let window = app.get_webview_window("main").filter(|_| !smoke::quiet());
-    if let Some(w) = window {
-        let _ = w.unminimize();
-        let _ = w.show();
-        let _ = w.set_focus();
-    }
+    front::bring(app, false);
     for item in held_for_opens(addresses) {
         deliver(app, item);
     }
@@ -852,6 +845,7 @@ fn set_broadcast(
     on: bool,
 ) -> broadcast::View {
     let view = mode.switch(profile_folder().as_deref(), on);
+    front::mode_changed(&app);
     let _ = app.emit("broadcast", &view);
     view
 }
@@ -861,6 +855,7 @@ fn set_broadcast(
 pub(crate) fn flip_broadcast(app: &tauri::AppHandle) {
     let mode = app.state::<broadcast::Broadcast>();
     let view = mode.switch(profile_folder().as_deref(), !mode.is_on());
+    front::mode_changed(app);
     let _ = app.emit("broadcast", &view);
 }
 
@@ -880,20 +875,11 @@ fn main() {
     #[cfg(target_os = "macos")]
     let builder = builder.menu(menu::build).on_menu_event(menu::on_event);
     let app = builder
-        // A second launch exits and brings this window forward; with --dir it
-        // opens a tab there and with --md a file in the panel, after the
-        // same checks.
+        // A second launch exits and brings this window forward (on air it
+        // only asks for attention, `front.rs`); with --dir it opens a tab
+        // there and with --md a file in the panel, after the same checks.
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
-            #[cfg(not(all(debug_assertions, target_os = "macos")))]
-            let window = app.get_webview_window("main");
-            // A default smoke run keeps its window out of the front.
-            #[cfg(all(debug_assertions, target_os = "macos"))]
-            let window = app.get_webview_window("main").filter(|_| !smoke::quiet());
-            if let Some(w) = window {
-                let _ = w.unminimize();
-                let _ = w.show();
-                let _ = w.set_focus();
-            }
+            front::bring(app, false);
             let args: Vec<String> = argv.into_iter().skip(1).collect();
             for item in held_from(startup_from(&args, Some(&cwd))) {
                 deliver(app, item);
@@ -911,6 +897,8 @@ fn main() {
             resume::Resumes::none()
         })
         .setup(|app| {
+            // The one window. On air it opens without taking the keyboard.
+            front::open_main(app)?;
             // The link waits for `ui_ready`; this starts it anyway after 15 s.
             let handle = app.handle().clone();
             std::thread::spawn(move || {
