@@ -746,11 +746,17 @@ fn a_picture_of_the_pack_is_drawn_from_checked_bytes_and_has_no_address() {
     assert_eq!(rust.matches("pack::").count(), 0);
     assert!(rust.contains("get_broadcast,set_broadcast,stage_picture,"));
     // The read: one asker, the type by the first byte, and a decode with no
-    // element.
+    // element. The bytes come as a buffer or as a list of numbers (Tauri
+    // sends a list when the page's calls go over messages), and the Blob
+    // gets bytes in both cases: a list in a Blob is its digits as text.
     assert!(js.contains("varTYPES={137:\"image/png\",255:\"image/jpeg\",82:\"image/webp\"};"));
     assert!(js.contains(
-        "if(have===undefined&&reader!==null){varmine=kept;kept[name]=\"wait\";Promise.resolve(name).then(reader).then(function(bytes){vartype=TYPES[newUint8Array(bytes,0,1)[0]];if(!type)thrownewError(\"type\");returncreateImageBitmap(newBlob([bytes],{type:type}));})"
+        "if(have===undefined&&reader!==null){varmine=kept;kept[name]=\"wait\";Promise.resolve(name).then(reader).then(function(bytes){"
     ));
+    assert!(js.contains(
+        "vardata=bytesinstanceofArrayBuffer?newUint8Array(bytes):Uint8Array.from(bytes);vartype=TYPES[data[0]];if(!type)thrownewError(\"type\");returncreateImageBitmap(newBlob([data],{type:type}));})"
+    ));
+    assert!(!js.contains("newBlob([bytes]"));
     assert_eq!(js.matches(".then(reader)").count(), 1);
     assert_eq!(js.matches("reader(").count(), 0);
     assert_eq!(js.matches("createImageBitmap(").count(), 1);
