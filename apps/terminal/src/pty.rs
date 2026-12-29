@@ -279,6 +279,25 @@ fn start_folder(folder: Option<&str>) -> Result<PathBuf, String> {
     }
 }
 
+/// Reads a tab's output and sends it on as text, until the shell's end or a
+/// receiver that is gone. A character cut by a read waits for the next one.
+pub(crate) fn read_chunks<R: Read>(mut reader: R, tx: std::sync::mpsc::Sender<String>) {
+    let mut raw = [0u8; 8192];
+    let mut pending: Vec<u8> = Vec::new();
+    loop {
+        match reader.read(&mut raw) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                pending.extend_from_slice(&raw[..n]);
+                let data = decode_chunk(&mut pending);
+                if !data.is_empty() && tx.send(data).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
 /// Splits bytes into the longest valid UTF-8 prefix, lossy where bytes are
 /// bad, and the incomplete tail of a character cut by the chunk edge.
 fn decode_chunk(buf: &mut Vec<u8>) -> String {
@@ -546,7 +565,7 @@ impl Sessions {
         let cmd = shell_command(&shell, &dir, args, &set);
         let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
         drop(pair.slave);
-        let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
+        let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
         let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
 
         self.tabs.lock().map_err(|e| e.to_string())?.insert(
@@ -580,22 +599,15 @@ impl Sessions {
             }
         });
 
+        // One thread reads, one runs the output through broadcast mode's
+        // mask (a quiet tab must still flush a held tail) and emits.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || read_chunks(reader, tx));
+        let mode = app.state::<crate::broadcast::Broadcast>().inner().clone();
         std::thread::spawn(move || {
-            let mut raw = [0u8; 8192];
-            let mut pending: Vec<u8> = Vec::new();
-            loop {
-                match reader.read(&mut raw) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        pending.extend_from_slice(&raw[..n]);
-                        let data = decode_chunk(&mut pending);
-                        if !data.is_empty() && app.emit("pty-output", Output { id, data }).is_err()
-                        {
-                            break;
-                        }
-                    }
-                }
-            }
+            crate::broadcast::pump(rx, mode, crate::broadcast::stream::Filter::new, |data| {
+                app.emit("pty-output", Output { id, data }).is_ok()
+            });
         });
         Ok(Spawned {
             id,
