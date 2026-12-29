@@ -48,7 +48,7 @@ fn on_air(app: &AppHandle) -> bool {
 /// `create: false`, so this is the only place that makes it. On air, on
 /// Windows, it is shown without being made active.
 pub fn open_main(app: &tauri::App) -> tauri::Result<()> {
-    let config = app
+    let mut config = app
         .config()
         .app
         .windows
@@ -56,6 +56,7 @@ pub fn open_main(app: &tauri::App) -> tauri::Result<()> {
         .find(|w| w.label == MAIN)
         .ok_or(tauri::Error::WindowNotFound)?
         .clone();
+    crate::frame::apply(&mut config);
     let builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?;
     #[cfg(windows)]
     let builder = builder.focused(config.focus && may_take(on_air(app.handle())));
@@ -100,6 +101,7 @@ fn plan(app: &AppHandle, moved: bool) -> Result<tauri::utils::config::WindowConf
         .find(|w| w.label == MAIN)
         .ok_or(NOT_OPENED)?
         .clone();
+    crate::frame::apply(&mut config);
     if windows::next_is_side(&open, moved) {
         let n = app.state::<Windows>().next_side(windows::sides(&open))?;
         config.label = windows::side_label(n);

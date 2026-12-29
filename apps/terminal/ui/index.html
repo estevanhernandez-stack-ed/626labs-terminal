@@ -9,20 +9,30 @@
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <header class="bar"><span class="title">Terminal 626</span><span class="on-air" id="on-air" aria-live="polite">ON AIR</span></header>
-    <!-- main.js puts this in the title bar of a connected Terminal only. -->
-    <template id="link-template"><span class="link" id="link" title="Agent: not connected"><span class="link-dot" id="link-dot"></span><span class="link-label" id="link-label"></span></span></template>
-    <nav class="tabs" id="tabs">
-      <div class="tab-list" id="tab-list" role="tablist"></div>
-      <button type="button" class="new-tab" id="new-tab" title="New tab (Ctrl+Shift+T)" aria-label="New tab">+</button>
-      <select id="shell-pick" class="shell-pick" title="Shell for new tabs" aria-label="Shell for new tabs"></select>
-      <button type="button" class="new-tab open-doc" id="open-doc" title="Open a Markdown file beside this tab" aria-label="Open a Markdown file">MD</button>
-      <button type="button" class="new-tab closed-tabs" id="closed-tabs" title="Closed Claude tabs" aria-expanded="false" aria-controls="closed-panel" hidden></button>
-      <div class="closed-panel" id="closed-panel" hidden>
-        <p class="closed-head">Closed Claude tabs</p>
-        <ul class="closed-list" id="closed-list"></ul>
+    <!-- The top of the window. Where the page is the title bar (Windows,
+         frame.js) this is one row: the tabs, then the name row's parts,
+         then the window buttons. Elsewhere it is two rows as written. -->
+    <div class="top" id="top">
+      <header class="bar"><span class="title">Terminal 626</span><span class="on-air" id="on-air" aria-live="polite">ON AIR</span></header>
+      <!-- main.js puts this in the title bar of a connected Terminal only. -->
+      <template id="link-template"><span class="link" id="link" title="Agent: not connected"><span class="link-dot" id="link-dot"></span><span class="link-label" id="link-label"></span></span></template>
+      <nav class="tabs" id="tabs">
+        <div class="tab-list" id="tab-list" role="tablist"></div>
+        <button type="button" class="new-tab" id="new-tab" title="New tab (Ctrl+Shift+T)" aria-label="New tab">+</button>
+        <select id="shell-pick" class="shell-pick" title="Shell for new tabs" aria-label="Shell for new tabs"></select>
+        <button type="button" class="new-tab open-doc" id="open-doc" title="Open a Markdown file beside this tab" aria-label="Open a Markdown file">MD</button>
+        <button type="button" class="new-tab closed-tabs" id="closed-tabs" title="Closed Claude tabs" aria-expanded="false" aria-controls="closed-panel" hidden></button>
+        <div class="closed-panel" id="closed-panel" hidden>
+          <p class="closed-head">Closed Claude tabs</p>
+          <ul class="closed-list" id="closed-list"></ul>
+        </div>
+      </nav>
+      <div class="frame-buttons" id="frame-buttons">
+        <button type="button" class="frame-button" id="frame-min" tabindex="-1" title="Minimize" aria-label="Minimize"><span class="frame-glyph g-min"></span></button>
+        <button type="button" class="frame-button" id="frame-max" tabindex="-1" title="Maximize" aria-label="Maximize"><span class="frame-glyph g-max"></span></button>
+        <button type="button" class="frame-button frame-close" id="frame-close" tabindex="-1" title="Close" aria-label="Close"><span class="frame-glyph g-close"></span></button>
       </div>
-    </nav>
+    </div>
     <div class="notice" id="notice" role="status" hidden></div>
     <main id="term"></main>
     <script src="smoke.js"></script>
@@ -35,6 +45,7 @@
     <script src="keys.js"></script>
     <script src="tabmenu.js"></script>
     <script src="link.js"></script>
+    <script src="frame.js"></script>
     <script src="carry.js"></script>
     <script src="tear.js"></script>
     <script src="gpu.js"></script>

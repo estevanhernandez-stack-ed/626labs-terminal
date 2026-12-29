@@ -94,6 +94,38 @@ body.broadcast .on-air { display: inline-block; }
 .new-tab:hover, .shell-pick:hover { border-color: var(--cyan); }
 .shell-pick { max-width: 150px; }
 .tabs { position: relative; }
+/* The window's own title row (frame.js, frame.rs). On Windows a window has
+   no title bar of the system: the top of the page is the title bar, one
+   row with the tabs first and the three window buttons last. Its empty
+   part moves the window, so the tabs' part always ends in a free piece.
+   Elsewhere the name row and the tabs stand one over the other as before,
+   and the window buttons are not shown. The row's looks are variables of
+   the row, for themes. With little room the tabs give way first: the
+   controls keep their size, and under 1200px the Agent's link is its dot
+   alone (its words stay for a screen reader and in its tooltip). */
+.top { flex: 0 0 auto; display: flex; flex-direction: column; --frame-height: 36px; --frame-button: 46px; --frame-free: 48px; --frame-hover: var(--border-2); --frame-close: #c42b1c; }
+.frame-buttons { display: none; }
+html.own-frame .top { flex-direction: row; align-items: stretch; height: var(--frame-height); background: var(--bg-1); border-bottom: 1px solid var(--border-1); position: relative; }
+html.own-frame .top::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px; background: var(--gradient); opacity: 0.6; pointer-events: none; }
+html.own-frame .tabs { order: 1; flex: 1 1 auto; min-width: 0; height: auto; border-bottom: 0; padding-right: var(--frame-free); }
+html.own-frame .bar { order: 2; height: auto; padding: 0 0.6rem; gap: 0.6rem; background: transparent; border-bottom: 0; }
+html.own-frame .bar::after { display: none; }
+html.own-frame .bar .title { display: none; }
+html.own-frame .bar .on-air, html.own-frame .bar .link { margin-left: 0; }
+html.own-frame .new-tab, html.own-frame .shell-pick { flex: 0 0 auto; }
+@media (max-width: 1199px) { html.own-frame .bar .link-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } }
+html.own-frame .frame-buttons { order: 3; flex: 0 0 auto; display: flex; align-items: stretch; }
+.frame-button { width: var(--frame-button); padding: 0; border: 0; background: transparent; color: var(--fg-1); display: flex; align-items: center; justify-content: center; }
+.frame-button:hover { background: var(--frame-hover); }
+.frame-close:hover { background: var(--frame-close); color: #ffffff; }
+.frame-glyph { position: relative; display: block; box-sizing: border-box; width: 10px; height: 10px; }
+.g-min { height: 1px; background: currentColor; }
+.g-max { border: 1px solid currentColor; }
+html.frame-large .g-max { width: 8px; height: 8px; margin: 2px 2px 0 0; }
+html.frame-large .g-max::before { content: ""; position: absolute; left: 2px; top: -3px; width: 8px; height: 8px; box-sizing: border-box; border-top: 1px solid currentColor; border-right: 1px solid currentColor; }
+.g-close::before, .g-close::after { content: ""; position: absolute; left: -2px; right: -2px; top: 50%; height: 1px; background: currentColor; }
+.g-close::before { transform: rotate(45deg); }
+.g-close::after { transform: rotate(-45deg); }
 .closed-tabs { width: auto; padding: 0 0.5rem; }
 .open-doc { width: auto; padding: 0 0.45rem; font-size: 0.68rem; font-weight: 600; letter-spacing: 0.06em; }
 .closed-panel { position: absolute; top: 100%; left: 8px; z-index: 20; min-width: 300px; max-width: min(460px, 90vw); max-height: 60vh; overflow: auto; margin-top: 4px; padding: 0.5rem; background: var(--bg-1); border: 1px solid var(--border-1); border-radius: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); font-family: var(--font-display); }

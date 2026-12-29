@@ -16,6 +16,9 @@ mod doc;
 mod edit;
 mod faces;
 mod folder;
+mod frame;
+#[cfg(test)]
+mod frame_page;
 mod front;
 mod gpu;
 mod host;
@@ -1149,6 +1152,11 @@ fn main() {
             get_broadcast,
             set_broadcast,
             stage_picture,
+            frame::frame_minimize,
+            frame::frame_toggle,
+            frame::frame_state,
+            frame::frame_drag,
+            frame::frame_close,
             stage_tally,
             mask_for_display,
             smoke_scenario,
