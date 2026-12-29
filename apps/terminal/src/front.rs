@@ -79,6 +79,18 @@ pub fn open_more(app: &AppHandle) -> Result<String, String> {
 /// moves keeps its carry for that label before the window is there
 /// (`tab_move.rs`).
 pub fn plan_more(app: &AppHandle) -> Result<tauri::utils::config::WindowConfig, String> {
+    plan(app, false)
+}
+
+/// The window for a tab that moves: a side window, also when no first
+/// window is open. The first window is the one that a capture is bound to,
+/// so a tab that the person takes out of a window never lands on a stream
+/// by itself.
+pub fn plan_side(app: &AppHandle) -> Result<tauri::utils::config::WindowConfig, String> {
+    plan(app, true)
+}
+
+fn plan(app: &AppHandle, moved: bool) -> Result<tauri::utils::config::WindowConfig, String> {
     let open = windows::open(app);
     let mut config = app
         .config()
@@ -88,8 +100,8 @@ pub fn plan_more(app: &AppHandle) -> Result<tauri::utils::config::WindowConfig, 
         .find(|w| w.label == MAIN)
         .ok_or(NOT_OPENED)?
         .clone();
-    if open.iter().any(|l| l == MAIN) {
-        let n = app.state::<Windows>().next_side(open.len() - 1)?;
+    if windows::next_is_side(&open, moved) {
+        let n = app.state::<Windows>().next_side(windows::sides(&open))?;
         config.label = windows::side_label(n);
         config.title = windows::side_title(n);
         config.window_classname = Some(windows::SIDE_CLASS.to_owned());
@@ -325,7 +337,7 @@ mod tests {
         let call = ["WebviewWindow", "Builder::from_config("].concat();
         assert_eq!(here.matches(&call).count(), 2);
         assert!(here.contains(
-            "ifopen.iter().any(|l|l==MAIN){letn=app.state::<Windows>().next_side(open.len()-1)?;config.label=windows::side_label(n);config.title=windows::side_title(n);config.window_classname=Some(windows::SIDE_CLASS.to_owned());}"
+            "ifwindows::next_is_side(&open,moved){letn=app.state::<Windows>().next_side(windows::sides(&open))?;config.label=windows::side_label(n);config.title=windows::side_title(n);config.window_classname=Some(windows::SIDE_CLASS.to_owned());}"
         ));
         let main = packed(include_str!("main.rs"));
         let open = ["front::open", "_more("].concat();
@@ -343,6 +355,19 @@ mod tests {
             ]
             .concat()
         ));
+        // A plain new window can be the first window again. The window of
+        // a tab that moves is a side window, always.
+        assert!(here.contains(
+            "pubfnplan_more(app:&AppHandle)->Result<tauri::utils::config::WindowConfig,String>{plan(app,false)}"
+        ));
+        assert!(here.contains(
+            "pubfnplan_side(app:&AppHandle)->Result<tauri::utils::config::WindowConfig,String>{plan(app,true)}"
+        ));
+        assert_eq!(here.matches("plan(app,").count(), 2);
+        let moves = packed(include_str!("tab_move.rs"));
+        assert_eq!(moves.matches("crate::front::plan_side(&app)").count(), 1);
+        assert!(!moves.contains("plan_more("));
+        assert_eq!(main.matches("plan_side(").count(), 0);
         // A plain new window opens where any window does.
         assert!(here.contains(
             "pubfnbuild_more(app:&AppHandle,config:tauri::utils::config::WindowConfig,)->Result<String,String>{build_at(app,config,None)}"

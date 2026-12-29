@@ -1,5 +1,7 @@
-//! The tally file: what the tab in front does, for a reader that shows a
-//! light on a live stream (OBS reads the file; nothing listens).
+//! The tally file: what the tab in front of the first window does, for a
+//! reader that shows a light on a live stream (OBS reads the file; nothing
+//! listens). The first window is the one that a capture is bound to; a side
+//! window's tab never reaches the file (`stage_tally` in `main.rs`).
 //!
 //! The file is `%USERPROFILE%\.626labs\terminal\stage\state.json` (on macOS
 //! `~/.626labs/terminal/stage/state.json`):
@@ -317,7 +319,7 @@ mod tests {
         let main = packed(include_str!("../main.rs"));
         assert_eq!(
             main.matches(
-                "#[tauri::command]#[allow(clippy::too_many_arguments)]fnstage_tally(mode:State<'_,broadcast::Broadcast>,inbox:State<'_,stage_inbox::Inbox>,has_tab:bool,working:bool,asks:bool,percent:Option<u8>,tab:Option<u32>,rings:u32,seen_rings:u32,){"
+                "#[tauri::command]#[allow(clippy::too_many_arguments)]fnstage_tally(window:tauri::WebviewWindow,mode:State<'_,broadcast::Broadcast>,inbox:State<'_,stage_inbox::Inbox>,has_tab:bool,working:bool,asks:bool,percent:Option<u8>,tab:Option<u32>,rings:u32,seen_rings:u32,){"
             )
             .count(),
             1

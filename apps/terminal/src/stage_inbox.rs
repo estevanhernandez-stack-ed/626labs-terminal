@@ -507,8 +507,8 @@ pub fn start(app: tauri::AppHandle) {
         let inbox = app.state::<Inbox>();
         let mut shown = inbox.limited(done.cards, at);
         let on = app.state::<Broadcast>().is_on();
-        let word = inbox.frame().tick(on, crate::approval::now_ms());
-        shown.extend(word.map(Shown::Frame));
+        let words = inbox.frame().tick(on, crate::approval::now_ms());
+        shown.extend(words.into_iter().map(Shown::Frame));
         // Each event goes to the window of its tab, and to no other.
         for shown in &shown {
             crate::windows::emit_tab(&app, shown.tab(), "stage", shown);
@@ -1182,29 +1182,34 @@ mod tests {
             rings: 0,
             seen_rings: 0,
         };
-        kept.frame().report(true, front, 1_000);
-        assert_eq!(
-            kept.frame().tick(true, 1_000).map(|s| s.state),
-            Some(Word::Working)
-        );
+        let states =
+            |list: Vec<crate::stage_frame::Said>| list.iter().map(|s| s.state).collect::<Vec<_>>();
+        kept.frame().report(true, "main", front, 1_000);
+        assert_eq!(states(kept.frame().tick(true, 1_000)), vec![Word::Working]);
         // No change of the mode: the word is kept, so it is not said again.
         kept.switched(None, true, true);
-        assert_eq!(kept.frame().tick(true, 9_000), None);
+        assert_eq!(kept.frame().tick(true, 9_000), Vec::new());
         kept.switched(None, true, false);
         kept.switched(None, false, true);
-        assert_eq!(kept.frame().tick(true, 9_500), None);
-        kept.frame().report(true, front, 9_600);
-        assert_eq!(
-            kept.frame().tick(true, 9_600).map(|s| s.state),
-            Some(Word::Working)
-        );
+        assert_eq!(kept.frame().tick(true, 9_500), Vec::new());
+        kept.frame().report(true, "main", front, 9_600);
+        assert_eq!(states(kept.frame().tick(true, 9_600)), vec![Word::Working]);
+        // The report names the window that sent it, by the framework's
+        // label, and a window that is gone takes its frame with it.
         let main = code(include_str!("main.rs"));
         assert_eq!(
-            main.matches("inbox.frame().report(mode.is_on(),seen,approval::now_ms());")
+            main.matches(
+                "inbox.frame().report(mode.is_on(),window.label(),seen,approval::now_ms());"
+            )
+            .count(),
+            1
+        );
+        assert_eq!(
+            main.matches("app.state::<stage_inbox::Inbox>().frame().gone(window.label());")
                 .count(),
             1
         );
-        assert_eq!(main.matches(".frame()").count(), 1);
+        assert_eq!(main.matches(".frame()").count(), 2);
         assert_eq!(here().matches(".frame().tick(").count(), 1);
         assert!(here().contains("self.2.switched(was_on,on);"));
     }
@@ -1262,7 +1267,7 @@ mod tests {
         assert_eq!(here().matches(&call).count(), 1);
         assert_eq!(here().matches("emit").count(), 1);
         assert!(here().contains(&format!(
-            "letmutshown=inbox.limited(done.cards,at);leton=app.state::<Broadcast>().is_on();letword=inbox.frame().tick(on,crate::approval::now_ms());shown.extend(word.map(Shown::Frame));forshownin&shown{{crate::windows::emit_tab(&app,shown.tab(),{call},shown);}}"
+            "letmutshown=inbox.limited(done.cards,at);leton=app.state::<Broadcast>().is_on();letwords=inbox.frame().tick(on,crate::approval::now_ms());shown.extend(words.into_iter().map(Shown::Frame));forshownin&shown{{crate::windows::emit_tab(&app,shown.tab(),{call},shown);}}"
         )));
         // What is sent is a card, a count of the work rail or a word of the
         // state frame. The last two hold no text.
@@ -1321,7 +1326,8 @@ mod tests {
                 .count(),
             2
         );
-        assert_eq!(main.matches("state::<stage_inbox::Inbox>()").count(), 2);
+        // The two switches, and a window that is gone.
+        assert_eq!(main.matches("state::<stage_inbox::Inbox>()").count(), 3);
         assert_eq!(
             main.matches(".manage(stage_inbox::Inbox::default())")
                 .count(),
