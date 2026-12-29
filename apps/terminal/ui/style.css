@@ -239,6 +239,57 @@ html.frame-large .g-max::before { content: ""; position: absolute; left: 2px; to
 .stage.aside .stage-shot { opacity: 0; }
 .stage-shot-pic { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0; transition: opacity 900ms ease; }
 .stage-shot-pic.on { opacity: 1; }
+/* A figure (stage.js): a chart, counts or a meter that the Stage draws
+   from a Host's own numbers, in the place of a picture and with its fade.
+   Words are text of 20px or more, and a bar is 18px high. A bar has its
+   whole length at once, a class of 20 steps: nothing grows, and the script
+   sets no style. The two figures lie in one cell of the box, which is as
+   high as their rows. The colours are variables of the figure, for
+   themes. */
+.stage.figured .stage-shot { display: grid; align-content: center; height: auto; }
+.stage-figure { grid-area: 1 / 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 10px; opacity: 0; transition: opacity 900ms ease; --figure-ink: var(--fg-1); --figure-soft: var(--fg-3); --figure-track: rgba(255, 255, 255, 0.1); --figure-1: var(--cyan); --figure-2: var(--magenta); --figure-3: var(--teal); --figure-4: var(--voice-2, #ffc857); --figure-5: var(--fg-1); }
+.stage-figure.on { opacity: 1; }
+/* A figure with rows keeps clear of the rail above it. An empty one has
+   no height, so the box of a figure that is gone has none. */
+.stage-figure:not(:empty) { padding: 12px 0 4px; }
+.stage-figure-row { display: flex; align-items: center; gap: 16px; min-width: 0; --figure-bar: var(--figure-1); }
+.stage-figure-row:nth-child(2) { --figure-bar: var(--figure-2); }
+.stage-figure-row:nth-child(3) { --figure-bar: var(--figure-3); }
+.stage-figure-row:nth-child(4) { --figure-bar: var(--figure-4); }
+.stage-figure-row:nth-child(5) { --figure-bar: var(--figure-5); }
+.stage-figure-label { flex: 0 0 22%; min-width: 0; font-size: 20px; line-height: 1.2; color: var(--figure-soft); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stage-figure-track { flex: 1 1 auto; min-width: 0; height: 18px; border-radius: 9px; background: var(--figure-track); overflow: hidden; }
+.stage-figure-bar { width: 0; height: 100%; border-radius: 9px; background: var(--figure-bar); }
+.stage-figure-bar:not(.w0) { min-width: 6px; }
+.stage-figure-bar.w1 { width: 5%; }
+.stage-figure-bar.w2 { width: 10%; }
+.stage-figure-bar.w3 { width: 15%; }
+.stage-figure-bar.w4 { width: 20%; }
+.stage-figure-bar.w5 { width: 25%; }
+.stage-figure-bar.w6 { width: 30%; }
+.stage-figure-bar.w7 { width: 35%; }
+.stage-figure-bar.w8 { width: 40%; }
+.stage-figure-bar.w9 { width: 45%; }
+.stage-figure-bar.w10 { width: 50%; }
+.stage-figure-bar.w11 { width: 55%; }
+.stage-figure-bar.w12 { width: 60%; }
+.stage-figure-bar.w13 { width: 65%; }
+.stage-figure-bar.w14 { width: 70%; }
+.stage-figure-bar.w15 { width: 75%; }
+.stage-figure-bar.w16 { width: 80%; }
+.stage-figure-bar.w17 { width: 85%; }
+.stage-figure-bar.w18 { width: 90%; }
+.stage-figure-bar.w19 { width: 95%; }
+.stage-figure-bar.w20 { width: 100%; }
+.stage-figure-value { flex: 0 0 auto; min-width: 5ch; font-size: 20px; line-height: 1.2; font-weight: 600; color: var(--figure-ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.stage-figure.f-meter .stage-figure-track { height: 28px; border-radius: 14px; }
+.stage-figure.f-meter .stage-figure-bar { border-radius: 14px; }
+.stage-figure.f-count { flex-direction: row; align-items: center; justify-content: space-evenly; gap: 24px; }
+.stage-figure.f-count .stage-figure-row { flex-direction: column-reverse; gap: 6px; }
+.stage-figure.f-count .stage-figure-label { flex: 0 0 auto; max-width: 100%; text-align: center; }
+.stage-figure.f-count .stage-figure-value { min-width: 0; font-size: 72px; line-height: 1; color: var(--figure-bar); }
+.stage-figure.f-count.n2 .stage-figure-value { font-size: 56px; }
+.stage-figure.f-count.n3 .stage-figure-value { font-size: 44px; }
 .stage-face { display: none; width: 100%; height: 100%; }
 .stage-card.faced .stage-face { display: block; }
 .stage-card.cast.faced .stage-mark { box-sizing: border-box; width: 44px; height: 44px; clip-path: none; background: none; border: 3px solid currentColor; border-radius: 50%; overflow: hidden; }
