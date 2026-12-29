@@ -64,7 +64,7 @@
   // The roles a person can give a tab. A role's name is the only word of it
   // that is drawn.
   var ROLES = {
-    booth: "Booth",
+    host: "Host",
     driver: "Driver",
     builder: "Builder",
   };
