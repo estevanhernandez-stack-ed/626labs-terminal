@@ -13,6 +13,7 @@ use crate::broadcast::mask::Aliases;
 use crate::broadcast::{stage_dir, Broadcast, MASK_LINE};
 use crate::pty::Sessions;
 use crate::stage_hook::{self, Event, INBOX, MAX_DURATION_MS, MAX_INDEX};
+use crate::stage_rail::{Rail, Shown};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -415,13 +416,25 @@ impl Order {
     }
 }
 
-/// What the app keeps for the inbox. Its lock holds a pass and a clear apart.
+/// What the app keeps for the inbox: the order of the batches, and the limit
+/// of the work rail (`stage_rail.rs`). The first lock holds a pass and a clear
+/// apart.
 #[derive(Default)]
-pub struct Inbox(Mutex<Order>);
+pub struct Inbox(Mutex<Order>, Mutex<Rail>);
 
 impl Inbox {
     fn order(&self) -> MutexGuard<'_, Order> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn rail(&self) -> MutexGuard<'_, Rail> {
+        self.1.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// What the page gets of one look's cards: a tab's tool calls that start
+    /// too close together are counted, not sent one by one.
+    pub fn limited(&self, cards: Vec<Card>, at: Instant) -> Vec<Shown> {
+        self.rail().step(cards, at)
     }
 
     /// One look of the loop. Off air it reads nothing.
@@ -458,6 +471,7 @@ impl Inbox {
         if was_on != on {
             let mut order = self.order();
             *order = Order::default();
+            *self.rail() = Rail::default();
             clear(profile);
         }
     }
@@ -470,19 +484,20 @@ pub fn start(app: tauri::AppHandle) {
     clear(profile.as_deref());
     std::thread::spawn(move || loop {
         std::thread::sleep(EVERY);
+        let at = Instant::now();
         let done = app.state::<Inbox>().tick(
             profile.as_deref(),
             &app.state::<Broadcast>(),
             |tab, token| app.state::<Sessions>().stage.tokens.check(tab, token),
             stage_hook::masked,
             SystemTime::now(),
-            Instant::now(),
+            at,
         );
         if done.failed {
             say();
         }
-        for card in &done.cards {
-            let _ = app.emit("stage", card);
+        for shown in &app.state::<Inbox>().limited(done.cards, at) {
+            let _ = app.emit("stage", shown);
         }
     });
 }
@@ -1114,6 +1129,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&profile);
     }
 
+    /// A switch of the mode also starts the work rail's count again.
+    #[test]
+    fn a_switch_starts_the_rail_s_limit_again() {
+        let (kept, t) = (Inbox::default(), Instant::now());
+        let call = || Card {
+            tab: 7,
+            event: Event::ToolStart {
+                kind: stage_hook::ToolKind::Run,
+                tool_use_id: None,
+            },
+        };
+        let out = kept.limited(vec![call(), call()], t);
+        assert!(matches!(out[..], [Shown::Card(_), Shown::More(_)]));
+        // No change of the mode: the count goes on.
+        kept.switched(None, false, false);
+        assert!(matches!(
+            kept.limited(vec![call()], t)[..],
+            [Shown::More(_)]
+        ));
+        kept.switched(None, false, true);
+        assert!(matches!(
+            kept.limited(vec![call()], t)[..],
+            [Shown::Card(_)]
+        ));
+    }
+
     /// The code of a file, with no comments, no tests and no spaces.
     fn code(source: &str) -> String {
         let source = source.split("mod tests {").next().unwrap_or(source);
@@ -1162,7 +1203,13 @@ mod tests {
     fn the_stage_event_has_one_sender_and_its_card_no_token() {
         let call = ["emit(", "\"stage\""].concat();
         assert_eq!(here().matches(&call).count(), 1);
-        assert!(here().contains(&format!("forcardin&done.cards{{let_=app.{call},card);}}")));
+        assert!(here().contains(&format!(
+            "forshownin&app.state::<Inbox>().limited(done.cards,at){{let_=app.{call},shown);}}"
+        )));
+        // What is sent is a card, or a count of the work rail with no text.
+        let rail = code(include_str!("stage_rail.rs"));
+        assert!(rail.contains("pubenumShown{Card(Card),More(More),}"));
+        assert!(rail.contains("pubstructMore{pubtab:u32,pubevent:&'staticstr,pubcount:u32,}"));
         for (name, source) in [
             ("main.rs", include_str!("main.rs")),
             ("stage.rs", include_str!("stage.rs")),

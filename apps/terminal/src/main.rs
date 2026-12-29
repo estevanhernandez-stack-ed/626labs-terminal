@@ -47,6 +47,7 @@ mod stage_hook;
 mod stage_inbox;
 #[cfg(test)]
 mod stage_page;
+mod stage_rail;
 mod tabmenu;
 mod title;
 mod vendor;

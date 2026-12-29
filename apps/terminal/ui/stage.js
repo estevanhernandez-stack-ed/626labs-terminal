@@ -9,6 +9,12 @@
 // minutes the Stage says "Stand by". One key turns the Stage off and on
 // (keys.js); off, the tab shows as before.
 //
+// The work rail is the row at the top: each tool call of the agent is one
+// small cell, a shape for its kind. No command, no path and no tool name
+// comes here: Rust sends one of six kinds (stage_hook.rs). A cell dims when
+// its call ends, and a failed call turns magenta. Rust also holds the pace:
+// calls that start too close together come as a count (stage_rail.rs).
+//
 // Every text is set as text, never as markup. The layer takes no click and
 // no key: the tab below works as always.
 (function () {
@@ -22,6 +28,19 @@
   var MAX_CHARS = 6000;
   // How often a tab's Stage looks at the clock.
   var LOOK_MS = 1000;
+  // The cells the rail keeps.
+  var MAX_CELLS = 8;
+  // The highest count that is shown.
+  var MAX_MORE = 999;
+  // The kinds of a tool call that have a shape and a word of their own. Any
+  // other kind is drawn as "other" and reads "Working".
+  var WORDS = {
+    read: "Reading",
+    write: "Writing",
+    run: "Running",
+    web: "On the web",
+    agent: "Agent at work",
+  };
 
   var onAir = false;
   // The person's choice for this run of the window: the Stage, or the tab.
@@ -39,13 +58,34 @@
   function attach(tab, host) {
     var layer = el("div", "stage");
     layer.setAttribute("aria-hidden", "true");
+    var rail = el("div", "stage-rail");
+    var word = el("div", "stage-word");
+    var cells = el("div", "stage-cells");
+    var more = el("div", "stage-more");
+    rail.appendChild(word);
+    rail.appendChild(cells);
+    rail.appendChild(more);
+    layer.appendChild(rail);
     var cards = el("div", "stage-cards");
     var idle = el("div", "stage-idle");
     idle.textContent = "Stand by";
     layer.appendChild(cards);
     layer.appendChild(idle);
     host.appendChild(layer);
-    tab.stage = { layer: layer, cardsEl: cards, cards: [], last: 0, seen: false };
+    tab.stage = {
+      layer: layer,
+      cardsEl: cards,
+      cards: [],
+      last: 0,
+      seen: false,
+      railEl: rail,
+      wordEl: word,
+      cellsEl: cells,
+      moreEl: more,
+      cells: [],
+      more: 0,
+      moreFailed: false,
+    };
     all.push(tab);
   }
 
@@ -60,6 +100,10 @@
     s.cardsEl.textContent = "";
     s.last = 0;
     s.seen = false;
+    s.cells = [];
+    s.cellsEl.textContent = "";
+    s.more = 0;
+    s.moreFailed = false;
   }
 
   // The end of a long text. A cut never leaves half of a character.
@@ -110,17 +154,97 @@
     return true;
   }
 
+  // ---- The work rail.
+
+  // The kind as the page draws it: one of the fixed names, or "other". No
+  // other word of an event is ever a class or a text.
+  function kindOf(p) {
+    return Object.prototype.hasOwnProperty.call(WORDS, p.kind) ? p.kind : "other";
+  }
+
+  function wordOf(kind) {
+    return kind === "other" ? "Working" : WORDS[kind];
+  }
+
+  // The cell of a call that ends: the one with its id, or with no id the
+  // oldest running cell of its kind.
+  function cellFor(s, p) {
+    var id = typeof p.toolUseId === "string" ? p.toolUseId : null;
+    var kind = kindOf(p);
+    for (var i = 0; i < s.cells.length; i++) {
+      var c = s.cells[i];
+      if (c.done) continue;
+      if (id !== null ? c.id === id : c.id === null && c.kind === kind) return c;
+    }
+    return null;
+  }
+
+  function tool(s, p) {
+    if (p.event === "toolStart") {
+      var kind = kindOf(p);
+      var node = el("div", "stage-cell k-" + kind);
+      s.cellsEl.appendChild(node);
+      s.cells.push({
+        id: typeof p.toolUseId === "string" ? p.toolUseId : null,
+        kind: kind,
+        el: node,
+        done: false,
+        failed: false,
+      });
+      while (s.cells.length > MAX_CELLS) s.cells.shift().el.remove();
+      // The count is of the calls since the last cell.
+      s.more = 0;
+      s.moreFailed = false;
+      return true;
+    }
+    if (p.event === "toolMore") {
+      if (typeof p.count !== "number" || !(p.count >= 1)) return false;
+      s.more = Math.min(Math.floor(p.count), MAX_MORE);
+      return true;
+    }
+    if (p.event !== "toolEnd" && p.event !== "toolFailed") return false;
+    var failed = p.event === "toolFailed";
+    // A failed call with no cell of its own: the count shows it.
+    var cell = cellFor(s, p);
+    if (cell) {
+      cell.done = true;
+      cell.failed = failed;
+    } else if (failed) {
+      s.moreFailed = s.more > 0;
+    }
+    return true;
+  }
+
+  function paintRail(s) {
+    var running = null;
+    s.cells.forEach(function (c) {
+      c.el.classList.toggle("done", c.done && !c.failed);
+      c.el.classList.toggle("failed", c.failed);
+      if (!c.done) running = c;
+    });
+    s.railEl.classList.toggle("has", s.cells.length > 0);
+    s.railEl.classList.toggle("rest", running === null);
+    if (running !== null) s.wordEl.textContent = wordOf(running.kind);
+    s.moreEl.textContent = s.more > 0 ? "+" + s.more : "";
+    s.moreEl.classList.toggle("failed", s.moreFailed);
+  }
+
   // One event from Rust for a tab. Off air nothing is kept and nothing is
-  // drawn. The tools of the agent are not drawn here.
+  // drawn.
   function card(tab, p) {
     if (!onAir || !tab || !tab.stage || !p) return;
     var s = tab.stage;
     if (p.event === "stop") {
-      // The reply ended: no card is still written.
+      // The reply ended: no card is still written and no call still runs.
       s.cards.forEach(function (c) {
         c.done = true;
       });
-    } else if (p.event !== "message" || !message(s, p)) return;
+      s.cells.forEach(function (c) {
+        c.done = true;
+      });
+      // A stop alone brings no Stage to a tab that showed none.
+      if (!s.seen) return;
+    } else if (p.event === "message" ? !message(s, p) : !tool(s, p)) return;
     s.last = Date.now();
     s.seen = true;
     paint(tab);
@@ -132,6 +256,7 @@
     s.layer.classList.toggle("up", up);
     if (!up) return;
     s.layer.classList.toggle("idle", Date.now() - s.last >= STAND_BY_MS);
+    paintRail(s);
     var newest = s.cards.length - 1;
     s.cards.forEach(function (c, i) {
       c.el.classList.toggle("now", i === newest);
