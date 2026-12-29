@@ -2,10 +2,19 @@
 //! comes, a chunk at a time.
 //!
 //! A tab's output is text with escape sequences between. The filter passes
-//! every escape sequence on untouched and masks only the text, with three
+//! every escape sequence on untouched and masks only the text, with four
 //! exceptions: a terminal title (OSC 0, 1 and 2) and the address of a link
-//! (OSC 8) are masked inside the sequence, and the start and end marks of a
-//! recipe's result (`6262;...`, see `shell_report.rs`) pass as they are.
+//! (OSC 8) are masked inside the sequence, the start and end marks of a
+//! recipe's result (`6262;...`, see `shell_report.rs`) pass as they are,
+//! and a picture is dropped whole.
+//!
+//! A picture is pixels, and no mask can judge pixels. So nothing of one
+//! reaches the window while the mode is on: a Sixel (a device control
+//! string whose head ends in `q`), the inline picture of iTerm2 (OSC 1337,
+//! and with it every other use of that number), and a Kitty picture (an
+//! APC that starts with `G`; the window draws none today, and the guard is
+//! here for the day it does). The text after a picture stands where the
+//! picture would have started.
 //!
 //! A path or a token can come in two chunks. So the filter keeps a run of
 //! text: what it already showed of the run (the context, at most
@@ -49,6 +58,15 @@ const STRING_CAP: usize = 4096;
 /// not a real sequence: it goes on as it is.
 const CSI_CAP: usize = 256;
 
+/// The longest head of an OSC (its number) and of a device control string
+/// (what stands before its final byte) the filter collects. A longer one is
+/// not a real sequence, and the window could still read a picture from it:
+/// nothing of it goes on.
+const HEAD_CAP: usize = 64;
+
+/// The OSC number of iTerm2's own sequences. One of them is a picture.
+const PICTURE_OSC: &str = "1337";
+
 const ESC: char = '\u{1b}';
 const BEL: char = '\u{7}';
 /// The 8-bit forms of the introducers and of the string end.
@@ -82,9 +100,20 @@ enum State {
         body: String,
         esc: bool,
     },
+    /// A device control string (DCS) before its final byte: the sequence
+    /// so far.
+    DcsHead(String),
+    /// An APC before its first character: the sequence so far.
+    ApcHead(String),
     /// A string that goes on untouched (another OSC, DCS, SOS, PM, APC),
     /// sent as it comes. `bel` says BEL ends it (OSC only).
     Pass {
+        esc: bool,
+        bel: bool,
+    },
+    /// A picture: nothing of the string goes on. `bel` says BEL ends it
+    /// (OSC only).
+    Drop {
         esc: bool,
         bel: bool,
     },
@@ -111,6 +140,42 @@ impl Default for Filter {
 
 fn is_title_or_link(number: &str) -> bool {
     matches!(number, "0" | "1" | "2" | "8")
+}
+
+/// The number of an OSC as the window reads it, from the sequence so far:
+/// without leading zeros, so `02` is a title and `01337` is a picture here
+/// as they are there.
+fn osc_number(seq: &str) -> &str {
+    let digits = seq
+        .trim_start_matches(ESC)
+        .trim_start_matches(']')
+        .trim_start_matches(C1_OSC)
+        .trim_end_matches(';');
+    let significant = digits.trim_start_matches('0');
+    if significant.is_empty() && !digits.is_empty() {
+        "0"
+    } else {
+        significant
+    }
+}
+
+/// Whether a device control string with this head and final byte is a
+/// picture, or could be read as one. The window draws a Sixel from a string
+/// whose final byte is `q`. Two known strings end in `q` and draw nothing:
+/// the request for a setting (`$q`) and for a capability (`+q`). Those two
+/// pass. Every other `q` is dropped, whatever stands before it.
+fn is_picture_dcs(head: &str, last: char) -> bool {
+    if last != 'q' {
+        return false;
+    }
+    let inner: String = head
+        .trim_start_matches(ESC)
+        .trim_start_matches('P')
+        .trim_start_matches(C1_DCS)
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    !matches!(inner.as_str(), "$" | "+")
 }
 
 /// The start or end mark of a recipe's result, as the PowerShell form sends
@@ -263,7 +328,17 @@ impl Filter {
                         seq.push(c);
                         State::OscHead(seq)
                     }
-                    'P' | 'X' | '^' | '_' => {
+                    'P' => {
+                        self.end_run(true, out, aliases);
+                        seq.push(c);
+                        State::DcsHead(seq)
+                    }
+                    '_' => {
+                        self.end_run(true, out, aliases);
+                        seq.push(c);
+                        State::ApcHead(seq)
+                    }
+                    'X' | '^' => {
                         self.end_run(true, out, aliases);
                         out.push_str(&seq);
                         out.push(c);
@@ -317,15 +392,19 @@ impl Filter {
                 }
             },
             State::OscHead(mut seq) => {
-                let number = seq
-                    .trim_start_matches(ESC)
-                    .trim_start_matches(']')
-                    .trim_start_matches(C1_OSC)
-                    .to_owned();
+                let number = osc_number(&seq).to_owned();
                 match c {
-                    '0'..='9' if number.len() < 8 => {
+                    '0'..='9' if number.len() < 8 && seq.len() < HEAD_CAP => {
                         seq.push(c);
                         State::OscHead(seq)
+                    }
+                    '0'..='9' => {
+                        // No real number is this long.
+                        self.end_run(false, out, aliases);
+                        State::Drop {
+                            esc: false,
+                            bel: true,
+                        }
                     }
                     ';' if is_title_or_link(&number) => {
                         seq.push(c);
@@ -333,6 +412,14 @@ impl Filter {
                             head: seq,
                             body: String::new(),
                             esc: false,
+                        }
+                    }
+                    ';' if number == PICTURE_OSC => {
+                        // The inline picture of iTerm2.
+                        self.end_run(false, out, aliases);
+                        State::Drop {
+                            esc: false,
+                            bel: true,
                         }
                     }
                     BEL | C1_ST => {
@@ -368,12 +455,7 @@ impl Filter {
                 esc,
             } => {
                 let end = |filter: &mut Self, body: &str, tail: &str| {
-                    let number = head
-                        .trim_start_matches(ESC)
-                        .trim_start_matches(']')
-                        .trim_start_matches(C1_OSC)
-                        .trim_end_matches(';');
-                    let masked = mask_string(number, body, aliases);
+                    let masked = mask_string(osc_number(&head), body, aliases);
                     filter.held.push(Seg::Esc(format!("{head}{masked}{tail}")));
                 };
                 if esc {
@@ -415,6 +497,90 @@ impl Filter {
                                 esc: false,
                             }
                         }
+                    }
+                }
+            }
+            State::DcsHead(mut seq) => match c {
+                ESC => {
+                    // The string ends here, or another sequence cuts it.
+                    out.push_str(&seq);
+                    State::Pass {
+                        esc: true,
+                        bel: false,
+                    }
+                }
+                C1_ST | '\u{18}' | '\u{1a}' => {
+                    out.push_str(&seq);
+                    out.push(c);
+                    State::Ground
+                }
+                '\u{40}'..='\u{7e}' => {
+                    if is_picture_dcs(&seq, c) {
+                        State::Drop {
+                            esc: false,
+                            bel: false,
+                        }
+                    } else {
+                        out.push_str(&seq);
+                        out.push(c);
+                        State::Pass {
+                            esc: false,
+                            bel: false,
+                        }
+                    }
+                }
+                _ if seq.len() < HEAD_CAP => {
+                    seq.push(c);
+                    State::DcsHead(seq)
+                }
+                // No real head is this long.
+                _ => State::Drop {
+                    esc: false,
+                    bel: false,
+                },
+            },
+            State::ApcHead(seq) => match c {
+                // A Kitty picture.
+                'G' => State::Drop {
+                    esc: false,
+                    bel: false,
+                },
+                ESC => {
+                    out.push_str(&seq);
+                    State::Pass {
+                        esc: true,
+                        bel: false,
+                    }
+                }
+                C1_ST | '\u{18}' | '\u{1a}' => {
+                    out.push_str(&seq);
+                    out.push(c);
+                    State::Ground
+                }
+                _ => {
+                    out.push_str(&seq);
+                    out.push(c);
+                    State::Pass {
+                        esc: false,
+                        bel: false,
+                    }
+                }
+            },
+            State::Drop { esc, bel } => {
+                if esc {
+                    if c == '\\' {
+                        State::Ground
+                    } else {
+                        // The string was cut by another sequence: the held
+                        // ESC starts it.
+                        self.step_from_esc(c, out, aliases)
+                    }
+                } else {
+                    match c {
+                        ESC => State::Drop { esc: true, bel },
+                        C1_ST | '\u{18}' | '\u{1a}' => State::Ground,
+                        BEL if bel => State::Ground,
+                        _ => State::Drop { esc: false, bel },
                     }
                 }
             }
@@ -464,7 +630,15 @@ impl Filter {
             ESC => State::Esc(c.to_string()),
             C1_CSI => State::Csi(c.to_string()),
             C1_OSC => State::OscHead(c.to_string()),
-            C1_DCS | C1_SOS | C1_PM | C1_APC => {
+            C1_DCS => {
+                self.end_run(true, out, aliases);
+                State::DcsHead(c.to_string())
+            }
+            C1_APC => {
+                self.end_run(true, out, aliases);
+                State::ApcHead(c.to_string())
+            }
+            C1_SOS | C1_PM => {
                 self.end_run(true, out, aliases);
                 out.push(c);
                 State::Pass {
@@ -697,13 +871,14 @@ mod tests {
             run(&["\u{1b}[3", "1mred\u{1b}[0m\r\n"], &none()),
             "\u{1b}[31mred\u{1b}[0m\r\n"
         );
-        // A progress report and a picture string pass whole.
+        // A progress report and a control string that is no picture pass
+        // whole: nothing inside them is masked.
         assert_eq!(
             run(&["\u{1b}]9;4;1;5", "0\u{7}"], &none()),
             "\u{1b}]9;4;1;50\u{7}"
         );
-        let sixel = "\u{1b}Pq#0;2;0;0;0#0~~12345678\u{1b}\\";
-        assert_eq!(run(&[&sixel[..9], &sixel[9..]], &none()), sixel);
+        let request = "\u{1b}P+q544e3b12345678\u{1b}\\";
+        assert_eq!(run(&[&request[..9], &request[9..]], &none()), request);
     }
 
     #[test]
@@ -788,5 +963,135 @@ mod tests {
         let out = run(&[text], &none());
         assert_eq!(mask::width(&out), mask::width(text));
         assert!(out.starts_with("日本 "));
+    }
+
+    /// Every split of `text` in two chunks gives `want`.
+    fn every_split(text: &str, want: &str) {
+        assert_eq!(run(&[text], &none()), want, "whole");
+        for at in 1..text.len() {
+            if text.is_char_boundary(at) {
+                assert_eq!(
+                    run(&[&text[..at], &text[at..]], &none()),
+                    want,
+                    "split {at}"
+                );
+            }
+        }
+    }
+
+    // A small Sixel: a raster line, a colour, two rows of dots.
+    const SIXEL_BODY: &str = "\"1;1;6;12#0;2;100;0;0#0~~~~~~-~~~~~~";
+
+    #[test]
+    fn a_sixel_picture_is_dropped_whole() {
+        for start in ["\u{1b}Pq", "\u{1b}P0;0;0q", "\u{1b}P9;1q", "\u{90}q"] {
+            for end in ["\u{1b}\\", "\u{9c}"] {
+                let text = format!("before {start}{SIXEL_BODY}{end}after\r\n");
+                every_split(&text, "before after\r\n");
+            }
+        }
+        // Cut short by CAN, and by another sequence, which is kept.
+        every_split(&format!("a\u{1b}Pq{SIXEL_BODY}\u{18}b\r\n"), "ab\r\n");
+        every_split(
+            &format!("a\u{1b}Pq{SIXEL_BODY}\u{1b}[1mb\r\n"),
+            "a\u{1b}[1mb\r\n",
+        );
+    }
+
+    #[test]
+    fn a_string_that_could_be_read_as_a_sixel_is_dropped_too() {
+        // Control characters in the head, which a terminal skips.
+        every_split(
+            &format!("a\u{1b}P\n0;\u{7f}1q{SIXEL_BODY}\u{1b}\\b\r\n"),
+            "ab\r\n",
+        );
+        // A private mark or an unknown intermediate before the q.
+        every_split(&format!("a\u{1b}P?q{SIXEL_BODY}\u{9c}b\r\n"), "ab\r\n");
+        every_split(&format!("a\u{1b}P!q{SIXEL_BODY}\u{9c}b\r\n"), "ab\r\n");
+        // A head past the cap.
+        let long = format!("a\u{1b}P{}q{SIXEL_BODY}\u{9c}b\r\n", "1;".repeat(HEAD_CAP));
+        every_split(&long, "ab\r\n");
+    }
+
+    #[test]
+    fn a_control_string_that_is_no_picture_passes() {
+        for text in [
+            // The request for a setting, and for a capability.
+            "a\u{1b}P$qm\u{1b}\\b\r\n",
+            "a\u{1b}P+q544e\u{1b}\\b\r\n",
+            "a\u{90}$qm\u{9c}b\r\n",
+            // Another final byte.
+            "a\u{1b}P1$r0m\u{1b}\\b\r\n",
+            "a\u{1b}P=1s\u{1b}\\b\r\n",
+            // An empty one, and one cut by another sequence.
+            "a\u{1b}P\u{1b}\\b\r\n",
+            "a\u{1b}P0;1\u{1b}[1mb\r\n",
+            // The other strings.
+            "a\u{1b}Xnote\u{1b}\\b\r\n",
+            "a\u{1b}^note\u{1b}\\b\r\n",
+            "a\u{1b}_note\u{1b}\\b\r\n",
+            "a\u{9f}note\u{9c}b\r\n",
+            "a\u{1b}_\u{1b}\\b\r\n",
+        ] {
+            every_split(text, text);
+        }
+    }
+
+    #[test]
+    fn an_iterm2_picture_is_dropped_whole() {
+        let body = "File=inline=1;size=4:AAAA";
+        for (start, end) in [
+            ("\u{1b}]1337;", "\u{7}"),
+            ("\u{1b}]1337;", "\u{1b}\\"),
+            ("\u{9d}1337;", "\u{9c}"),
+            // The window reads a number without its leading zeros.
+            ("\u{1b}]01337;", "\u{7}"),
+            ("\u{1b}]000000001337;", "\u{7}"),
+        ] {
+            let text = format!("before {start}{body}{end}after\r\n");
+            every_split(&text, "before after\r\n");
+        }
+        // Every other use of the number goes too: one of them names a folder.
+        every_split(
+            "a\u{1b}]1337;CurrentDir=C:\\Users\\example\u{7}b\r\n",
+            "ab\r\n",
+        );
+        // A number too long to be real, which could still end in 1337.
+        let zeros = format!("a\u{1b}]{}1337;File=:AAAA\u{7}b\r\n", "0".repeat(HEAD_CAP));
+        every_split(&zeros, "ab\r\n");
+        // Another number passes as it is.
+        let other = "a\u{1b}]133;A\u{7}b\u{1b}]7;x\u{1b}\\c\r\n";
+        every_split(other, other);
+    }
+
+    #[test]
+    fn a_kitty_picture_is_dropped_whole() {
+        every_split("a\u{1b}_Gf=100,a=T;AAAA\u{1b}\\b\r\n", "ab\r\n");
+        every_split("a\u{9f}Ga=d\u{9c}b\r\n", "ab\r\n");
+    }
+
+    #[test]
+    fn a_title_or_link_number_with_leading_zeros_is_masked_too() {
+        assert_eq!(
+            run(&["\u{1b}]02;C:\\Users\\x\u{7}"], &none()),
+            format!("\u{1b}]02;{}\u{7}", dots(10))
+        );
+        assert_eq!(
+            run(&["\u{1b}]008;;https://example.com\u{1b}\\"], &none()),
+            format!("\u{1b}]008;;{}\u{1b}\\", dots(19))
+        );
+        assert_eq!(osc_number("\u{1b}]"), "");
+        assert_eq!(osc_number("\u{1b}]0"), "0");
+        assert_eq!(osc_number("\u{1b}]000;"), "0");
+        assert_eq!(osc_number("\u{9d}0010"), "10");
+    }
+
+    #[test]
+    fn text_on_both_sides_of_a_picture_is_still_masked() {
+        let text = format!("C:\\Users\\x \u{1b}Pq{SIXEL_BODY}\u{1b}\\ C:\\Users\\y\r\n");
+        assert_eq!(
+            run(&[&text], &none()),
+            format!("{}  {}\r\n", dots(10), dots(10))
+        );
     }
 }

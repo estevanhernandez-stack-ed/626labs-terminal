@@ -153,6 +153,19 @@ impl Broadcast {
         v
     }
 
+    /// The list of closed tabs as it shows with the mode on: each session's
+    /// name and folder name masked. The record keeps both.
+    pub fn closed(&self, mut list: Vec<crate::resume::View>) -> Vec<crate::resume::View> {
+        if self.is_on() {
+            let aliases = self.aliases();
+            for v in &mut list {
+                v.name = mask::mask_text(&v.name, &aliases);
+                v.folder_name = mask::mask_text(&v.folder_name, &aliases);
+            }
+        }
+        list
+    }
+
     /// A tab's name as it shows with the mode on.
     pub fn title(&self, mut t: crate::title::TabTitle) -> crate::title::TabTitle {
         if self.is_on() {
@@ -302,6 +315,17 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_reaches_the_window_only_with_the_mode_off() {
+        let sixel = "\u{1b}Pq\"1;1;6;6#0;2;100;0;0#0~~~~~~\u{1b}\\";
+        let inline = "\u{1b}]1337;File=inline=1;size=4:AAAA\u{7}";
+        let text = format!("one {sixel}two {inline}three\r\n");
+        let mode = Broadcast::default();
+        assert_eq!(through(text.as_bytes(), &mode), text);
+        mode.set_on(true);
+        assert_eq!(through(text.as_bytes(), &mode), "one two three\r\n");
+    }
+
+    #[test]
     fn a_toggle_applies_to_the_next_chunk() {
         let mode = Broadcast::default();
         let (tx, rx) = channel();
@@ -438,6 +462,23 @@ mod tests {
             .map(|p| p.text.as_str())
             .collect();
         assert_eq!(odd, vec!["\u{a0}"]);
+    }
+
+    #[test]
+    fn the_closed_list_is_masked_with_the_mode_on() {
+        let row = crate::resume::View {
+            id: "00000000-0000-0000-0000-000000000000".to_owned(),
+            name: "Fix C:\\Users\\someone\\a.rs".to_owned(),
+            folder_name: "Example".to_owned(),
+            started_at_ms: 7,
+            mode: None,
+        };
+        let off = Broadcast::default().closed(vec![row.clone()]);
+        assert_eq!(off, vec![row.clone()]);
+        let on = on_with_host().closed(vec![row.clone()]);
+        assert_eq!(on[0].name, format!("Fix {}", mask::dots(21)));
+        assert_eq!(on[0].folder_name, "Host   ");
+        assert_eq!((&on[0].id, on[0].started_at_ms), (&row.id, 7));
     }
 
     #[test]

@@ -482,7 +482,8 @@ fn asked_checks_the_text_only() {
         asked(&arg, Some(r"C:\no\such\folder")),
         Ok(Some(Asked {
             path: r"C:\no\such\folder\docs\plan.md".into(),
-            tab: Some(4)
+            tab: Some(4),
+            new_tab: false,
         }))
     );
     assert_eq!(

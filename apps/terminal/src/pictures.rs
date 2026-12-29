@@ -7,6 +7,11 @@
 //! Windows's own host passes part of a picture on and then writes the next
 //! lines over it.
 //!
+//! In broadcast mode a tab shows no picture, because a mask cannot judge
+//! pixels. The guard is in Rust: the stream filter drops a picture before
+//! it reaches the page (`broadcast/stream.rs`). The page clears the
+//! pictures a tab drew before the mode turned on (`clearPictures`).
+//!
 //! The Sixel decoder is WebAssembly, so the page's content policy allows
 //! WebAssembly to compile (`'wasm-unsafe-eval'`). It allows no `eval` of
 //! script, and scripts still come from the app's own files alone. What a
@@ -39,17 +44,63 @@ mod tests {
     fn a_tab_draws_pictures_on_the_newer_host_only() {
         let js = packed(include_str!("../ui/main.js"));
         assert!(js.contains(
-            "functionpictures(term,host){if(host!==\"new\"&&host!==\"unix\")return;try{term.loadAddon(newwindow.ImageAddon.ImageAddon(PICTURES));}catch(e){"
+            "functionpictures(term,host){if(host!==\"new\"&&host!==\"unix\")returnnull;try{varaddon=newwindow.ImageAddon.ImageAddon(PICTURES);term.loadAddon(addon);returnaddon;}catch(e){"
         ));
         // One definition and two calls: a tab the page starts, and a tab
-        // that Rust started.
+        // that Rust started. The tab keeps its addon, to clear it on air.
         assert_eq!(js.matches("pictures(").count(), 3);
-        assert!(js.contains("widthsFor(term,opts.host);pictures(term,opts.host);"));
+        assert!(js.contains("widthsFor(term,opts.host);tab.pictures=pictures(term,opts.host);"));
         let started = js
-            .find("widthsFor(term,res.host);pictures(term,res.host);")
+            .find("widthsFor(term,res.host);tab.pictures=pictures(term,res.host);")
             .unwrap();
         assert!(js[started..].contains("term.write(p.data);"));
         assert_eq!(js.matches("ImageAddon").count(), 2);
+    }
+
+    /// Going on air clears the pictures that every open tab drew before:
+    /// at once, and again after the output that still waits in the tab, so
+    /// a picture that came just before the switch goes too. Going off air
+    /// clears nothing. The addon stays loaded, so a tab draws pictures again
+    /// when the mode is off.
+    #[test]
+    fn going_on_air_clears_the_pictures_of_every_tab() {
+        let js = packed(include_str!("../ui/main.js"));
+        assert!(js.contains(concat!(
+            "functionclear",
+            "Pictures(tab){if(!tab.pictures)return;varclear=function(){try{tab.pictures.reset();}catch(e){"
+        )));
+        assert!(js.contains("clear();tab.term.write(\"\",clear);}"));
+        // One definition and one call, in the loop over the tabs when the
+        // mode changed, before anything else is drawn again.
+        assert_eq!(js.matches(concat!("clear", "Pictures(")).count(), 2);
+        assert!(js.contains(concat!(
+            "tabs.forEach(function(tab){if(tab.closed)return;if(broadcast.on)clear",
+            "Pictures(tab);fontFor(tab);"
+        )));
+        assert_eq!(js.matches(".reset()").count(), 1);
+    }
+
+    /// The page is not the guard. With the mode on, the stream filter is
+    /// the one place a tab's output passes (`broadcast::pump`), and it has
+    /// no state that lets a picture through.
+    #[test]
+    fn the_guard_against_pictures_on_air_is_the_stream_filter() {
+        let rust = packed(include_str!("broadcast/stream.rs"));
+        let code = rust.split("#[cfg(test)]").next().unwrap();
+        // The three ways into the state that sends nothing on, and no way
+        // out of it but the end of the string.
+        assert_eq!(
+            code.matches("ifis_picture_dcs(&seq,c){State::Drop{")
+                .count(),
+            1
+        );
+        assert_eq!(code.matches("';'ifnumber==PICTURE_OSC=>{").count(), 1);
+        assert_eq!(code.matches("'G'=>State::Drop{").count(), 1);
+        assert!(code.contains("constPICTURE_OSC:&str=\"1337\";"));
+        let drop = code.find("State::Drop{esc,bel}=>{").unwrap();
+        let pass = code.find("State::Pass{esc,bel}=>{").unwrap();
+        assert!(drop < pass);
+        assert!(!code[drop..pass].contains("out.push"));
     }
 
     /// A tab's output is not trusted, and a window holds many tabs. So one
