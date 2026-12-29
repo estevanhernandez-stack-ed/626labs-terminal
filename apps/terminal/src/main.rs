@@ -712,20 +712,24 @@ fn doc_quote(
     Ok(made.form)
 }
 
-/// Ctrl+V in a tab. The window sends the key here and Rust picks what goes
-/// to the shell: the image key for a screenshot on the clipboard, Ctrl+V
-/// for all else (see `paste.rs`).
+/// Ctrl+V in a tab. The window sends the key here, with the terminal's
+/// paste mode, and Rust picks what goes to the shell: the clipboard's text
+/// where the Terminal pastes it, the image key for a screenshot on the
+/// clipboard, Ctrl+V for all else (see `paste.rs`). It goes through
+/// `pty_write`, so it counts as typing and is dropped while a request in
+/// that tab waits.
 #[tauri::command]
 fn pty_paste_key(
     sessions: State<'_, Sessions>,
     approvals: State<'_, approval::Approvals>,
     id: u32,
+    bracketed: bool,
 ) -> Result<(), String> {
     pty_write(
         sessions,
         approvals,
         id,
-        paste::key_for(paste::held()).to_owned(),
+        paste::sent(paste::held(), bracketed, paste::text),
     )
 }
 

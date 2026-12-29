@@ -558,15 +558,20 @@
     if (!window.Keys.isMac()) term.clearSelection();
   }
 
-  // Sends the shell what Ctrl+V sends. Rust picks the key (paste.rs), and
-  // the program in the tab reads the clipboard itself. The tab counts as
-  // touched, as for any key.
+  // Sends the shell what Ctrl+V sends. Rust picks it (paste.rs): the
+  // clipboard's text, when the program in the tab asked for pastes or the
+  // text is one line, or else a key, and the program reads the clipboard
+  // itself. The window reads no clipboard. The tab counts as touched, as
+  // for any key.
   function pasteKey(tab) {
     attention(tab, "touched");
     touch(tab);
     window.Stage.person(tab, null);
     if (tab.id !== null && !tab.exited) {
-      invoke("pty_paste_key", { id: tab.id });
+      invoke("pty_paste_key", {
+        id: tab.id,
+        bracketed: tab.term.modes.bracketedPasteMode === true,
+      });
     }
   }
 
