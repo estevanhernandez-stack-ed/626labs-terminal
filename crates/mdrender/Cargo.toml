@@ -1,6 +1,6 @@
 [package]
 name = "mdrender"
-version = "0.19.0"
+version = "0.19.1"
 description = "Markdown to cleaned HTML for the 626 Labs Agent's reports and Terminal 626's Markdown panel: text to read, never something that acts."
 edition.workspace = true
 license.workspace = true
