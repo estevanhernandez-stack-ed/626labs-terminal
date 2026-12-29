@@ -179,6 +179,11 @@ html.frame-large .g-max::before { content: ""; position: absolute; left: 2px; to
 .stage-card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 8px; background: var(--fg-3); }
 .stage-card.now { flex: 0 1 auto; min-height: 0; padding: 16px 22px 26px 30px; font-size: 24px; line-height: 1.32; --card: #152a40; border-color: #33485f; color: var(--fg-1); }
 .stage-card.now::before { background: var(--gradient); }
+/* The newest card of the other speaker (stage.js): whole as the newest
+   card, and quieter. It does not give way: the script makes it a row when
+   the newest text needs its room. */
+.stage-card.now.also { flex: 0 0 auto; padding: 12px 20px 16px 28px; font-size: 20px; line-height: 1.3; --card: #101f33; border-color: #22364d; color: #b4c0cf; }
+.stage-card.now.also::before { background: var(--fg-3); }
 .stage-fade { display: none; position: absolute; left: 0; right: 0; top: 0; height: 32px; background: linear-gradient(to bottom, var(--card) 12%, transparent); }
 .stage-card.now.long .stage-fade { display: block; }
 .stage-card.live::after { content: ""; position: absolute; left: 30px; bottom: 10px; width: 56px; height: 5px; border-radius: 3px; background: var(--gradient); animation: stage-live 1800ms ease-in-out infinite alternate; }

@@ -904,7 +904,6 @@
       c.el.classList.toggle("v-2", two && c.voice === 1);
       c.nameEl.textContent = named ? nameOf(role, c.voice) : "";
       paintFace(c, named ? faceOf(role, c.voice) : null);
-      c.el.classList.toggle("now", i === newest);
       c.el.classList.toggle("live", i === newest && !c.done);
     });
     fit(s);
@@ -915,19 +914,42 @@
     return c.textEl.scrollHeight > c.bodyEl.clientHeight + 1;
   }
 
-  // The newest card gets the room first. An older card shows only while
-  // the newest text is whole with it on the Stage, and the oldest goes
-  // first. A text that is higher than the whole room shows its end, under a
-  // fade at the top.
+  // The newest card of another speaker than the newest card's: a card of
+  // another tab, or of the other host of a tab with two. -1 with none.
+  function alsoOf(s) {
+    var newest = s.cards.length - 1;
+    for (var i = newest - 1; i >= 0; i--) {
+      var c = s.cards[i];
+      if (c.from !== s.cards[newest].from || c.voice !== s.cards[newest].voice) return i;
+    }
+    return -1;
+  }
+
+  // The newest card gets the room first. The newest card of the other
+  // speaker is whole too: what one host said stays readable when the other
+  // answers. A card older than those is one row. While the newest text is
+  // cut, the rows go, the oldest first; then the other speaker's card is a
+  // row; then it goes too. A text that is higher than the whole room shows
+  // its end, under a fade at the top.
   function fit(s) {
     var newest = s.cards.length - 1;
     if (newest < 0) return;
     var now = s.cards[newest];
-    s.cards.forEach(function (c) {
+    var also = alsoOf(s);
+    s.cards.forEach(function (c, i) {
       c.el.classList.remove("out");
       c.el.classList.remove("long");
+      c.el.classList.toggle("now", i === newest || i === also);
+      c.el.classList.toggle("also", i === also);
     });
-    for (var i = 0; i < newest && cut(now); i++) s.cards[i].el.classList.add("out");
+    for (var i = 0; i < newest && cut(now); i++) {
+      if (i !== also) s.cards[i].el.classList.add("out");
+    }
+    if (also !== -1 && cut(now)) {
+      s.cards[also].el.classList.remove("now");
+      s.cards[also].el.classList.remove("also");
+    }
+    if (also !== -1 && cut(now)) s.cards[also].el.classList.add("out");
     now.el.classList.toggle("long", cut(now));
   }
 

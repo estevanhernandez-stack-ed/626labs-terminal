@@ -263,10 +263,11 @@ fn the_stage_keeps_the_rules_of_a_stream() {
         "{sizes} {times} {lines}"
     );
     // The sizes of the Stage's text, in the order of the sheet: an older
-    // card, the newest card, a name, a new speaker's name, Stand by, the
+    // card, the newest card, the other speaker's card, a name, a new
+    // speaker's name, Stand by, the
     // state's word, the clock, the rail's word and count, and a new
     // speaker's name with reduced motion.
-    assert_eq!(text, [20, 24, 20, 26, 48, 26, 26, 22, 20, 20]);
+    assert_eq!(text, [20, 24, 20, 20, 26, 48, 26, 26, 22, 20, 20]);
     // A card's room follows its text.
     let css = packed(CSS);
     assert!(css.contains("justify-content:flex-end;gap:12px;transition:opacity600msease;}"));
@@ -981,14 +982,26 @@ fn the_name_of_a_new_speaker_shows_large_for_5_s() {
 fn the_newest_card_gets_the_room_before_an_older_card() {
     let js = packed(STAGE);
     assert!(js.contains("functioncut(c){returnc.textEl.scrollHeight>c.bodyEl.clientHeight+1;}"));
-    // Every paint starts with all cards in, then the oldest goes first while
-    // the newest text is cut. Only then is the text long.
+    // Every paint starts with all cards in. The newest card and the newest
+    // card of the other speaker are whole, and the rest are rows.
     assert!(js.contains(
-        "functionfit(s){varnewest=s.cards.length-1;if(newest<0)return;varnow=s.cards[newest];s.cards.forEach(function(c){c.el.classList.remove(\"out\");c.el.classList.remove(\"long\");});for(vari=0;i<newest&&cut(now);i++)s.cards[i].el.classList.add(\"out\");now.el.classList.toggle(\"long\",cut(now));}"
+        "functionalsoOf(s){varnewest=s.cards.length-1;for(vari=newest-1;i>=0;i--){varc=s.cards[i];if(c.from!==s.cards[newest].from||c.voice!==s.cards[newest].voice)returni;}return-1;}"
     ));
+    assert!(js.contains(
+        "functionfit(s){varnewest=s.cards.length-1;if(newest<0)return;varnow=s.cards[newest];varalso=alsoOf(s);s.cards.forEach(function(c,i){c.el.classList.remove(\"out\");c.el.classList.remove(\"long\");c.el.classList.toggle(\"now\",i===newest||i===also);c.el.classList.toggle(\"also\",i===also);});"
+    ));
+    // While the newest text is cut: the rows go, the oldest first; then the
+    // other speaker's card is a row; then it goes too. Only then is the
+    // text long.
+    assert!(js.contains(
+        "for(vari=0;i<newest&&cut(now);i++){if(i!==also)s.cards[i].el.classList.add(\"out\");}if(also!==-1&&cut(now)){s.cards[also].el.classList.remove(\"now\");s.cards[also].el.classList.remove(\"also\");}if(also!==-1&&cut(now))s.cards[also].el.classList.add(\"out\");now.el.classList.toggle(\"long\",cut(now));}"
+    ));
+    assert_eq!(js.matches("alsoOf(").count(), 2);
+    assert_eq!(js.matches("\"now\"").count(), 2);
+    assert_eq!(js.matches("\"also\"").count(), 2);
     assert!(js.contains("c.el.classList.toggle(\"live\",i===newest&&!c.done);});fit(s);}"));
     assert_eq!(js.matches("fit(s)").count(), 2);
-    assert_eq!(js.matches("\"out\"").count(), 2);
+    assert_eq!(js.matches("\"out\"").count(), 3);
     assert_eq!(js.matches("\"long\"").count(), 2);
     let css = packed(CSS);
     assert!(css.contains(".stage-card.out{display:none;}"));
@@ -996,6 +1009,13 @@ fn the_newest_card_gets_the_room_before_an_older_card() {
     // whole or not there.
     assert!(css.contains(".stage-card{position:relative;flex:00auto;"));
     assert!(css.contains(".stage-card.now{flex:01auto;min-height:0;"));
+    // The other speaker's card is whole and quieter, and it cannot give
+    // way: the script makes it a row. Its bar keeps the role's colour,
+    // because the rule of the cast comes later.
+    let also = ".stage-card.now.also{flex:00auto;padding:12px20px16px28px;font-size:20px;line-height:1.3;--card:#101f33;border-color:#22364d;color:#b4c0cf;}.stage-card.now.also::before{background:var(--fg-3);}";
+    assert!(css.contains(also));
+    assert!(css.find(also).unwrap() < css.find(".stage-card.cast.now::before{").unwrap());
+    assert_eq!(css.matches(".also").count(), 2);
     // The fade over a long text is one line high at most.
     assert!(css.contains(
         "top:0;height:32px;background:linear-gradient(tobottom,var(--card)12%,transparent);}"
