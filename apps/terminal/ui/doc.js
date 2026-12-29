@@ -99,7 +99,8 @@
   function drawHead(doc) {
     var view = doc.view;
     doc.name.textContent = view ? view.name : "Markdown";
-    doc.name.title = view ? view.path : "";
+    // pathShown is the path, masked while broadcast mode is on.
+    doc.name.title = view ? view.pathShown : "";
     // The Copy and Quote buttons work on the formatted text. The editor
     // shows the source in its place.
     doc.copyBtn.disabled = !view || doc.editing;
@@ -381,8 +382,9 @@
       row.id = "doc-file-" + doc.n + "-" + i;
       row.setAttribute("role", "option");
       row.setAttribute("aria-selected", "false");
-      // The whole path, for a narrow panel and for a screen reader.
-      row.title = path;
+      // The whole path, for a narrow panel and for a screen reader. Not on
+      // air: the folder part can name a person.
+      if (!document.body.classList.contains("broadcast")) row.title = path;
       row.setAttribute("aria-label", path);
       row.appendChild(el("span", "doc-list-name", path.slice(cut)));
       if (cut) row.appendChild(el("span", "doc-list-dir", path.slice(0, cut)));
@@ -1029,5 +1031,10 @@
     toggle: toggle,
     unsaved: unsaved,
     leave: leave,
+    // Broadcast mode changed: the file shows again, masked or not. A file
+    // being edited keeps its text box (editing is off while the mode is on).
+    refresh: function (tab) {
+      if (tab.doc && tab.doc.view && !tab.doc.editing) reload(tab);
+    },
   };
 })();

@@ -466,6 +466,30 @@ pub fn mask_text(text: &str, aliases: &Aliases) -> String {
     out
 }
 
+/// `text` masked one character at a time: each character with what shows
+/// in its place (an alias's words go with its first character, and the rest
+/// of the alias shows nothing). Joined, the second parts are [`mask_text`].
+pub fn mask_chars(text: &str, aliases: &Aliases) -> Vec<(char, String)> {
+    let spans = spans(text, aliases);
+    let mut si = 0;
+    text.char_indices()
+        .map(|(p, c)| {
+            while si < spans.len() && spans[si].end <= p {
+                si += 1;
+            }
+            let shown = match spans.get(si).filter(|s| s.start <= p) {
+                None => c.to_string(),
+                Some(s) => match s.kind {
+                    Kind::Dots => dots(char_width(c)),
+                    Kind::Alias(_) if p == s.start => replacement(text, s, aliases),
+                    Kind::Alias(_) => String::new(),
+                },
+            };
+            (c, shown)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -652,6 +676,15 @@ mod tests {
         // Inside a path the alias shows, and the rest of the path is dots.
         let out = mask_text(r"C:\Users\example\x", &a);
         assert_eq!(out, format!("{}Host   {}", dots(9), dots(2)));
+    }
+
+    #[test]
+    fn the_masked_characters_join_to_the_masked_text() {
+        let a = Aliases::new(vec![alias("example", Some("Host"))]);
+        for text in ["hi example C:\\x 日本", "plain", ""] {
+            let joined: String = mask_chars(text, &a).into_iter().map(|(_, s)| s).collect();
+            assert_eq!(joined, mask_text(text, &a));
+        }
     }
 
     #[test]

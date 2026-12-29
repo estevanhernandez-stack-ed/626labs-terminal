@@ -24,10 +24,34 @@
   // The tab's name before the program in it sets a title: the folder.
   function showFolder(tab, folder) {
     tab.folder = String(folder);
-    if (tab.titleSeq === 0) {
-      tab.titleEl.textContent = lastSegment(folder);
-      tab.tabEl.title = tab.folder;
+    shownFolder(tab);
+  }
+
+  // The folder as the tab shows it. While broadcast mode is on Rust masks
+  // it (`mask_for_display`), and until its answer the tab shows dots.
+  function shownFolder(tab) {
+    var seq = (tab.folderSeq = (tab.folderSeq || 0) + 1);
+    var paint = function (where, name) {
+      if (tab.closed || seq !== tab.folderSeq) return;
+      tab.folderShown = where;
+      if (tab.titleSeq === 0) {
+        tab.titleEl.textContent = name;
+        tab.tabEl.title = where;
+      } else {
+        drawTab(tab);
+      }
+    };
+    if (!broadcast.on) {
+      paint(tab.folder, lastSegment(tab.folder));
+      return;
     }
+    paint("\u2022\u2022\u2022", "\u2022\u2022\u2022");
+    invoke("mask_for_display", { texts: [tab.folder, lastSegment(tab.folder)] }).then(
+      function (r) {
+        paint(r[0], r[1]);
+      },
+      function () {}
+    );
   }
 
   // t is the answer of tab_title: plain text, already cut to length.
@@ -46,7 +70,8 @@
     var t = tab.view;
     var kind = tab.mark ? tab.mark.kind : null;
     var name = t ? t.text : tab.titleEl.textContent;
-    var where = t && t.named ? t.text + " \u00b7 " + tab.folder : tab.folder;
+    var folder = tab.folderShown === undefined ? tab.folder : tab.folderShown;
+    var where = t && t.named ? t.text + " \u00b7 " + folder : folder;
     if (t) tab.titleEl.textContent = t.text;
     tab.tabEl.classList.toggle("asks", kind === "asks");
     tab.tabEl.classList.toggle("done", kind === "done");
@@ -554,9 +579,27 @@
   var broadcast = { on: false };
 
   function showBroadcast(view) {
+    var was = broadcast.on;
     broadcast.on = view.on === true;
     document.body.classList.toggle("broadcast", broadcast.on);
     if (view.notice) showNotice(view.notice);
+    if (was === broadcast.on) return;
+    // What already shows is drawn again, masked or not. The output that is
+    // on screen stays as it was drawn; new output follows the mode.
+    tabs.forEach(function (tab) {
+      if (tab.closed) return;
+      if (tab.folder !== undefined) shownFolder(tab);
+      if (tab.rawTitle !== undefined) retitle(tab);
+      window.DocPanel.refresh(tab);
+    });
+  }
+
+  function retitle(tab) {
+    var seq = ++tab.titleSeq;
+    invoke("tab_title", { raw: tab.rawTitle, folder: tab.folder, tab: tab.id }).then(function (t) {
+      if (tab.closed || seq !== tab.titleSeq) return;
+      showTitle(tab, t);
+    });
   }
 
   function setBroadcast(on) {
@@ -619,7 +662,7 @@
     tabEl.setAttribute("role", "tab");
     var titleEl = document.createElement("span");
     titleEl.className = "tab-title";
-    titleEl.textContent = folder ? lastSegment(folder) : "...";
+    titleEl.textContent = folder && !broadcast.on ? lastSegment(folder) : "...";
     var closeEl = document.createElement("button");
     closeEl.type = "button";
     closeEl.className = "tab-close";
@@ -699,6 +742,7 @@
     // state glyph and the session's name). The rule for what the tab shows
     // is in title.rs; a late answer for an older title is dropped.
     term.onTitleChange(function (raw) {
+      tab.rawTitle = String(raw);
       var seq = ++tab.titleSeq;
       invoke("tab_title", { raw: String(raw), folder: tab.folder, tab: tab.id }).then(function (t) {
         if (tab.closed || seq !== tab.titleSeq) return;
