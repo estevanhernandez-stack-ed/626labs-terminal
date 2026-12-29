@@ -126,11 +126,18 @@ body.broadcast .on-air { display: inline-block; }
    tab. The layer takes no click, so the tab below works as always. For a
    stream: no text under 26px, no line under 3px, and no change of
    brightness faster than 600ms. With reduced motion a card only fades. A
-   card is opaque, so the tab's text never shows through its words. */
+   card is opaque, so the tab's text never shows through its words, and
+   so is the ground of the Stage: the tab's text is hidden while the Stage
+   is up. Aside (a key or a click of the person, or a tab that needs one)
+   the ground, the cards and the rail fade out in 600ms and the tab shows;
+   the frame and its word stay. The Stage's own colours are variables of
+   the layer, so a theme is one rule. */
 #term .pane .term-host { position: relative; }
-.stage { position: absolute; inset: 0; z-index: 20; pointer-events: none; display: flex; flex-direction: column; justify-content: flex-end; padding: 24px 28px 28px 18px; background: rgba(9, 16, 35, 0.9); font-family: var(--font-display); visibility: hidden; opacity: 0; transition: opacity 600ms ease, visibility 0s linear 600ms; }
-.stage.up { visibility: visible; opacity: 1; transition: opacity 600ms ease; }
-.stage-cards { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; justify-content: flex-end; gap: 16px; }
+.stage { position: absolute; inset: 0; z-index: 20; pointer-events: none; display: flex; flex-direction: column; justify-content: flex-end; padding: 24px 28px 28px 18px; --veil: #091023; background-color: var(--veil); font-family: var(--font-display); visibility: hidden; opacity: 0; transition: opacity 600ms ease, background-color 600ms ease, visibility 0s linear 600ms; }
+.stage.up { visibility: visible; opacity: 1; transition: opacity 600ms ease, background-color 600ms ease; }
+.stage.aside { background-color: transparent; }
+.stage.aside .stage-cards, .stage.aside .stage-rail, .stage.aside .stage-idle { opacity: 0; }
+.stage-cards { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; justify-content: flex-end; gap: 16px; transition: opacity 600ms ease; }
 .stage-card { position: relative; flex: 0 0 auto; max-height: 16%; display: flex; flex-direction: column; overflow: hidden; padding: 16px 24px 18px 32px; --card: #101f33; background: var(--card); border: 3px solid #22364d; border-radius: 12px; color: #7f8ea3; font-size: 26px; line-height: 1.3; font-weight: 500; transition: color 700ms ease, background-color 700ms ease, border-color 700ms ease; animation: stage-in 700ms ease backwards; }
 .stage-card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 8px; background: var(--fg-3); }
 .stage-card.now { flex: 0 1 auto; min-height: 0; max-height: none; padding: 22px 26px 30px 34px; font-size: 30px; line-height: 1.32; --card: #152a40; border-color: #33485f; color: var(--fg-1); }
@@ -160,7 +167,7 @@ body.broadcast .on-air { display: inline-block; }
 .stage-card.r-builder .stage-mark { clip-path: polygon(0 0, 38% 0, 38% 20%, 20% 20%, 20% 80%, 38% 80%, 38% 100%, 0 100%, 0 0, 62% 0, 62% 20%, 80% 20%, 80% 80%, 62% 80%, 62% 100%, 100% 100%, 100% 0, 62% 0); }
 .stage-card.intro .stage-who { background: var(--role); color: var(--bg-0); }
 .stage-card.intro .stage-name { font-size: 34px; }
-.stage-idle { display: none; margin: auto; padding-bottom: 14px; border-bottom: 5px solid var(--cyan); font-size: 64px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--fg-2); animation: stage-fade 900ms ease backwards; }
+.stage-idle { display: none; margin: auto; padding-bottom: 14px; border-bottom: 5px solid var(--cyan); font-size: 64px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--fg-2); transition: opacity 600ms ease; animation: stage-fade 900ms ease backwards; }
 .stage.idle .stage-cards { display: none; }
 .stage.idle .stage-idle { display: block; }
 /* The state frame: a line around the Stage and one large word, in the
@@ -178,7 +185,7 @@ body.broadcast .on-air { display: inline-block; }
 /* The work rail: one cell for each tool call, a shape for its kind. A cell
    dims to 35% when its call ends, in 1.2s. A failed call turns magenta and
    stays bright. The word is of the call that runs now. */
-.stage-rail { flex: 0 0 auto; display: none; align-items: center; gap: 14px; min-height: 64px; margin-bottom: 16px; padding: 0 6px 12px 10px; border-bottom: 3px solid #22364d; color: var(--cyan); }
+.stage-rail { flex: 0 0 auto; display: none; align-items: center; gap: 14px; min-height: 64px; margin-bottom: 16px; padding: 0 6px 12px 10px; border-bottom: 3px solid #22364d; color: var(--cyan); transition: opacity 600ms ease; }
 .stage-rail.has { display: flex; }
 .stage.idle .stage-rail { display: none; }
 .stage-word { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 28px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--fg-1); transition: color 900ms ease; }

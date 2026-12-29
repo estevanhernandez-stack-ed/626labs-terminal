@@ -268,7 +268,7 @@ mod tests {
         assert!(keys.contains("if(k===\"v\"&&!e.shiftKey)return\"paste\";"));
         assert!(js.contains("if(what===\"paste\"){e.preventDefault();pasteKey(tab);returnfalse;}"));
         assert!(js.contains(
-            "functionpasteKey(tab){attention(tab,\"touched\");touch(tab);if(tab.id!==null&&!tab.exited){invoke(\"pty_paste_key\",{id:tab.id});}}"
+            "functionpasteKey(tab){attention(tab,\"touched\");touch(tab);window.Stage.person(tab,null);if(tab.id!==null&&!tab.exited){invoke(\"pty_paste_key\",{id:tab.id});}}"
         ));
         assert_eq!(js.matches("pty_paste_key").count(), 1);
     }

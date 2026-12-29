@@ -1,5 +1,5 @@
 // The Stage: on air, an agent's own messages show as large cards over its
-// tab, and the tab itself is a veiled backdrop. The messages come from
+// tab, and they hide the tab's own text. The messages come from
 // Claude Code's hooks (stage_hook.rs), not from the screen text. Rust reads
 // each one, checks the tab's token and masks the text (stage_inbox.rs), and
 // sends it here as a `stage` event.
@@ -26,6 +26,11 @@
 // behind it. A tab with no role shows its cards on its own Stage only. The
 // role is read from the tab, never from an event. The name of a new speaker
 // shows large for 5 s, as a lower third.
+//
+// The person comes first. A key or a click in the tab, or a tab that needs
+// a person, puts the cards and the rail aside: the tab shows as it is, under
+// the frame and its word. The Stage comes back with the next news of an
+// agent, once the person sent the line (Enter) or left the keys for 8 s.
 //
 // Every text is set as text, never as markup. The layer takes no click and
 // no key: the tab below works as always.
@@ -70,6 +75,8 @@
   };
   // How long the name of a new speaker shows large.
   var INTRO_MS = 5000;
+  // How long after a key or a click the Stage stays aside for the person.
+  var ASIDE_MS = 8000;
 
   var onAir = false;
   // The person's choice for this run of the window: the Stage, or the tab.
@@ -120,6 +127,8 @@
       moreFailed: false,
       stateEl: state,
       state: null,
+      keyAt: 0,
+      holdUntil: 0,
     };
     all.push(tab);
   }
@@ -140,6 +149,8 @@
     s.more = 0;
     s.moreFailed = false;
     s.state = null;
+    s.keyAt = 0;
+    s.holdUntil = 0;
   }
 
   // The end of a long text. A cut never leaves half of a character.
@@ -358,6 +369,29 @@
     if (s.state !== null) s.stateEl.textContent = STATES[s.state];
   }
 
+  // ---- The person at the tab.
+
+  // The cards and the rail are aside: the tab needs a person, the person is
+  // still at the keys, or no agent has said a thing since the last key.
+  function isAside(s, now) {
+    if (s.state === "human") return true;
+    if (s.keyAt === 0) return false;
+    return now < s.holdUntil || s.last <= s.keyAt;
+  }
+
+  // A key or a click of the person in a tab (main.js). A plain Enter sends
+  // the line: the next news brings the Stage back with no wait. Only the
+  // key's name is read, and nothing of it is kept.
+  function person(tab, e) {
+    if (!onAir || !tab || !tab.stage) return;
+    var s = tab.stage;
+    var now = Date.now();
+    var sent = !!e && e.key === "Enter" && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
+    s.keyAt = now;
+    s.holdUntil = sent ? now : now + ASIDE_MS;
+    s.layer.classList.add("aside");
+  }
+
   // One event from Rust for a tab. Off air nothing is kept and nothing is
   // drawn. The word of the state frame is kept for a tab with no Stage yet,
   // and it is no news: it brings no Stage up and ends no "Stand by".
@@ -399,6 +433,7 @@
     var up = onAir && wanted && s.seen;
     s.layer.classList.toggle("up", up);
     if (!up) return;
+    s.layer.classList.toggle("aside", isAside(s, Date.now()));
     s.layer.classList.toggle("idle", Date.now() - s.last >= STAND_BY_MS);
     paintRail(s);
     paintFrame(s);
@@ -454,6 +489,7 @@
     roles: roles,
     roleName: roleName,
     cast: cast,
+    person: person,
     // For a check of the page.
     state: function () {
       return { onAir: onAir, wanted: wanted, tabs: all.length };

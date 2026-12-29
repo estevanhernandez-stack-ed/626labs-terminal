@@ -564,6 +564,7 @@
   function pasteKey(tab) {
     attention(tab, "touched");
     touch(tab);
+    window.Stage.person(tab, null);
     if (tab.id !== null && !tab.exited) {
       invoke("pty_paste_key", { id: tab.id });
     }
@@ -915,6 +916,7 @@
     host.addEventListener("mousedown", function () {
       touch(tab);
       attention(tab, "touched");
+      window.Stage.person(tab, null);
     });
 
     // A right click in the shell (rightClick). The listener runs before
@@ -970,8 +972,10 @@
     });
     // A key clears the mark. Not onData: that also carries the terminal's
     // own replies to the program, which are not the person.
-    term.onKey(function () {
+    term.onKey(function (key) {
       attention(tab, "touched");
+      // On air the Stage steps aside for the person (stage.js).
+      window.Stage.person(tab, key.domEvent);
     });
 
     // Let the tab shortcuts through to the window instead of the shell.
@@ -1015,6 +1019,7 @@
         var text = e.clipboardData ? e.clipboardData.getData("text/plain") : "";
         attention(tab, "touched");
         touch(tab);
+        window.Stage.person(tab, null);
         if (tab.id === null || tab.exited) return;
         invoke("pty_paste", { id: tab.id }).then(function (kind) {
           if (tab.closed || tab.exited) return;
