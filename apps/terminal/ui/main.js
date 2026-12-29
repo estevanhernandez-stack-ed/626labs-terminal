@@ -731,6 +731,10 @@
     if (view.notice) showNotice(view.notice);
     if (was === broadcast.on) return;
     window.Stage.mode(broadcast.on);
+    // A confirm for a link shows an address: it goes with the change.
+    tabs.forEach(function (t) {
+      window.TabLink.close(t, false);
+    });
     if (!notice.hidden) paintNotice();
     // The list of closed tabs holds names: the old rows go at once.
     if (broadcast.on) closedList.textContent = "";
@@ -895,6 +899,15 @@
     };
     tabs.push(tab);
     window.Stage.attach(tab, host);
+    // A link that a program prints (OSC 8) never opens on the click: the
+    // tab's confirm shows where it goes (link.js). xterm's own handler asks
+    // in a system box and then wants a new window, which this app has not.
+    window.TabLink.attach(tab, host, invoke);
+    term.options.linkHandler = {
+      activate: function (e, uri) {
+        window.TabLink.ask(tab, uri);
+      },
+    };
     window.DocPanel.attach(tab);
     // A path that a program prints: a Ctrl+click opens it in the panel. A
     // path with no drive is read from the folder the tab started in.
