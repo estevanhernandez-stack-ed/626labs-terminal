@@ -377,8 +377,15 @@
     stopAutoClose(tab);
   }
 
+  // On air the front tab closes only for the person: when it goes, the tab
+  // beside it comes to the front, and that one may have opened behind.
+  function holdsFront(tab) {
+    return broadcast.on && active === tab;
+  }
+
   function startAutoClose(tab) {
     if (tab.autoClose !== null || tab.closed || !tab.bar) return;
+    if (holdsFront(tab)) return;
     var bar = tab.bar;
     var ac = { left: AUTO_CLOSE_SECONDS, timer: null };
     tab.autoClose = ac;
@@ -388,7 +395,7 @@
     show();
     ac.timer = setInterval(function () {
       ac.left -= 1;
-      if (!shouldAutoClose(bar.state, tab.touched, tabs.length)) {
+      if (holdsFront(tab) || !shouldAutoClose(bar.state, tab.touched, tabs.length)) {
         stopAutoClose(tab);
         return;
       }
@@ -978,7 +985,21 @@
       },
       function (err) {
         titleEl.textContent = "error";
-        term.write("Could not start a shell: " + err + "\r\n");
+        // The error's own text can hold a path: on air it goes through the
+        // mask, and with no answer only the fixed words show.
+        var line = "Could not start a shell: " + err;
+        if (!broadcast.on) {
+          term.write(line + "\r\n");
+          return;
+        }
+        invoke("mask_for_display", { texts: [line] }).then(
+          function (r) {
+            term.write(r[0] + "\r\n");
+          },
+          function () {
+            term.write("Could not start a shell.\r\n");
+          }
+        );
       }
     );
     return tab;

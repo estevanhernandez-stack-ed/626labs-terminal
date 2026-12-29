@@ -5,8 +5,12 @@
 //! - A tab that a program asked for (a request of the Agent, a second start
 //!   of the program) opens behind the front tab, with a mark.
 //! - A file of `--md` for a tab that is not in front waits for the person.
-//! - The list of closed tabs, the notice line and the confirm of a web
-//!   address are masked or hold fixed words.
+//! - The front tab does not close by itself: the tab beside it would come
+//!   to the front.
+//! - The list of closed tabs, the notice line, the line of a shell that did
+//!   not start and the confirm of a web address are masked or hold fixed
+//!   words. (The Markdown panel's status line shows fixed words of Rust
+//!   only: `Refusal::message` in `doc.rs`.)
 
 /// The text with no white space, so a pin does not depend on the layout.
 fn packed(text: &str) -> String {
@@ -94,6 +98,35 @@ fn a_request_that_no_longer_waits_stops_asking() {
     assert!(page().contains(
         "if(!bar.pending&&tab.mark&&tab.mark.what===\"request\"){markWaiting(tab,\"done\",\"Openedbehind\",\"opened\");}"
     ));
+}
+
+/// An ended request closes its tab after a count. On air that does not
+/// happen to the tab in front, at the start of the count or during it.
+#[test]
+fn the_front_tab_does_not_close_by_itself_on_air() {
+    let js = page();
+    assert!(js.contains("functionholdsFront(tab){returnbroadcast.on&&active===tab;}"));
+    assert!(js.contains(
+        "functionstartAutoClose(tab){if(tab.autoClose!==null||tab.closed||!tab.bar)return;if(holdsFront(tab))return;"
+    ));
+    assert!(js.contains(
+        "if(holdsFront(tab)||!shouldAutoClose(bar.state,tab.touched,tabs.length)){stopAutoClose(tab);return;}"
+    ));
+    // The count is the only caller that closes a tab with no person.
+    assert_eq!(js.matches("closeTab(tab);").count(), 2);
+}
+
+/// The one line that the window itself writes into a tab.
+#[test]
+fn a_shell_that_did_not_start_says_so_through_the_mask_on_air() {
+    let js = page();
+    assert!(js.contains(
+        "varline=\"Couldnotstartashell:\"+err;if(!broadcast.on){term.write(line+\"\\r\\n\");return;}invoke(\"mask_for_display\",{texts:[line]}).then(function(r){term.write(r[0]+\"\\r\\n\");},function(){term.write(\"Couldnotstartashell.\\r\\n\");});"
+    ));
+    // Every other error text goes to the notice line, which is masked.
+    assert_eq!(js.matches("+err").count(), 3);
+    assert!(js.contains("showNotice(\"Broadcastmodecouldnotchange:\"+err);"));
+    assert!(js.contains("showNotice(\"Theterminalcouldnotstart:\"+err);"));
 }
 
 #[test]
