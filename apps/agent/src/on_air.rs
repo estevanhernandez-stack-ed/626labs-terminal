@@ -4,11 +4,19 @@
 //!
 //! The file is `<profile>/.626labs/terminal/broadcast.json`. The Terminal
 //! owns it (`apps/terminal/src/broadcast/file.rs`); the Agent has no
-//! dependency on that crate, reads the one field `on`, and never writes the
+//! dependency on that crate, takes the one field `on`, and never writes the
 //! file. Every doubt is "not on air", so a bad file never blocks an update:
 //! no file, a link, a folder, a file over the size cap, a read error, bad
-//! JSON, or an `on` that is not `true`.
+//! JSON, an `on` that is not `true`, or a list of aliases that the Terminal
+//! refuses.
+//!
+//! That last one keeps the two programs in step. The Terminal counts a file
+//! with a bad alias list as broken and starts off air (`parse` in its
+//! `file.rs`). If the Agent read only `on`, it would hold updates for a
+//! stream that the Terminal does not show. So [`parse`] here judges the file
+//! by the same rules, and a test holds the limits to the Terminal's.
 
+use serde_json::Value;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -20,15 +28,51 @@ const TERMINAL_DIR: &str = "terminal";
 const FILE: &str = "broadcast.json";
 /// The largest file read, in bytes. The Terminal's own cap.
 const MAX_BYTES: u64 = 64 * 1024;
+/// The most aliases, and the longest name or `show`, in characters. The
+/// Terminal's own limits.
+const MAX_ALIASES: usize = 500;
+const MAX_TEXT: usize = 200;
 
 fn path_in(profile: &Path) -> PathBuf {
     profile.join(paths::LABS_DIR).join(TERMINAL_DIR).join(FILE)
 }
 
-/// What the file's bytes say. Pure.
+/// A name or a `show` that the Terminal takes: not blank, not too long, no
+/// control character.
+fn text(v: &Value) -> bool {
+    v.as_str().is_some_and(|s| {
+        !s.trim().is_empty() && s.chars().count() <= MAX_TEXT && !s.chars().any(char::is_control)
+    })
+}
+
+/// One alias as the Terminal takes it: a name, and a `show` that is absent,
+/// null, empty or text.
+fn alias(item: &Value) -> bool {
+    let Value::Object(a) = item else {
+        return false;
+    };
+    let show = match a.get("show") {
+        None | Some(Value::Null) => true,
+        Some(Value::String(s)) if s.is_empty() => true,
+        Some(v) => text(v),
+    };
+    a.get("name").is_some_and(text) && show
+}
+
+/// What the file's bytes say: on air only when the Terminal would read the
+/// same bytes as a good file with `on` true. Pure.
 fn parse(bytes: &[u8]) -> bool {
-    serde_json::from_slice::<serde_json::Value>(bytes)
-        .is_ok_and(|v| v.get("on") == Some(&serde_json::Value::Bool(true)))
+    let Ok(Value::Object(fields)) = serde_json::from_slice::<Value>(bytes) else {
+        return false;
+    };
+    if fields.get("on") != Some(&Value::Bool(true)) {
+        return false;
+    }
+    match fields.get("aliases") {
+        None => true,
+        Some(Value::Array(list)) => list.len() <= MAX_ALIASES && list.iter().all(alias),
+        Some(_) => false,
+    }
 }
 
 /// Whether the file under `profile` says on air.
@@ -81,9 +125,58 @@ mod tests {
             "const FOLDER: [&str; 2] = [\".626labs\", \"terminal\"];",
             "pub const FILE: &str = \"broadcast.json\";",
             "const MAX_BYTES: u64 = 64 * 1024;",
+            "const MAX_ALIASES: usize = 500;",
+            "const MAX_TEXT: usize = 200;",
         ] {
             assert!(theirs.contains(line), "{line}");
         }
+        assert_eq!((MAX_ALIASES, MAX_TEXT), (500, 200));
+    }
+
+    /// The Terminal reads a file with a bad alias list as broken, and starts
+    /// off air. The Agent must not hold an update for that file.
+    #[test]
+    fn a_file_the_terminal_refuses_is_not_on_air() {
+        let on = |aliases: &str| {
+            let text = format!("{{\"on\": true, \"aliases\": {aliases}}}");
+            on_air(profile(text.as_bytes()).path())
+        };
+        // Lists that the Terminal takes.
+        for good in [
+            "[]",
+            r#"[{"name": "Example"}]"#,
+            r#"[{"name": "Example", "show": "Host"}]"#,
+            r#"[{"name": "Example", "show": null}]"#,
+            r#"[{"name": "Example", "show": ""}]"#,
+            r#"[{"name": "Example", "other": 1}]"#,
+        ] {
+            assert!(on(good), "{good}");
+        }
+        // Lists that it refuses.
+        for bad in [
+            "{}",
+            "\"Example\"",
+            "null",
+            r#"["Example"]"#,
+            r#"[{}]"#,
+            r#"[{"name": ""}]"#,
+            r#"[{"name": "  "}]"#,
+            r#"[{"name": 7}]"#,
+            r#"[{"name": "a\tb"}]"#,
+            r#"[{"name": "Example", "show": 7}]"#,
+            r#"[{"name": "Example", "show": " "}]"#,
+        ] {
+            assert!(!on(bad), "{bad}");
+        }
+        // The limits: 200 characters of text, 500 aliases.
+        let name = |len: usize| format!("[{{\"name\": \"{}\"}}]", "a".repeat(len));
+        assert!(on(&name(MAX_TEXT)));
+        assert!(!on(&name(MAX_TEXT + 1)));
+        let many = |count: usize| format!("[{}]", vec![r#"{"name":"a"}"#; count].join(","));
+        assert!(on(&many(MAX_ALIASES)));
+        assert!(!on(&many(MAX_ALIASES + 1)));
+        // With `on` false, a good list changes nothing.
+        assert!(!on_air(profile(br#"{"on": false, "aliases": []}"#).path()));
     }
 
     #[test]
