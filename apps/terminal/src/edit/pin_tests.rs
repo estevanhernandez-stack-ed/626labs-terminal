@@ -326,7 +326,8 @@ fn a_tab_and_the_window_ask_before_they_close_on_unsaved_text() {
     assert!(main.contains(
         "functioncloseTab(tab){if(tab.closed)return;if(!window.DocPanel.unsaved(tab)){endTab(tab);return;}activate(tab);window.DocPanel.leave(tab,function(){endTab(tab);});}"
     ));
-    assert_eq!(main.matches("endTab(").count(), 3);
+    // And one more for a tab that moved to another window (`move_page.rs`).
+    assert_eq!(main.matches("endTab(").count(), 4);
     assert_eq!(main.matches("tab.closed=true").count(), 1);
     // The tab shows a dot, does not close by itself, and Rust is told.
     assert!(main.contains(
@@ -361,7 +362,7 @@ fn a_tab_and_the_window_ask_before_they_close_on_unsaved_text() {
     assert!(rust.contains(
         "fnclose_seen(window:tauri::WebviewWindow,closing:State<'_,edit::Closings>){closing.of(window.label()).seen();}"
     ));
-    assert!(rust.contains("close_window,close_seen,close_decided,window_new])"));
+    assert!(rust.contains("close_window,close_seen,close_decided,window_new,"));
     let css = include_str!("../../ui/style.css");
     assert!(css.contains(".tab.unsaved .tab-close::before { content: \"\\25cf\";"));
 }

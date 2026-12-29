@@ -10,12 +10,15 @@ Taken unchanged from the npm registry tarballs, and the fonts from their release
 | `addon-unicode11.js` | `@xterm/addon-unicode11`, `lib/addon-unicode11.js` | 0.9.0 | MIT (`addon-unicode11-LICENSE.txt`) |
 | `addon-unicode-graphemes.js` | `@xterm/addon-unicode-graphemes`, `lib/addon-unicode-graphemes.js` | 0.4.0 | MIT (`addon-unicode-graphemes-LICENSE.txt`) |
 | `addon-image.js` | `@xterm/addon-image`, `lib/addon-image.js` | 0.9.0 | MIT (`addon-image-LICENSE.txt`) |
+| `addon-serialize.js` | `@xterm/addon-serialize`, `lib/addon-serialize.js` | 0.14.0 | MIT (`addon-serialize-LICENSE.txt`) |
 | `JetBrainsMono-Regular.woff2`, `JetBrainsMono-Bold.woff2`, `JetBrainsMono-Italic.woff2`, `JetBrainsMono-BoldItalic.woff2` | JetBrains Mono, release asset `JetBrainsMono-2.304.zip`, `fonts/webfonts/` | 2.304 | SIL OFL 1.1 (`JetBrainsMono-LICENSE.txt`) |
 | `JuliaMono-Regular.woff2` | JuliaMono, release asset `JuliaMono-webfonts.zip`, `webfonts/JuliaMono-Regular.woff2` | 0.63.2 | SIL OFL 1.1 (`JuliaMono-LICENSE.txt`) |
 | `SpaceGrotesk-wght.woff2` | Space Grotesk, release asset `SpaceGrotesk-2.0.0.zip`, `woff2/SpaceGrotesk[wght].woff2` | 2.0.0 | SIL OFL 1.1 (`SpaceGrotesk-LICENSE.txt`) |
 | `mermaid.min.js` | `mermaid`, `dist/mermaid.min.js` | 12.4.1 | MIT (`mermaid-LICENSE.txt`) |
 | `codemirror.js`, `codemirror.css` | `codemirror`, `lib/` | 5.65.21 | MIT (`codemirror-LICENSE.txt`) |
 | `codemirror-markdown.js` | `codemirror`, `mode/markdown/markdown.js` | 5.65.21 | MIT (`codemirror-LICENSE.txt`) |
+
+`addon-serialize.js` writes the screen of a tab as the text that draws it again, with its colours, its cursor and the modes that a program set (`ui/carry.js`). A tab that moves to a new window takes that text with it. The window loads the file the first time a tab moves. 0.14.0 is the release that came out with `@xterm/xterm` 6.0.0, and the tarball was checked against the registry's SHA-512 before the file was taken out. The package has no license file of its own: `addon-serialize-LICENSE.txt` is the license of the xterm.js repository at tag 6.0.0, the same text as `xterm-LICENSE.txt`.
 
 `mermaid.min.js` draws the diagrams in the Markdown panel. It is the same file as the Agent's (`apps/agent/ui/vendor`), held to `MERMAID_SHA256` in `crates/mdrender/src/lib.rs`. The window loads it only when a file has a diagram. An upgrade replaces both copies in one PR.
 

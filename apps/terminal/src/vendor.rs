@@ -6,7 +6,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    const PINS: [(&str, &str); 16] = [
+    const PINS: [(&str, &str); 17] = [
         // @xterm/xterm 6.0.0, and the addons that came out with it.
         (
             "xterm.js",
@@ -80,6 +80,11 @@ mod tests {
         (
             "codemirror.css",
             "eb494ea972d2661ef86f7f6ac656dd6786d721e49c9c1b46e1eb967e4b6f9bf3",
+        ),
+        // @xterm/addon-serialize 0.14.0: the screen of a tab that moves.
+        (
+            "addon-serialize.js",
+            "65d8dd7c2b3b37a77f583ea5e0d14a23bbcc846e4ae0d6bb534ae12a380aea0d",
         ),
         (
             "codemirror-markdown.js",

@@ -27,6 +27,8 @@ mod mac_package_tests;
 mod mdv;
 #[cfg(target_os = "macos")]
 mod menu;
+#[cfg(test)]
+mod move_page;
 #[cfg(any(target_os = "macos", test))]
 mod opened;
 mod paste;
@@ -51,6 +53,7 @@ mod stage_inbox;
 #[cfg(test)]
 mod stage_page;
 mod stage_rail;
+mod tab_move;
 mod tabmenu;
 mod title;
 mod vendor;
@@ -1125,7 +1128,12 @@ fn main() {
             close_window,
             close_seen,
             close_decided,
-            window_new
+            window_new,
+            tab_move::tab_move_hold,
+            tab_move::tab_move_cancel,
+            tab_move::tab_move_out,
+            tab_move::tab_claim,
+            tab_move::tab_move_done
         ])
         .on_window_event(|window, event| match event {
             // Unsaved text in an editor of this window: the close is held

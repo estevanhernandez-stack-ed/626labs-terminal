@@ -1040,6 +1040,11 @@
     toggle: toggle,
     unsaved: unsaved,
     leave: leave,
+    // The file that the tab's panel shows, for a tab that moves to another
+    // window (carry.js). None while the panel is hidden.
+    path: function (tab) {
+      return tab.doc && tab.doc.view && tab.doc.shown ? tab.doc.view.path : null;
+    },
     // Broadcast mode changed: the file shows again, masked or not. A file
     // being edited keeps its text box (editing is off while the mode is on).
     refresh: function (tab) {

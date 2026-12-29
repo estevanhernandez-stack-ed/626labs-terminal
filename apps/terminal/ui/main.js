@@ -365,13 +365,17 @@
     });
   }
 
-  function endTab(tab) {
+  // `moved`: the tab went to another window. Its shell goes on there, so
+  // it is not ended here.
+  function endTab(tab, moved) {
     if (tab.closed) return;
     tab.closed = true;
     var idx = tabs.indexOf(tab);
     tabs.splice(idx, 1);
     // A closed Claude tab can come back: the list counts it after the kill.
-    if (tab.id !== null) invoke("pty_kill", { id: tab.id }).then(refreshClosed, refreshClosed);
+    if (tab.id !== null && moved !== true) {
+      invoke("pty_kill", { id: tab.id }).then(refreshClosed, refreshClosed);
+    }
     window.Stage.detach(tab);
     tab.term.dispose();
     tab.pane.remove();
@@ -694,6 +698,14 @@
           run: newWindow,
         },
         {
+          label: "Move to new window",
+          key: "",
+          enabled: mayMove(tab),
+          run: function () {
+            moveOut(tab);
+          },
+        },
+        {
           label: "Clear",
           key: "",
           enabled: term.buffer.active.type !== "alternate",
@@ -717,6 +729,99 @@
     else if (which === "broadcast") setBroadcast(!broadcast.on);
     else if (which === "stage") flipStage();
     else if (which === "window") newWindow();
+  }
+
+  // ---- A tab moves to a new window. Its shell goes on. Rust keeps what the
+  // shell makes on the way and has the rules (windows.rs); the screen and
+  // the page's own things of the tab go in the carry (carry.js).
+
+  // The last tab stays: its window would close. Rust says no for more
+  // reasons, with a sentence (a request that waits, no more windows).
+  function mayMove(tab) {
+    return (
+      tabs.length > 1 &&
+      tab.id !== null &&
+      !tab.closed &&
+      !tab.exited &&
+      tab.moving !== true &&
+      !(tab.bar && tab.bar.pending) &&
+      !window.DocPanel.unsaved(tab)
+    );
+  }
+
+  function moveOut(tab) {
+    if (!mayMove(tab)) return;
+    tab.moving = true;
+    invoke("tab_move_hold", { id: tab.id }).then(null, function (err) {
+      tab.moving = false;
+      showNotice(String(err));
+    });
+  }
+
+  // Rust holds the tab's output from here on, and this event came after
+  // all the output before the hold: the screen is complete.
+  function moveHeld(id) {
+    var tab = byId(id);
+    if (!tab || tab.moving !== true) return;
+    window.TabCarry.make(tab, window.DocPanel.path(tab), function (carry) {
+      if (tab.closed) return;
+      if (!carry || window.DocPanel.unsaved(tab) || tabs.length < 2) {
+        tab.moving = false;
+        invoke("tab_move_cancel", { id: tab.id });
+        showNotice("The tab could not move. It stays here.");
+        return;
+      }
+      invoke("tab_move_out", { id: tab.id, carry: carry }).then(
+        function () {
+          endTab(tab, true);
+        },
+        function (err) {
+          tab.moving = false;
+          showNotice(String(err));
+        }
+      );
+    });
+  }
+
+  // In the new window: the tab that moved here, with the shell it had. The
+  // screen is drawn first. Then Rust sends what the shell made on the way,
+  // in order (`tab_move_done`).
+  function arrive(moved) {
+    var carry = moved.carry;
+    return newTab(carry.folder || null, {
+      adopt: moved.tab,
+      host: moved.host,
+      bar: moved.bar || null,
+      carried: carry,
+    });
+  }
+
+  function settle(tab, carry) {
+    // The person moved it: it never closes by itself.
+    touch(tab);
+    if (carry.role) window.Stage.cast(tab, carry.role);
+    window.TabCarry.draw(tab, carry, function () {
+      if (tab.closed) return;
+      // The title is not in the screen's text: the program set it before.
+      if (carry.title) {
+        tab.rawTitle = String(carry.title);
+        var seq = ++tab.titleSeq;
+        invoke("tab_title", { raw: tab.rawTitle, folder: tab.folder, tab: tab.id }).then(function (t) {
+          if (tab.closed || seq !== tab.titleSeq) return;
+          showTitle(tab, t);
+        });
+      }
+      // The page's own size from here on.
+      refit(tab);
+      // Rust sends what it kept as soon as it hears this, so every
+      // listener of the page is there first.
+      var stands = function () {
+        invoke("tab_move_done", { id: tab.id });
+      };
+      Promise.all(listening).then(stands, stands);
+      if (carry.doc) window.DocPanel.open(tab, carry.doc, tab.folder || null);
+      if (active === tab && !(tab.bar && tab.bar.pending)) tab.term.focus();
+    });
   }
 
   // One more window, with one plain tab (front.rs). Rust says why when
@@ -934,6 +1039,8 @@
         window.TabLink.ask(tab, uri);
       },
     };
+    // What a move to another window takes beside the screen (carry.js).
+    window.TabCarry.watch(tab);
     window.DocPanel.attach(tab);
     // A path that a program prints: a Ctrl+click opens it in the panel. A
     // path with no drive is read from the folder the tab started in.
@@ -1105,6 +1212,11 @@
       // Before the output that waited is written.
       if (opts.nonce) watchResult(tab, opts.nonce);
       showFolder(tab, folder);
+      // A tab that moved here: its screen first (settle).
+      if (opts.carried) {
+        settle(tab, opts.carried);
+        return tab;
+      }
       pending = pending.filter(function (p) {
         if (p.id === tab.id) {
           term.write(p.data);
@@ -1395,6 +1507,11 @@
       // The Stage's pulse counts how much came, and takes none of it.
       window.Stage.heard(tab, p.data.length);
     } else pending.push(p);
+  });
+
+  // Rust holds a tab of this window for its move (windows.rs).
+  on("tab-held", function (event) {
+    moveHeld(event.payload.id);
   });
 
   // A card of the Stage (stage.js). Rust checked the tab's token and masked
@@ -1763,6 +1880,10 @@
       return window.Keys.isMac() ? firstTab : null;
     })
   );
+  // A window that a tab moved to starts with that tab (`tab_claim`, once).
+  var claimed = invoke("tab_claim").then(null, function () {
+    return null;
+  });
   var facesOrLate = Promise.race([
     faces,
     new Promise(function (go) {
@@ -1770,12 +1891,18 @@
     }),
   ]);
 
-  Promise.all([invoke("pty_shells"), invoke("startup_info"), facesOrLate, platformReady]).then(
+  Promise.all([
+    invoke("pty_shells"),
+    invoke("startup_info"),
+    facesOrLate,
+    platformReady,
+    claimed,
+  ]).then(
     function (r) {
       populateShells(r[0]);
       var info = r[1];
       if (info.message) showNotice(info.message);
-      var first = newTab(info.folder || null);
+      var first = r[4] ? arrive(r[4]) : newTab(info.folder || null);
       if (info.doc) window.DocPanel.open(first, info.doc.path, null);
       firstTabMade();
     },
