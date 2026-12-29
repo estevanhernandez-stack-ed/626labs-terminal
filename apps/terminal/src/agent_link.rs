@@ -135,21 +135,15 @@ fn emit_state(app: &AppHandle, id: &str) {
 /// Keeps the window above other windows while a request waits in a bar, and
 /// lets it drop back once none does. A short lift is not enough: a topmost
 /// or full-screen window (a game launcher) covered the bar in a live test.
+/// On air the window is never kept above (`front.rs`).
 fn keep_on_top_while_waiting(app: &AppHandle) {
-    // A default smoke run keeps its window where it is.
-    #[cfg(all(debug_assertions, target_os = "macos"))]
-    if crate::smoke::quiet() {
-        return;
-    }
     let waiting = app
         .state::<Approvals>()
         .0
         .lock()
         .map(|m| m.any_waiting())
         .unwrap_or(false);
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.set_always_on_top(waiting);
-    }
+    crate::front::keep_on_top(app, waiting);
 }
 
 /// Emits a state event for every id; used by the expiry tick and tab closes.
@@ -159,22 +153,11 @@ pub fn emit_states(app: &AppHandle, ids: &[String]) {
     }
 }
 
-/// Brings the window to the front: restores it when minimized, and lifts it
-/// above other windows for a moment, because Windows may refuse a plain
-/// focus request from a background process.
+/// Brings the window to the front for a request: restores it when
+/// minimized, and lifts it above other windows for a moment. On air it only
+/// asks for attention (`front.rs`).
 fn show_window(app: &AppHandle) {
-    // A default smoke run keeps its window out of the front.
-    #[cfg(all(debug_assertions, target_os = "macos"))]
-    if crate::smoke::quiet() {
-        return;
-    }
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.unminimize();
-        let _ = w.show();
-        let _ = w.set_always_on_top(true);
-        let _ = w.set_always_on_top(false);
-        let _ = w.set_focus();
-    }
+    crate::front::bring(app, true);
 }
 
 /// Why `open_tab` had no shell. It never goes to the Agent: a deny carries no

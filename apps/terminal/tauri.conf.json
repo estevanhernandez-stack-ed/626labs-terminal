@@ -11,6 +11,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "Terminal 626",
         "windowClassname": "Terminal626",
         "width": 960,
