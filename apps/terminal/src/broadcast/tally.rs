@@ -8,8 +8,8 @@
 //! {"onAir":true,"state":"working","percent":40,"at":1767000000000}
 //! ```
 //!
-//! It is written only while broadcast mode is on, on each change and every
-//! 5 s, and once more when the mode turns off. A reader takes a file whose
+//! It is written only while broadcast mode is on, on each change (the page
+//! looks every 250 ms) and every 5 s, and once more when the mode turns off. A reader takes a file whose
 //! `at` is older than 15 s as stale: the Terminal is gone.
 //!
 //! No text from a program can reach the file. The page says booleans and a
@@ -393,15 +393,15 @@ mod tests {
     fn the_page_sends_four_values_and_only_on_air() {
         let js = packed(include_str!("../../ui/main.js"));
         assert!(js.contains(
-            "functiontally(beat){if(!broadcast.on){tallySent=\"\";return;}vartab=active&&!active.closed?active:null;varsaid={hasTab:tab!==null,working:!!(tab&&!tab.exited&&tab.view&&tab.view.working===true),asks:!!(tab&&((tab.mark&&tab.mark.kind===\"asks\")||(tab.bar&&tab.bar.pending))),percent:tab&&tab.progress&&typeoftab.progress.percent===\"number\"?tab.progress.percent:null,};"
+            "functiontally(){if(!broadcast.on){tallySent=\"\";return;}vartab=active&&!active.closed?active:null;varsaid={hasTab:tab!==null,working:!!(tab&&!tab.exited&&tab.view&&tab.view.working===true),asks:!!(tab&&((tab.mark&&tab.mark.kind===\"asks\")||(tab.bar&&tab.bar.pending))),percent:tab&&tab.progress&&typeoftab.progress.percent===\"number\"?tab.progress.percent:null,};"
         ));
         assert!(js.contains(
-            "if(!beat&&key===tallySent)return;tallySent=key;invoke(\"stage_tally\",said).then(null,function(){});}setInterval(function(){tally(true);},5000);"
+            "varnow=Date.now();if(key===tallySent&&now-tallyAt<TALLY_BEAT_MS)return;tallySent=key;tallyAt=now;invoke(\"stage_tally\",said).then(null,function(){});}setInterval(tally,TALLY_LOOK_MS);"
         ));
+        assert!(js.contains("varTALLY_LOOK_MS=250;varTALLY_BEAT_MS=5000;"));
         assert_eq!(js.matches("stage_tally").count(), 1);
-        assert_eq!(js.matches("tally(true)").count(), 1);
-        // The redraw of a tab, the choice of a tab, its approval bar and the
-        // mode.
-        assert_eq!(js.matches("tally();").count(), 4);
+        // The look is the only caller: the definition and the timer.
+        assert_eq!(js.matches("tally(").count(), 1);
+        assert_eq!(js.matches("tally,").count(), 1);
     }
 }
