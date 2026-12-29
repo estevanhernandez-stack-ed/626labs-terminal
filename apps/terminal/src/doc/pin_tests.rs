@@ -496,9 +496,12 @@ fn a_copy_is_clean_text_and_the_source_comes_from_rust() {
 #[test]
 fn a_tab_is_told_its_number_before_its_shell_starts() {
     let pty = packed(include_str!("../pty.rs"));
-    assert!(pty.contains(
-        "letmutset=crate::mdv::env_here(id);set.extend_from_slice(env);letcmd=shell_command(&shell,&dir,args,&set);letchild=pair.slave.spawn_command(cmd)"
-    ));
+    let at = |needle: &str| pty.find(needle).expect("in pty.rs");
+    let set = at("letmutset=crate::mdv::env_here(id);set.extend_from_slice(env);");
+    let start = at(
+        "letcmd=tab_command(&shell,&dir,&args,&set,on_air);letchild=pair.slave.spawn_command(cmd)",
+    );
+    assert!(set < start);
     assert_eq!(pty.matches("mdv::env_here(").count(), 1);
     // The command's folder is the only file place the Terminal writes to.
     let mdv = packed(include_str!("../mdv.rs"));
