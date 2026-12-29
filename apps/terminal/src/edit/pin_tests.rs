@@ -341,21 +341,27 @@ fn a_tab_and_the_window_ask_before_they_close_on_unsaved_text() {
 
     let rust = packed(include_str!("../main.rs"));
     assert!(rust.contains(
-        "tauri::WindowEvent::CloseRequested{api,..}=>{ifwindow.app_handle().state::<edit::Closing>().hold(){api.prevent_close();let_=window.emit(\"close-asked\",());}}"
+        "tauri::WindowEvent::CloseRequested{api,..}=>{letapp=window.app_handle();ifapp.state::<edit::Closings>().of(window.label()).hold(){api.prevent_close();let_=app.emit_to(window.label(),\"close-asked\",());}}"
     ));
     assert_eq!(rust.matches("prevent_close").count(), 1);
-    assert!(rust.contains(".manage(edit::Closing::default())"));
+    // Each window has its own state: another window's text does not hold
+    // this one, and the ask goes to the window that is closing.
+    assert!(rust.contains(".manage(edit::Closings::default())"));
+    assert!(!rust.contains("edit::Closing>"));
+    assert_eq!(rust.matches("closing.of(window.label())").count(), 4);
     assert!(rust.contains(
-        "fnclose_decided(window:tauri::WebviewWindow,closing:State<'_,edit::Closing>,close:bool){closing.decided(close);ifclose{let_=window.close();}}"
+        "fnclose_decided(window:tauri::WebviewWindow,closing:State<'_,edit::Closings>,close:bool){closing.of(window.label()).decided(close);ifclose{let_=window.close();}}"
     ));
     assert!(rust.contains(
-        "fnclose_window(window:tauri::WebviewWindow,closing:State<'_,edit::Closing>){closing.decided(true);let_=window.close();}"
+        "fnclose_window(window:tauri::WebviewWindow,closing:State<'_,edit::Closings>){closing.of(window.label()).decided(true);let_=window.close();}"
     ));
     assert!(rust.contains(
-        "fndoc_unsaved(closing:State<'_,edit::Closing>,unsaved:bool){closing.set_unsaved(unsaved);}"
+        "fndoc_unsaved(window:tauri::WebviewWindow,closing:State<'_,edit::Closings>,unsaved:bool){closing.of(window.label()).set_unsaved(unsaved);}"
     ));
-    assert!(rust.contains("fnclose_seen(closing:State<'_,edit::Closing>){closing.seen();}"));
-    assert!(rust.contains("close_window,close_seen,close_decided])"));
+    assert!(rust.contains(
+        "fnclose_seen(window:tauri::WebviewWindow,closing:State<'_,edit::Closings>){closing.of(window.label()).seen();}"
+    ));
+    assert!(rust.contains("close_window,close_seen,close_decided,window_new])"));
     let css = include_str!("../../ui/style.css");
     assert!(css.contains(".tab.unsaved .tab-close::before { content: \"\\25cf\";"));
 }

@@ -5,6 +5,16 @@
 //! that runs), when the Agent sends an approval, and while an approval
 //! waits (the window stays above the others).
 //!
+//! The window that comes forward is the one that holds the tab in question
+//! (an approval's tab), or the one that the person used last (a second
+//! start). A window stays above the others only while a request waits in
+//! one of its own tabs (`windows.rs` knows which tab is in which window).
+//!
+//! This module also makes every window: the first one at start, and a side
+//! window when the person asks for one. A side window has its own label,
+//! title and window class, so a capture of the first window never takes a
+//! side window for it.
+//!
 //! On air (broadcast mode on) it does none of them. The window is in a live
 //! capture then, and another program has the keyboard: a game, a recorder.
 //! Taking the front takes that program's keys. It is worse than a plain
@@ -18,9 +28,12 @@
 use tauri::{AppHandle, Manager};
 
 use crate::broadcast::Broadcast;
+use crate::windows::{self, Windows};
 
-/// The label of the one window.
+/// The label of the first window.
 pub const MAIN: &str = "main";
+/// What the person reads when a window did not open.
+pub const NOT_OPENED: &str = "The window could not open.";
 
 /// Whether the window may come forward by itself.
 pub fn may_take(on_air: bool) -> bool {
@@ -50,17 +63,57 @@ pub fn open_main(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Brings the window to the front: restores it when minimized and gives it
+/// Opens one more window, for the person's own key or menu item. It is a
+/// side window, with its own label, title and window class. With no first
+/// window open (the person closed it), it is the first window again, so a
+/// capture that is bound to it has its window back.
+///
+/// Not from a command that runs on the main thread: making a window there
+/// hangs on Windows.
+pub fn open_more(app: &AppHandle) -> Result<String, String> {
+    let open = windows::open(app);
+    let mut config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == MAIN)
+        .ok_or(NOT_OPENED)?
+        .clone();
+    if open.iter().any(|l| l == MAIN) {
+        let n = app.state::<Windows>().next_side(open.len() - 1)?;
+        config.label = windows::side_label(n);
+        config.title = windows::side_title(n);
+        config.window_classname = Some(windows::SIDE_CLASS.to_owned());
+    }
+    tauri::WebviewWindowBuilder::from_config(app, &config)
+        .and_then(|builder| builder.build())
+        .map_err(|_| NOT_OPENED.to_owned())?;
+    Ok(config.label)
+}
+
+/// The window to bring forward: the one that holds `tab`, or with no tab
+/// the one that the person used last. Before any page listens it is the
+/// first window.
+fn window_for(app: &AppHandle, tab: Option<u32>) -> Option<tauri::WebviewWindow> {
+    let label = tab
+        .and_then(|tab| windows::of(app, tab))
+        .or_else(|| windows::front(app))
+        .unwrap_or_else(|| MAIN.to_owned());
+    app.get_webview_window(&label)
+}
+
+/// Brings a window to the front: restores it when minimized and gives it
 /// the keyboard. With `lift` it also goes above the other windows for a
 /// moment, because Windows may refuse a plain focus request from a
 /// background process. On air it only asks for attention.
-pub fn bring(app: &AppHandle, lift: bool) {
+pub fn bring(app: &AppHandle, tab: Option<u32>, lift: bool) {
     // A default smoke run keeps its window out of the front.
     #[cfg(all(debug_assertions, target_os = "macos"))]
     if crate::smoke::quiet() {
         return;
     }
-    let Some(w) = app.get_webview_window(MAIN) else {
+    let Some(w) = window_for(app, tab) else {
         return;
     };
     if !may_take(on_air(app)) {
@@ -76,16 +129,23 @@ pub fn bring(app: &AppHandle, lift: bool) {
     let _ = w.set_focus();
 }
 
-/// Keeps the window above the others while `waiting` is true, and lets it
-/// drop back when it is false. On air it is never kept above.
-pub fn keep_on_top(app: &AppHandle, waiting: bool) {
+/// Keeps a window above the others while a request waits in one of its
+/// tabs, and lets it drop back when none does. `tabs` are the tabs with a
+/// request that waits. On air no window is kept above.
+pub fn keep_on_top(app: &AppHandle, tabs: &[u32]) {
     // A default smoke run keeps its window where it is.
     #[cfg(all(debug_assertions, target_os = "macos"))]
     if crate::smoke::quiet() {
         return;
     }
-    if let Some(w) = app.get_webview_window(MAIN) {
-        let _ = w.set_always_on_top(waiting && may_take(on_air(app)));
+    let Some(held) = app.try_state::<Windows>() else {
+        return;
+    };
+    for label in windows::open(app) {
+        let waiting = held.held(&label, tabs);
+        if let Some(w) = app.get_webview_window(&label) {
+            let _ = w.set_always_on_top(waiting && may_take(on_air(app)));
+        }
     }
 }
 
@@ -93,7 +153,7 @@ pub fn keep_on_top(app: &AppHandle, waiting: bool) {
 /// keeps above the others drops back at once.
 pub fn mode_changed(app: &AppHandle) {
     if on_air(app) {
-        keep_on_top(app, false);
+        keep_on_top(app, &[]);
     }
 }
 
@@ -158,6 +218,15 @@ mod tests {
         assert_eq!(here.matches("w.set_focus();").count(), 1);
         assert!(here.contains("if!may_take(on_air(app)){"));
         assert!(here.contains("w.set_always_on_top(waiting&&may_take(on_air(app)));"));
+        // Only the window that holds a waiting tab stays above, and the
+        // window that comes forward is the one of the tab in question.
+        assert!(here.contains(
+            "forlabelinwindows::open(app){letwaiting=held.held(&label,tabs);ifletSome(w)=app.get_webview_window(&label){"
+        ));
+        assert!(here.contains(
+            "letlabel=tab.and_then(|tab|windows::of(app,tab)).or_else(||windows::front(app)).unwrap_or_else(||MAIN.to_owned());app.get_webview_window(&label)"
+        ));
+        assert!(here.contains("letSome(w)=window_for(app,tab)else{return;};"));
     }
 
     /// The three places that bring the window forward, and the switch.
@@ -165,15 +234,64 @@ mod tests {
     fn the_callers_go_through_this_module() {
         let main = packed(include_str!("main.rs"));
         // A second start, and on macOS an open event.
-        assert_eq!(main.matches("front::bring(app,false);").count(), 2);
+        assert_eq!(main.matches("front::bring(app,None,false);").count(), 2);
         assert_eq!(main.matches("front::mode_changed(&app);").count(), 1);
         assert_eq!(main.matches("front::mode_changed(app);").count(), 1);
         let link = packed(include_str!("agent_link.rs"));
-        assert_eq!(link.matches("crate::front::bring(app,true);").count(), 1);
+        // The window of the approval's tab comes forward, and only a
+        // window with a tab that waits stays above.
         assert_eq!(
-            link.matches("crate::front::keep_on_top(app,waiting);")
+            link.matches("crate::front::bring(app,tab,true);").count(),
+            1
+        );
+        assert_eq!(
+            link.matches("show_window(app,Some(spawned.id));").count(),
+            1
+        );
+        assert_eq!(
+            link.matches("crate::front::keep_on_top(app,&waiting);")
                 .count(),
             1
         );
+        assert!(link.contains(".map(|m|m.waiting_tabs())"));
+    }
+
+    /// Every window is made in this file: the first one at start, and one
+    /// more by the person's own command, which is the only caller.
+    #[test]
+    fn a_side_window_is_made_here_with_its_own_label_title_and_class() {
+        let code = include_str!("front.rs");
+        let here = packed(code.split("#[cfg(test)]").next().unwrap_or(code));
+        let call = ["WebviewWindow", "Builder::from_config("].concat();
+        assert_eq!(here.matches(&call).count(), 2);
+        assert!(here.contains(
+            "ifopen.iter().any(|l|l==MAIN){letn=app.state::<Windows>().next_side(open.len()-1)?;config.label=windows::side_label(n);config.title=windows::side_title(n);config.window_classname=Some(windows::SIDE_CLASS.to_owned());}"
+        ));
+        let main = packed(include_str!("main.rs"));
+        let open = ["front::open", "_more("].concat();
+        assert_eq!(main.matches(&open).count(), 1);
+        assert!(main.contains(
+            "#[tauri::command(async)]fnwindow_new(app:tauri::AppHandle)->Result<(),String>{front::open_more(&app).map(|_|())}"
+        ));
+        for (name, src) in [
+            ("agent_link.rs", include_str!("agent_link.rs")),
+            ("menu.rs", include_str!("menu.rs")),
+            ("stage_inbox.rs", include_str!("stage_inbox.rs")),
+            ("pty.rs", include_str!("pty.rs")),
+            ("windows.rs", include_str!("windows.rs")),
+        ] {
+            assert!(!src.contains(&open), "{name}");
+        }
+        // The page asks only from the person's key or menu item.
+        let page = packed(include_str!("../ui/main.js"));
+        assert_eq!(page.matches("window_new").count(), 1);
+        assert!(page.contains(
+            "functionnewWindow(){invoke(\"window_new\").then(null,function(err){showNotice(String(err));});}"
+        ));
+        // The capability covers the first window and the side windows.
+        let cap: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/default.json")).expect("capability");
+        assert_eq!(cap["windows"], serde_json::json!(["main", "side-*"]));
+        assert_eq!(cap["permissions"], serde_json::json!(["core:default"]));
     }
 }

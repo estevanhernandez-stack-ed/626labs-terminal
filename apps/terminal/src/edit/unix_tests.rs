@@ -298,7 +298,7 @@ fn every_close_on_macos_goes_through_the_ask() {
     assert!(!menu.contains("PredefinedMenuItem::close_window"));
     let main = packed(include_str!("../main.rs"));
     assert!(main.contains(
-        "tauri::WindowEvent::CloseRequested{api,..}=>{ifwindow.app_handle().state::<edit::Closing>().hold(){api.prevent_close();let_=window.emit(\"close-asked\",());}}"
+        "tauri::WindowEvent::CloseRequested{api,..}=>{letapp=window.app_handle();ifapp.state::<edit::Closings>().of(window.label()).hold(){api.prevent_close();let_=app.emit_to(window.label(),\"close-asked\",());}}"
     ));
     let closing = Closing::default();
     closing.set_unsaved(true);

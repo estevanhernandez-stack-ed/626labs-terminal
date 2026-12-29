@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 
 /// How often the inbox is looked at.
 const EVERY: Duration = Duration::from_millis(250);
@@ -509,8 +509,9 @@ pub fn start(app: tauri::AppHandle) {
         let on = app.state::<Broadcast>().is_on();
         let word = inbox.frame().tick(on, crate::approval::now_ms());
         shown.extend(word.map(Shown::Frame));
+        // Each event goes to the window of its tab, and to no other.
         for shown in &shown {
-            let _ = app.emit("stage", shown);
+            crate::windows::emit_tab(&app, shown.tab(), "stage", shown);
         }
     });
 }
@@ -1256,10 +1257,12 @@ mod tests {
 
     #[test]
     fn the_stage_event_has_one_sender_and_its_card_no_token() {
-        let call = ["emit(", "\"stage\""].concat();
+        // It goes to the window of its tab, and to no other (`windows.rs`).
+        let call = ["\"sta", "ge\""].concat();
         assert_eq!(here().matches(&call).count(), 1);
+        assert_eq!(here().matches("emit").count(), 1);
         assert!(here().contains(&format!(
-            "letmutshown=inbox.limited(done.cards,at);leton=app.state::<Broadcast>().is_on();letword=inbox.frame().tick(on,crate::approval::now_ms());shown.extend(word.map(Shown::Frame));forshownin&shown{{let_=app.{call},shown);}}"
+            "letmutshown=inbox.limited(done.cards,at);leton=app.state::<Broadcast>().is_on();letword=inbox.frame().tick(on,crate::approval::now_ms());shown.extend(word.map(Shown::Frame));forshownin&shown{{crate::windows::emit_tab(&app,shown.tab(),{call},shown);}}"
         )));
         // What is sent is a card, a count of the work rail or a word of the
         // state frame. The last two hold no text.

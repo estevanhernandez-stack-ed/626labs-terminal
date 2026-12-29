@@ -40,6 +40,17 @@ pub enum Shown {
     Frame(Said),
 }
 
+impl Shown {
+    /// The tab of the event: it goes to that tab's window (`windows.rs`).
+    pub fn tab(&self) -> u32 {
+        match self {
+            Shown::Card(card) => card.tab,
+            Shown::More(more) => more.tab,
+            Shown::Frame(said) => said.tab,
+        }
+    }
+}
+
 struct Tab {
     tab: u32,
     /// When the tab's last cell came.
