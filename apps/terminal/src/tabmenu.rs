@@ -73,13 +73,13 @@ mod tests {
     }
 
     /// Every paste of the window is the one command of `paste.rs`: the key
-    /// goes to Rust, and the program reads the clipboard itself. The window
-    /// reads no clipboard.
+    /// goes to Rust with the terminal's paste mode, and Rust sends the
+    /// clipboard's text or the key. The window reads no clipboard.
     #[test]
     fn every_paste_sends_the_paste_key() {
         let js = packed(include_str!("../ui/main.js"));
         assert!(js.contains(
-            "functionpasteKey(tab){attention(tab,\"touched\");touch(tab);window.Stage.person(tab,null);if(tab.id!==null&&!tab.exited){invoke(\"pty_paste_key\",{id:tab.id});}}"
+            "functionpasteKey(tab){attention(tab,\"touched\");touch(tab);window.Stage.person(tab,null);if(tab.id!==null&&!tab.exited){invoke(\"pty_paste_key\",{id:tab.id,bracketed:tab.term.modes.bracketedPasteMode===true,});}}"
         ));
         assert_eq!(js.matches("pty_paste_key").count(), 1);
         assert_eq!(js.matches("pasteKey(tab)").count(), 4);
