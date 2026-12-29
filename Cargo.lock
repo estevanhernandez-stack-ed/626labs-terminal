@@ -4588,6 +4588,7 @@ dependencies = [
  "objc2-foundation",
  "pipe",
  "portable-pty",
+ "regex",
  "serde",
  "serde_json",
  "sha2 0.10.9",

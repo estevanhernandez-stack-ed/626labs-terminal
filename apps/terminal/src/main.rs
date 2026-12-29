@@ -5,6 +5,9 @@ mod agent_link;
 mod agent_start;
 mod approval;
 mod attention;
+// Wired into the pty reader by a later item of the broadcast run.
+#[allow(dead_code)]
+mod broadcast;
 mod browse;
 mod connected;
 mod display;

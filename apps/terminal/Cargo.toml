@@ -23,6 +23,10 @@ mdrender = { path = "../../crates/mdrender" }
 # The editor's save: the hash that says the file on disk is still the one
 # the person started from. The same version as the Agent.
 sha2 = "0.10"
+# The mask of broadcast mode (src/broadcast/mask.rs). The version and
+# features the pipe crate already takes; linear time, so output cannot
+# stall it.
+regex = { version = "1", default-features = false, features = ["std", "unicode-case", "unicode-perl"] }
 
 [target.'cfg(unix)'.dependencies]
 # Ends the process group of a closed tab (pty.rs). The version portable-pty
