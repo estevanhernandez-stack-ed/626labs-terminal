@@ -29,6 +29,8 @@
   var LIST_ROWS = 200;
   // How long "Copied." stays.
   var NOTE_MS = 2000;
+  // What the confirm says in place of the address while on air.
+  var WEB_ON_AIR = "The address is hidden while broadcast mode is on.";
   var panels = 0;
 
   var hooks = null; // { invoke, refit, active, focusShell, bracketed, unsaved }
@@ -255,6 +257,14 @@
     );
   }
 
+  // The confirm's two lines. On air neither shows any part of the address.
+  function paintWeb(doc) {
+    if (!doc.web) return;
+    var onAir = document.body.classList.contains("broadcast");
+    doc.webHost.textContent = onAir ? WEB_ON_AIR : doc.web.host;
+    doc.webAddress.textContent = onAir ? "" : doc.web.address;
+  }
+
   // A web address never opens on the click. Rust checks it and gives its
   // host; the confirm shows the host and the whole address as plain text.
   function askWeb(tab, a) {
@@ -265,9 +275,8 @@
     hooks.invoke("doc_web", { address: String(a.getAttribute("data-web")) }).then(
       function (web) {
         if (tab.closed || seq !== doc.webSeq) return;
-        doc.web = { address: web.address, from: a, at: Date.now() };
-        doc.webHost.textContent = web.host;
-        doc.webAddress.textContent = web.address;
+        doc.web = { address: web.address, host: web.host, from: a, at: Date.now() };
+        paintWeb(doc);
         doc.confirm.hidden = false;
         // Cancel has the focus: a second Enter does not open the page.
         doc.webCancel.focus();
@@ -1034,6 +1043,8 @@
     // Broadcast mode changed: the file shows again, masked or not. A file
     // being edited keeps its text box (editing is off while the mode is on).
     refresh: function (tab) {
+      // An open confirm changes at once, not when the file is read again.
+      if (tab.doc) paintWeb(tab.doc);
       if (tab.doc && tab.doc.view && !tab.doc.editing) reload(tab);
     },
   };
