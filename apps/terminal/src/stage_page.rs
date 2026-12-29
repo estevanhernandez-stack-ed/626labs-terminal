@@ -473,7 +473,7 @@ fn a_tab_behind_shows_its_cards_on_other_tabs_only_with_a_role() {
 #[test]
 fn a_role_has_a_colour_a_shape_and_a_name_and_an_unknown_one_is_grey() {
     let js = packed(STAGE);
-    assert!(js.contains("varROLES={booth:\"Booth\",driver:\"Driver\",builder:\"Builder\",};"));
+    assert!(js.contains("varROLES={host:\"Host\",driver:\"Driver\",builder:\"Builder\",};"));
     assert!(js.contains(
         "varnamed=role!==null&&role!==\"unknown\";c.el.classList.toggle(\"cast\",role!==null);Object.keys(ROLES).forEach(function(id){c.el.classList.toggle(\"r-\"+id,role===id);});c.el.classList.toggle(\"named\",named);"
     ));
@@ -484,7 +484,7 @@ fn a_role_has_a_colour_a_shape_and_a_name_and_an_unknown_one_is_grey() {
     assert!(css.contains(".stage-who{flex:00auto;display:none;"));
     assert!(css.contains(".stage-card.named.stage-who{display:flex;}"));
     for (role, colour) in [
-        ("booth", "var(--cyan)"),
+        ("host", "var(--cyan)"),
         ("driver", "#2ee6c9"),
         ("builder", "var(--magenta)"),
     ] {
