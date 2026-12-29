@@ -45,6 +45,8 @@ mod smoke_mac;
 mod stage;
 mod stage_hook;
 mod stage_inbox;
+#[cfg(test)]
+mod stage_page;
 mod tabmenu;
 mod title;
 mod vendor;
