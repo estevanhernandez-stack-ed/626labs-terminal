@@ -9,7 +9,7 @@
 //! - One key turns the Stage off and on. It goes to no shell.
 //! - The person comes first: a key or a click in a tab puts the cards aside.
 //! - An older card is one row: its name and one line of its text.
-//! - For a stream: no text under 26px, no line under 3px, no change faster
+//! - For a stream: no text under 20px, no line under 3px, no change faster
 //!   than 600ms, and only a fade with reduced motion.
 //!
 //! The text is masked in Rust before it comes to the page
@@ -214,6 +214,7 @@ fn the_layer_takes_no_click_and_a_card_is_opaque() {
 fn the_stage_keeps_the_rules_of_a_stream() {
     let rules = stage_rules();
     let mut sizes = 0;
+    let mut text = Vec::new();
     let mut times = 0;
     let mut lines = 0;
     for rule in &rules {
@@ -222,11 +223,13 @@ fn the_stage_keeps_the_rules_of_a_stream() {
                 continue;
             };
             let name = name.trim();
-            // No text under 26px.
+            // No text under 20px. It was 26px up to 0.20.0: the owner found
+            // that large on the stream and asked for more text on the Stage.
             if name == "font-size" {
                 sizes += 1;
+                text.extend(numbers_before(value, "px"));
                 assert!(
-                    numbers_before(value, "px").iter().all(|n| *n >= 26),
+                    numbers_before(value, "px").iter().all(|n| *n >= 20),
                     "{part}"
                 );
             }
@@ -251,15 +254,25 @@ fn the_stage_keeps_the_rules_of_a_stream() {
         sizes >= 3 && times >= 6 && lines >= 2,
         "{sizes} {times} {lines}"
     );
-    // The two marks that are lines of their own.
+    // The sizes of the Stage's text, in the order of the sheet: an older
+    // card, the newest card, a name, a new speaker's name, Stand by, the
+    // state's word, the clock, the rail's word and count, and a new
+    // speaker's name with reduced motion.
+    assert_eq!(text, [20, 24, 20, 26, 48, 26, 26, 22, 20, 20]);
+    // A card's room follows its text.
     let css = packed(CSS);
+    assert!(css.contains("justify-content:flex-end;gap:12px;transition:opacity600msease;}"));
+    assert!(css.contains("overflow:hidden;padding:12px20px14px28px;--card:#101f33;"));
+    assert!(css.contains("min-height:0;padding:16px22px26px30px;font-size:24px;line-height:1.32;"));
+    assert!(css.contains("position:absolute;left:30px;bottom:10px;width:56px;height:5px;"));
+    // The two marks that are lines of their own.
     assert!(css.contains(
         ".stage-card::before{content:\"\";position:absolute;left:0;top:0;bottom:0;width:8px;"
     ));
     assert!(css.contains("width:56px;height:5px;"));
     // With reduced motion a card only fades, and nothing pulses.
     assert!(css.contains(
-        "@media(prefers-reduced-motion:reduce){.stage-card{animation-name:stage-fade;}.stage-card.live::after{animation:none;}.stage.s-human.stage-state{animation:none;}.stage-name{transition:none;}.stage-card.intro.stage-name{font-size:26px;}.stage.s-working.stage-pulse{display:none;}}"
+        "@media(prefers-reduced-motion:reduce){.stage-card{animation-name:stage-fade;}.stage-card.live::after{animation:none;}.stage.s-human.stage-state{animation:none;}.stage-name{transition:none;}.stage-card.intro.stage-name{font-size:20px;}.stage.s-working.stage-pulse{display:none;}}"
     ));
     assert!(css.contains("@keyframesstage-fade{from{opacity:0;}}"));
 }
@@ -463,7 +476,7 @@ fn the_pulse_takes_a_count_of_the_tab_s_output_and_the_clock_times_the_work() {
 
     let css = packed(CSS);
     assert!(css.contains(".stage-head{flex:00auto;display:flex;align-items:center;gap:18px;}"));
-    assert!(css.contains("font-size:34px;font-weight:700;letter-spacing:0.04em;font-variant-numeric:tabular-nums;color:var(--state);transition:color900msease;}"));
+    assert!(css.contains("font-size:26px;font-weight:700;letter-spacing:0.04em;font-variant-numeric:tabular-nums;color:var(--state);transition:color900msease;}"));
     assert!(css.contains(".stage-clock:empty{display:none;}"));
     // The bars show only while the word is Working, in the frame's colour.
     assert!(css.contains(".stage.s-working.stage-pulse{display:flex;}"));
@@ -947,7 +960,7 @@ fn the_name_of_a_new_speaker_shows_large_for_5_s() {
     assert!(js.contains("c.el.classList.toggle(\"intro\",named&&now<c.introUntil);"));
     let css = packed(CSS);
     assert!(css.contains(".stage-card.intro.stage-who{background:var(--role);color:var(--bg-0);}"));
-    assert!(css.contains(".stage-card.intro.stage-name{font-size:34px;}"));
+    assert!(css.contains(".stage-card.intro.stage-name{font-size:26px;}"));
     assert!(css.contains(".stage-name{transition:font-size900msease;}"));
 }
 
@@ -975,7 +988,7 @@ fn the_newest_card_gets_the_room_before_an_older_card() {
     assert!(css.contains(".stage-card.now{flex:01auto;min-height:0;"));
     // The fade over a long text is one line high at most.
     assert!(css.contains(
-        "top:0;height:40px;background:linear-gradient(tobottom,var(--card)12%,transparent);}"
+        "top:0;height:32px;background:linear-gradient(tobottom,var(--card)12%,transparent);}"
     ));
 }
 
