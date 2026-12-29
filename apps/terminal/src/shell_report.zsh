@@ -2,7 +2,8 @@
 # zsh tab opened for a recipe whose result goes back. It is the .zshenv of a
 # private ZDOTDIR; shell_report/unix.rs fills in the nonce and writes it with
 # the other three start files. The approved command is still typed into the
-# shell exactly as approved.
+# shell exactly as approved. A plain tab opened on air uses these files too,
+# with an empty nonce: no marks, the short prompt only.
 
 # The nonce stays in this shell: not exported, and the file that holds it is
 # gone before any start file of the person runs.
@@ -52,13 +53,25 @@ __lab626_precmd() {
   fi
 }
 
+# A tab opened on air shows the last folder name only (~ at home). It runs
+# after the person's own hooks, so it wins over a theme that sets the prompt.
+__lab626_short() {
+  PROMPT='%1~ %# '
+  RPROMPT=
+}
+
 # After the last start file. Appended, so the person's own hooks stay and run.
 __lab626_hooks() {
   emulate -L zsh
   typeset -g __lab626_busy=0
   autoload -Uz add-zsh-hook
-  add-zsh-hook preexec __lab626_preexec
-  add-zsh-hook precmd __lab626_precmd
+  if [[ -n $__lab626_nonce ]]; then
+    add-zsh-hook preexec __lab626_preexec
+    add-zsh-hook precmd __lab626_precmd
+  fi
+  if [[ ${LABS_ON_AIR-} == 1 ]]; then
+    add-zsh-hook precmd __lab626_short
+  fi
 }
 
 # What the Terminal's own ZDOTDIR was, if it had one.

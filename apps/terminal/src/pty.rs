@@ -417,6 +417,47 @@ fn shell_command(
     cmd
 }
 
+/// Set in a tab opened while broadcast mode is on. It is a hint for the
+/// programs in the tab and for its prompt, not a guard: the mask is the
+/// guard.
+const ON_AIR: &str = "LABS_ON_AIR";
+/// Claude Code then leaves the working folder out of its start screen.
+const HIDE_CWD: &str = "CLAUDE_CODE_HIDE_CWD";
+
+/// [`shell_command`] with what broadcast mode at the tab's start adds. A tab
+/// keeps it for its life. Off air, `ON_AIR` of the Terminal's own start is
+/// taken away and `HIDE_CWD` stays as the person has it.
+fn tab_command(
+    shell: &Path,
+    dir: &Path,
+    args: &[OsString],
+    env: &[(OsString, OsString)],
+    on_air: bool,
+) -> CommandBuilder {
+    let mut cmd = shell_command(shell, dir, args, env);
+    if on_air {
+        cmd.env(ON_AIR, "1");
+        cmd.env(HIDE_CWD, "1");
+    } else {
+        cmd.env_remove(ON_AIR);
+    }
+    cmd
+}
+
+/// The arguments of a tab: a PowerShell tab opened on air with none of its
+/// own gets the init that sets the short prompt (`shell_report.ps1`).
+fn tab_args(shell: &Path, args: &[OsString], on_air: bool) -> Vec<OsString> {
+    let powershell = shell
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s == "pwsh" || s == "powershell");
+    if on_air && args.is_empty() && powershell {
+        crate::shell_report::on_air_args()
+    } else {
+        args.to_vec()
+    }
+}
+
 /// Ends the shells of closed tabs. The tabs are dropped after.
 #[cfg(windows)]
 fn end_tabs(tabs: impl IntoIterator<Item = Tab>) {
@@ -503,7 +544,7 @@ impl Sessions {
         cols: u16,
         rows: u16,
     ) -> Result<Spawned, String> {
-        self.spawn_env(app, folder, shell, args, &[], cols, rows)
+        self.spawn_env(app, folder, shell, args, &[], false, cols, rows)
     }
 
     /// [`Sessions::spawn`] for a tab that may report its result: `init` is
@@ -522,7 +563,8 @@ impl Sessions {
         rows: u16,
     ) -> Result<Spawned, String> {
         let env = init.as_ref().map(|i| i.env.as_slice()).unwrap_or(&[]);
-        let spawned = self.spawn_env(app, folder, shell, args, env, cols, rows)?;
+        let has_init = init.is_some();
+        let spawned = self.spawn_env(app, folder, shell, args, env, has_init, cols, rows)?;
         if let (Some(init), Ok(mut inits)) = (init, self.inits.lock()) {
             inits.insert(spawned.id, init.dir);
         }
@@ -537,6 +579,8 @@ impl Sessions {
         shell: Option<String>,
         args: &[OsString],
         env: &[(OsString, OsString)],
+        // Whether `args` and `env` hold the start files of a result tab.
+        #[cfg_attr(windows, allow(unused_variables))] has_init: bool,
         cols: u16,
         rows: u16,
     ) -> Result<Spawned, String> {
@@ -562,7 +606,29 @@ impl Sessions {
         };
         let mut set = crate::mdv::env_here(id);
         set.extend_from_slice(env);
-        let cmd = shell_command(&shell, &dir, args, &set);
+        // Read once: the tab keeps what it started with.
+        let mode = app.state::<crate::broadcast::Broadcast>().inner().clone();
+        let on_air = mode.is_on();
+        let args = tab_args(&shell, args, on_air);
+        // A zsh or bash tab takes its short prompt from start files.
+        #[cfg(unix)]
+        let (args, short) = {
+            let mut args = args;
+            let name = shell.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let zdotdir = std::env::var_os("ZDOTDIR");
+            let temp = std::env::temp_dir();
+            let short = crate::shell_report::unix::on_air(name, on_air, has_init, &temp, zdotdir);
+            if let Some(init) = &short {
+                set.extend_from_slice(&init.env);
+                // zsh takes its files from the environment; the caller's
+                // arguments stay as they are.
+                if name == "bash" {
+                    args.extend_from_slice(&init.args);
+                }
+            }
+            (args, short)
+        };
+        let cmd = tab_command(&shell, &dir, &args, &set, on_air);
         let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
         drop(pair.slave);
         let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
@@ -576,6 +642,10 @@ impl Sessions {
                 child,
             },
         );
+        #[cfg(unix)]
+        if let (Some(init), Ok(mut inits)) = (short, self.inits.lock()) {
+            inits.insert(id, init.dir);
+        }
 
         let watcher = app.clone();
         std::thread::spawn(move || loop {
@@ -603,7 +673,6 @@ impl Sessions {
         // mask (a quiet tab must still flush a held tail) and emits.
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || read_chunks(reader, tx));
-        let mode = app.state::<crate::broadcast::Broadcast>().inner().clone();
         std::thread::spawn(move || {
             crate::broadcast::pump(rx, mode, crate::broadcast::stream::Filter::new, |data| {
                 app.emit("pty-output", Output { id, data }).is_ok()
@@ -915,6 +984,59 @@ mod tests {
         for (name, _) in TERMINAL_NAMES {
             assert!(!OTHER_TERMINAL_NAMES.contains(&name));
             assert!(!["PATH", crate::mdv::TAB_VAR, crate::mdv::EXE_VAR].contains(&name));
+        }
+    }
+
+    #[test]
+    fn a_tab_opened_on_air_says_so() {
+        let env = [(OsString::from("LABS_TERMINAL_TAB"), OsString::from("7"))];
+        let cmd = tab_command(Path::new("cmd.exe"), &std::env::temp_dir(), &[], &env, true);
+        let get = |name: &str| cmd.get_env(name).and_then(|v| v.to_str());
+        assert!(get("LABS_ON_AIR") == Some("1"));
+        assert!(get("CLAUDE_CODE_HIDE_CWD") == Some("1"));
+        assert!(get("LABS_TERMINAL_TAB") == Some("7"));
+        assert!(get("TERM_PROGRAM") == Some(TERM_PROGRAM));
+    }
+
+    /// Off air a tab gets none of the three: no variable and no short prompt.
+    #[test]
+    fn a_tab_opened_off_air_gets_nothing_of_it() {
+        let cmd = tab_command(Path::new("cmd.exe"), &std::env::temp_dir(), &[], &[], false);
+        assert!(cmd.get_env("LABS_ON_AIR").is_none());
+        // The person's own value, or none. It is never printed.
+        let theirs = shell_command(Path::new("cmd.exe"), &std::env::temp_dir(), &[], &[]);
+        assert!(cmd.get_env("CLAUDE_CODE_HIDE_CWD") == theirs.get_env("CLAUDE_CODE_HIDE_CWD"));
+        for shell in ["pwsh.exe", "powershell.exe", "cmd.exe", "zsh", "bash"] {
+            assert!(tab_args(Path::new(shell), &[], false).is_empty(), "{shell}");
+        }
+    }
+
+    #[test]
+    fn only_a_plain_powershell_tab_on_air_gets_the_prompt_init() {
+        for shell in ["pwsh.exe", "powershell.exe", "pwsh"] {
+            let got = tab_args(Path::new(shell), &[], true);
+            assert!(got == crate::shell_report::on_air_args(), "{shell}");
+        }
+        for shell in ["cmd.exe", "zsh", "bash", "fish"] {
+            assert!(tab_args(Path::new(shell), &[], true).is_empty(), "{shell}");
+        }
+        // A result tab's arguments already hold the init.
+        let own = crate::shell_report::shell_args("00ff");
+        assert!(tab_args(Path::new("pwsh.exe"), &own, true) == own);
+    }
+
+    /// The mode is read once, when the tab starts, and both helpers get it.
+    #[test]
+    fn a_new_tab_takes_the_mode_of_its_start() {
+        let source = include_str!("pty.rs");
+        let source = source.split("mod tests {").next().unwrap();
+        let packed: String = source.split_whitespace().collect();
+        for once in [
+            "leton_air=mode.is_on();",
+            "letargs=tab_args(&shell,args,on_air);",
+            "letcmd=tab_command(&shell,&dir,&args,&set,on_air);",
+        ] {
+            assert_eq!(packed.matches(once).count(), 1, "{once}");
         }
     }
 

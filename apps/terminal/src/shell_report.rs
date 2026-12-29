@@ -23,8 +23,13 @@
 //! a secret from the command: anything that runs in that PowerShell can read
 //! it.
 //!
-//! Without PSReadLine, or in a restricted language mode, the init does
-//! nothing, so no result is ever sent from that tab.
+//! Without PSReadLine, or in a restricted language mode, the init leaves no
+//! marks, so no result is ever sent from that tab.
+//!
+//! A tab opened while broadcast mode is on has `LABS_ON_AIR=1` (`pty.rs`),
+//! and the init then gives it a prompt with the last folder name only. A
+//! plain tab opened on air runs the same init with an empty nonce, which
+//! leaves no marks.
 
 use std::ffi::OsString;
 
@@ -54,13 +59,18 @@ fn init_script(nonce: &str) -> String {
 
 /// The PowerShell arguments for a tab that reports. Every part is fixed but
 /// the nonce, which is hex.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub fn shell_args(nonce: &str) -> Vec<OsString> {
     vec![
         "-NoExit".into(),
         "-Command".into(),
         init_script(nonce).into(),
     ]
+}
+
+/// The PowerShell arguments for a plain tab opened on air: the same init
+/// with no nonce, so it sets the short prompt and leaves no marks.
+pub fn on_air_args() -> Vec<OsString> {
+    shell_args("")
 }
 
 /// True when `data`, as xterm.js hands it over, is only what a terminal
@@ -129,6 +139,65 @@ mod tests {
         assert!(!script.contains('\r'));
         // A dropped comment must not take code with it: none at a line end.
         assert!(!script.contains('#'));
+    }
+
+    /// The text with every space and line end removed.
+    fn packed(text: &str) -> String {
+        text.split_whitespace().collect()
+    }
+
+    #[test]
+    fn the_powershell_prompt_on_air_shows_the_last_folder_name() {
+        let script = packed(&init_script(""));
+        let prompt = packed(
+            r"if ($env:LABS_ON_AIR -eq '1') {
+              function global:prompt {
+              $here = $ExecutionContext.SessionState.Path.CurrentLocation.Path
+              $name = $here.TrimEnd([char[]]'\/')
+              $name = $name.Substring($name.LastIndexOfAny([char[]]'\/') + 1)
+              if ($name -eq '' -or $name.EndsWith(':')) { $name = $here }
+              'PS ' + $name + ('>' * ($NestedPromptLevel + 1)) + ' '
+              } }",
+        );
+        assert_eq!(script.matches(&prompt).count(), 1);
+        // Before the wrapper takes the prompt, so the marks call the short one.
+        let wrapper = script.find("Prompt=$function:prompt").expect("the wrapper");
+        assert!(script.find(&prompt).unwrap() < wrapper);
+        assert_eq!(script.matches("LABS_ON_AIR").count(), 1);
+        // With no nonce there are no marks.
+        assert!(script.contains("if(''-and$ExecutionContext"));
+        let args = on_air_args();
+        assert_eq!(args.len(), 3);
+        assert_eq!(packed(args[2].to_str().unwrap()), script);
+    }
+
+    #[test]
+    fn the_zsh_prompt_on_air_shows_the_last_folder_name() {
+        let script = packed(include_str!("shell_report.zsh"));
+        for once in [
+            "__lab626_short(){PROMPT='%1~%#'RPROMPT=}",
+            "if[[${LABS_ON_AIR-}==1]];thenadd-zsh-hookprecmd__lab626_shortfi}",
+            "if[[-n$__lab626_nonce]];thenadd-zsh-hookpreexec__lab626_preexec\
+             add-zsh-hookprecmd__lab626_precmdfi",
+        ] {
+            assert_eq!(script.matches(once).count(), 1, "{once}");
+        }
+        assert_eq!(script.matches("PROMPT=").count(), 2);
+    }
+
+    #[test]
+    fn the_bash_prompt_on_air_shows_the_last_folder_name() {
+        let script = packed(include_str!("shell_report.bash"));
+        for once in [
+            r"__lab626_short(){localcode=$?PS1='\W\$'return$code}",
+            "if[\"${LABS_ON_AIR-}\"=1];thencase$(declare-pPROMPT_COMMAND2>/dev/null)in",
+            "'declare-a'*)PROMPT_COMMAND+=(__lab626_short);;",
+            "*)PROMPT_COMMAND=\"${PROMPT_COMMAND:+$PROMPT_COMMAND$__lab626_nl}__lab626_short\";;",
+            "if[-n\"$__lab626_nonce\"];then",
+        ] {
+            assert_eq!(script.matches(once).count(), 1, "{once}");
+        }
+        assert_eq!(script.matches("PS1=").count(), 1);
     }
 
     #[test]
