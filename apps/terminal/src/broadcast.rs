@@ -4,6 +4,274 @@
 //!
 //! - `mask` is the pure function over one piece of text.
 //! - `stream` is the filter over a tab's output, chunk by chunk.
+//! - [`pump`] (here) runs a tab's output through its filter before the
+//!   `pty-output` emit, and fails closed.
+//!
+//! The mode is one switch for the whole window ([`Broadcast`]). Every tab's
+//! reader reads it for each chunk, so a toggle applies to the next chunk in
+//! every tab.
 
 pub mod mask;
 pub mod stream;
+
+use mask::Aliases;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, RwLock};
+
+/// What a tab shows in place of a chunk that the mask could not judge.
+pub const MASK_LINE: &str = "\r\n[broadcast mode hid some output here]\r\n";
+
+#[derive(Default)]
+struct Inner {
+    on: AtomicBool,
+    aliases: RwLock<Arc<Aliases>>,
+}
+
+/// The switch and the alias list, shared by the window and every reader.
+#[derive(Clone, Default)]
+pub struct Broadcast {
+    inner: Arc<Inner>,
+}
+
+impl Broadcast {
+    pub fn is_on(&self) -> bool {
+        self.inner.on.load(Ordering::SeqCst)
+    }
+
+    // The toggle and the window's text (next items).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn set_on(&self, on: bool) {
+        self.inner.on.store(on, Ordering::SeqCst);
+    }
+
+    pub fn aliases(&self) -> Arc<Aliases> {
+        match self.inner.aliases.read() {
+            Ok(a) => a.clone(),
+            Err(p) => p.into_inner().clone(),
+        }
+    }
+
+    // The toggle and the window's text (next items).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn set_aliases(&self, aliases: Aliases) {
+        let new = Arc::new(aliases);
+        match self.inner.aliases.write() {
+            Ok(mut a) => *a = new,
+            Err(p) => *p.into_inner() = new,
+        }
+    }
+
+    /// `text` masked when the mode is on, as it is when it is off. For text
+    /// that does not come through a tab's stream.
+    // The toggle and the window's text (next items).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn display(&self, text: &str) -> String {
+        if self.is_on() {
+            mask::mask_text(text, &self.aliases())
+        } else {
+            text.to_owned()
+        }
+    }
+}
+
+/// The filter the pump runs. A trait so a test can make one fail.
+pub trait Mask {
+    fn push(&mut self, chunk: &str, aliases: &Aliases) -> Result<String, String>;
+    fn flush(&mut self, aliases: &Aliases) -> Result<String, String>;
+    fn holds(&self) -> bool;
+}
+
+impl Mask for stream::Filter {
+    fn push(&mut self, chunk: &str, aliases: &Aliases) -> Result<String, String> {
+        Ok(stream::Filter::push(self, chunk, aliases))
+    }
+
+    fn flush(&mut self, aliases: &Aliases) -> Result<String, String> {
+        Ok(stream::Filter::flush(self, aliases))
+    }
+
+    fn holds(&self) -> bool {
+        stream::Filter::holds(self)
+    }
+}
+
+/// Runs `f` on the filter. An error or a panic gives the mask line, never
+/// the chunk, and a new filter: the old one's state cannot be trusted.
+fn guarded<M: Mask>(
+    filter: &mut M,
+    make: &impl Fn() -> M,
+    f: impl FnOnce(&mut M) -> Result<String, String>,
+) -> String {
+    match catch_unwind(AssertUnwindSafe(|| f(filter))) {
+        Ok(Ok(out)) => out,
+        Ok(Err(_)) | Err(_) => {
+            // Kind only: the chunk is never logged.
+            eprintln!("broadcast: the mask failed on a chunk; the chunk was hidden");
+            *filter = make();
+            MASK_LINE.to_owned()
+        }
+    }
+}
+
+/// A tab's output from `chunks` (decoded text, see `pty.rs`) to `emit`,
+/// through a new filter from `make` while the mode is on. With the mode on
+/// and text held, a chunk that does not come within [`stream::QUIET`]
+/// flushes it. Ends when `chunks` ends or `emit` says the window is gone.
+pub fn pump<M: Mask>(
+    chunks: Receiver<String>,
+    mode: Broadcast,
+    make: impl Fn() -> M,
+    mut emit: impl FnMut(String) -> bool,
+) {
+    let mut filter = make();
+    let mut was_on = false;
+    loop {
+        let next = if was_on && filter.holds() {
+            chunks.recv_timeout(stream::QUIET)
+        } else {
+            chunks.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        };
+        let on = mode.is_on();
+        let aliases = mode.aliases();
+        let mut out = String::new();
+        if was_on && !on {
+            // Switched off: what the filter held goes out masked first.
+            out.push_str(&guarded(&mut filter, &make, |f| f.flush(&aliases)));
+            filter = make();
+        }
+        if !was_on && on {
+            filter = make();
+        }
+        was_on = on;
+        match next {
+            Ok(chunk) if on => {
+                out.push_str(&guarded(&mut filter, &make, |f| f.push(&chunk, &aliases)));
+            }
+            Ok(chunk) => out.push_str(&chunk),
+            Err(RecvTimeoutError::Timeout) => {
+                if on {
+                    out.push_str(&guarded(&mut filter, &make, |f| f.flush(&aliases)));
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                if on {
+                    out.push_str(&guarded(&mut filter, &make, |f| f.flush(&aliases)));
+                }
+                if !out.is_empty() {
+                    emit(out);
+                }
+                return;
+            }
+        }
+        if !out.is_empty() && !emit(out) {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+    use std::sync::mpsc::channel;
+
+    /// The output of a fake reader through the pump, as the window gets it.
+    fn through(bytes: &[u8], mode: &Broadcast) -> String {
+        let (tx, rx) = channel();
+        crate::pty::read_chunks(Cursor::new(bytes.to_vec()), tx);
+        let mut got = String::new();
+        pump(rx, mode.clone(), stream::Filter::new, |s| {
+            got.push_str(&s);
+            true
+        });
+        got
+    }
+
+    #[test]
+    fn the_reader_masks_with_the_mode_on_and_not_with_it_off() {
+        let text = b"PS C:\\Users\\example> echo hi\r\n";
+        let mode = Broadcast::default();
+        assert_eq!(through(text, &mode), String::from_utf8_lossy(text));
+        mode.set_on(true);
+        let out = through(text, &mode);
+        assert_eq!(out, format!("PS {}> echo hi\r\n", mask::dots(16)));
+        // The aliases reach the reader too.
+        mode.set_aliases(Aliases::new(vec![mask::Alias {
+            name: "example".to_owned(),
+            show: Some("Host".to_owned()),
+        }]));
+        assert_eq!(through(b"hi Example\r\n", &mode), "hi Host   \r\n");
+    }
+
+    #[test]
+    fn a_toggle_applies_to_the_next_chunk() {
+        let mode = Broadcast::default();
+        let (tx, rx) = channel();
+        let (seen_tx, seen_rx) = channel();
+        let m = mode.clone();
+        let pumper = std::thread::spawn(move || {
+            pump(rx, m, stream::Filter::new, |s| seen_tx.send(s).is_ok());
+        });
+        tx.send("C:\\x\r\n".to_owned()).unwrap();
+        assert_eq!(seen_rx.recv().unwrap(), "C:\\x\r\n");
+        mode.set_on(true);
+        tx.send("C:\\x\r\n".to_owned()).unwrap();
+        assert_eq!(seen_rx.recv().unwrap(), format!("{}\r\n", mask::dots(4)));
+        // A prompt with no line end is shown after the quiet time.
+        tx.send("user@example.com".to_owned()).unwrap();
+        assert_eq!(seen_rx.recv().unwrap(), mask::dots(16));
+        drop(tx);
+        pumper.join().unwrap();
+    }
+
+    struct Broken {
+        panic: bool,
+    }
+
+    impl Mask for Broken {
+        fn push(&mut self, _: &str, _: &Aliases) -> Result<String, String> {
+            if self.panic {
+                panic!("a broken mask");
+            }
+            Err("a broken mask".to_owned())
+        }
+        fn flush(&mut self, _: &Aliases) -> Result<String, String> {
+            Ok(String::new())
+        }
+        fn holds(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_filter_error_or_panic_shows_the_mask_line_never_the_chunk() {
+        for panic in [false, true] {
+            let mode = Broadcast::default();
+            mode.set_on(true);
+            let (tx, rx) = channel();
+            tx.send("secret C:\\Users\\example\r\n".to_owned()).unwrap();
+            drop(tx);
+            let mut got = String::new();
+            pump(
+                rx,
+                mode,
+                || Broken { panic },
+                |s| {
+                    got.push_str(&s);
+                    true
+                },
+            );
+            assert_eq!(got, MASK_LINE);
+        }
+    }
+
+    #[test]
+    fn display_masks_only_with_the_mode_on() {
+        let mode = Broadcast::default();
+        assert_eq!(mode.display("C:\\x"), "C:\\x");
+        mode.set_on(true);
+        assert_eq!(mode.display("C:\\x"), mask::dots(4));
+    }
+}
