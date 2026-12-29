@@ -106,14 +106,60 @@ impl Broadcast {
 
     /// `text` masked when the mode is on, as it is when it is off. For text
     /// that does not come through a tab's stream.
-    // The window's other text (next item).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn display(&self, text: &str) -> String {
         if self.is_on() {
             mask::mask_text(text, &self.aliases())
         } else {
             text.to_owned()
         }
+    }
+}
+
+impl Broadcast {
+    /// The approval bar as it shows with the mode on: the sender, the
+    /// command, its marked runs, the folder, the recipe and the label
+    /// masked. The marks stay on the characters they were on: a mask is not
+    /// marked as a look-alike.
+    pub fn bar(&self, mut v: crate::approval::BarView) -> crate::approval::BarView {
+        if !self.is_on() {
+            return v;
+        }
+        let aliases = self.aliases();
+        let m = |t: &str| mask::mask_text(t, &aliases);
+        let mut pieces: Vec<crate::approval::Piece> = Vec::new();
+        for (c, shown) in mask::mask_chars(&v.command, &aliases) {
+            let odd = !c.is_ascii() && shown == c.to_string();
+            match pieces.last_mut() {
+                Some(last) if last.odd == odd => last.text.push_str(&shown),
+                _ => pieces.push(crate::approval::Piece { text: shown, odd }),
+            }
+        }
+        pieces.retain(|p| !p.text.is_empty());
+        v.command = m(&v.command);
+        v.command_pieces = pieces;
+        v.sender_name = m(&v.sender_name);
+        v.folder = m(&v.folder);
+        v.recipe_title = v.recipe_title.as_deref().map(m);
+        v.label = v.label.as_deref().map(m);
+        v
+    }
+
+    /// A tab's name as it shows with the mode on.
+    pub fn title(&self, mut t: crate::title::TabTitle) -> crate::title::TabTitle {
+        if self.is_on() {
+            t.text = mask::mask_text(&t.text, &self.aliases());
+        }
+        t
+    }
+
+    /// A file of the panel as it shows with the mode on: its text is masked
+    /// before it is rendered, so a path, an address or a name in it, and the
+    /// link that names them, show as dots. The name in the head too.
+    pub fn doc(&self, mut loaded: crate::doc::Loaded) -> crate::doc::Loaded {
+        if self.is_on() {
+            loaded.text = mask::mask_text(&loaded.text, &self.aliases());
+        }
+        loaded
     }
 }
 
@@ -334,6 +380,74 @@ mod tests {
         assert!(!again.is_on());
         assert_eq!(v.notice.as_deref(), Some(file::NotSaved::Broken.message()));
         let _ = std::fs::remove_dir_all(&profile);
+    }
+
+    fn on_with_host() -> Broadcast {
+        let mode = Broadcast::default();
+        mode.set_aliases(Aliases::new(vec![mask::Alias {
+            name: "Example".to_owned(),
+            show: Some("Host".to_owned()),
+        }]));
+        mode.set_on(true);
+        mode
+    }
+
+    #[test]
+    fn the_approval_bar_is_masked_and_keeps_its_marks() {
+        let bar = crate::approval::BarView {
+            id: "p1".to_owned(),
+            tab: Some(1),
+            sender_name: "Example".to_owned(),
+            sender_words: "your agent key".to_owned(),
+            command: "type C:\\Users\\x\u{a0}y".to_owned(),
+            command_pieces: Vec::new(),
+            folder: "D:\\work\\x".to_owned(),
+            recipe_title: Some("for example".to_owned()),
+            choices: Vec::new(),
+            expires_at_ms: 0,
+            label: None,
+            state: "proposed".to_owned(),
+            choice: None,
+            return_result: false,
+            by_phone: false,
+        };
+        let off = Broadcast::default().bar(bar.clone());
+        assert_eq!(off.command, bar.command);
+        let v = on_with_host().bar(bar);
+        assert_eq!(v.sender_name, "Host   ");
+        assert_eq!(v.folder, mask::dots(9));
+        assert_eq!(v.recipe_title.as_deref(), Some("for Host   "));
+        // The path is dots, and a dot is not marked as a look-alike; the
+        // non-breaking space after it keeps its mark.
+        assert_eq!(v.command, format!("type {}\u{a0}y", mask::dots(10)));
+        let joined: String = v.command_pieces.iter().map(|p| p.text.as_str()).collect();
+        assert_eq!(joined, v.command);
+        let odd: Vec<&str> = v
+            .command_pieces
+            .iter()
+            .filter(|p| p.odd)
+            .map(|p| p.text.as_str())
+            .collect();
+        assert_eq!(odd, vec!["\u{a0}"]);
+    }
+
+    #[test]
+    fn a_tab_title_and_a_panel_file_are_masked() {
+        let mode = on_with_host();
+        let t = mode.title(crate::title::tab_title("Example at C:\\x", "C:\\w"));
+        assert_eq!(t.text, format!("Host    at {}", mask::dots(4)));
+        let loaded = crate::doc::Loaded {
+            path: std::path::PathBuf::from("C:\\Users\\example\\a.md"),
+            kind: crate::doc::Kind::Markdown,
+            text: "See [x](https://example.com/a) and C:\\Users\\example.".to_owned(),
+            stamp: crate::doc::Stamp {
+                modified_ms: 0,
+                len: 0,
+            },
+        };
+        let view = crate::doc::view(mode.doc(loaded));
+        assert!(!view.html.contains("example.com"), "{}", view.html);
+        assert!(!view.html.contains("Users"), "{}", view.html);
     }
 
     #[test]

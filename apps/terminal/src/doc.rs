@@ -547,6 +547,8 @@ pub fn asked(arg: &DocArg, cwd: Option<&str>) -> Result<Option<Asked>, Refusal> 
 #[serde(rename_all = "camelCase")]
 pub struct View {
     pub path: String,
+    /// The path for the tooltip: `path`, masked in broadcast mode.
+    pub path_shown: String,
     pub name: String,
     pub kind: Kind,
     pub html: String,
@@ -565,6 +567,7 @@ pub fn view(loaded: Loaded) -> View {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default(),
         path: loaded.path.to_string_lossy().into_owned(),
+        path_shown: loaded.path.to_string_lossy().into_owned(),
         kind: loaded.kind,
         html,
         stamp: loaded.stamp,

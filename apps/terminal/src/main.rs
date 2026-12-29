@@ -283,19 +283,37 @@ fn startup_info(startup: State<'_, Startup>, gate: State<'_, UiGate>) -> Startup
 /// path with no drive (a path printed in the tab). See `doc.rs` for the
 /// checks. The error is plain text and never holds the path.
 #[tauri::command(async)]
-fn doc_open(path: String, base: Option<String>) -> Result<doc::View, String> {
+fn doc_open(
+    mode: State<'_, broadcast::Broadcast>,
+    path: String,
+    base: Option<String>,
+) -> Result<doc::View, String> {
     doc::open(base.as_deref(), &path, None)
-        .map(doc::view)
+        .map(|l| shown_doc(&mode, l))
         .map_err(|r| r.message().to_owned())
+}
+
+/// A file as the panel shows it: with broadcast mode on, its text is masked
+/// before it is rendered, and so are its name and the path in the tooltip.
+fn shown_doc(mode: &broadcast::Broadcast, loaded: doc::Loaded) -> doc::View {
+    let mut view = doc::view(mode.doc(loaded));
+    view.name = mode.display(&view.name);
+    view.path_shown = mode.display(&view.path_shown);
+    view
 }
 
 /// Opens the file that a link in the open file `from` names. It must stay
 /// under the tab's folder, or under the file's own folder when the file is
 /// not in the tab's folder.
 #[tauri::command(async)]
-fn doc_link(from: String, target: String, folder: Option<String>) -> Result<doc::View, String> {
+fn doc_link(
+    mode: State<'_, broadcast::Broadcast>,
+    from: String,
+    target: String,
+    folder: Option<String>,
+) -> Result<doc::View, String> {
     doc::open_link(&from, &target, folder.as_deref())
-        .map(doc::view)
+        .map(|l| shown_doc(&mode, l))
         .map_err(|r| r.message().to_owned())
 }
 
@@ -354,6 +372,7 @@ fn picked(path: Option<std::path::PathBuf>) -> Result<Option<doc::View>, String>
 /// the person picks. The dialog belongs to this window.
 #[tauri::command(async)]
 fn doc_pick(
+    mode: State<'_, broadcast::Broadcast>,
     window: tauri::WebviewWindow,
     folder: Option<String>,
 ) -> Result<Option<doc::View>, String> {
@@ -363,7 +382,17 @@ fn doc_pick(
     // The macOS open panel is a sheet of the window itself.
     #[cfg(not(windows))]
     let owner = window;
-    picked(pick::ask(owner, start.as_deref()))
+    let view = picked(pick::ask(owner, start.as_deref()))?;
+    if !mode.is_on() {
+        return Ok(view);
+    }
+    // Read again, masked: the text is masked before it is rendered.
+    match view {
+        None => Ok(None),
+        Some(v) => doc::open(None, &v.path, None)
+            .map(|l| Some(shown_doc(&mode, l)))
+            .map_err(|r| r.message().to_owned()),
+    }
 }
 
 /// When the open file last changed and its length, or nothing when it is
@@ -404,6 +433,7 @@ fn pty_shells() -> Vec<ShellInfo> {
 #[tauri::command]
 fn tab_title(
     resumes: State<'_, resume::Resumes>,
+    mode: State<'_, broadcast::Broadcast>,
     raw: String,
     folder: String,
     tab: Option<u32>,
@@ -417,7 +447,15 @@ fn tab_title(
             ((), changed)
         });
     }
-    t
+    // The name is kept as it is; only what shows is masked.
+    mode.title(t)
+}
+
+/// Text that only the page shows (a tab's folder and its tooltip), masked
+/// while broadcast mode is on.
+#[tauri::command]
+fn mask_for_display(mode: State<'_, broadcast::Broadcast>, texts: Vec<String>) -> Vec<String> {
+    texts.iter().take(64).map(|t| mode.display(t)).collect()
 }
 
 /// An approved command was written to `tab`. If it starts a Claude Code
@@ -563,7 +601,15 @@ fn close_decided(window: tauri::WebviewWindow, closing: State<'_, edit::Closing>
 /// The text of a file for the editor's text box, through every check that
 /// opening runs, with the hash of the bytes on disk.
 #[tauri::command(async)]
-fn doc_edit_start(path: String) -> Result<edit::Draft, String> {
+fn doc_edit_start(
+    mode: State<'_, broadcast::Broadcast>,
+    path: String,
+) -> Result<edit::Draft, String> {
+    // The editor shows the file's own text, and a save of masked text would
+    // write the dots into the file.
+    if mode.is_on() {
+        return Err("Editing is off while broadcast mode is on.".to_owned());
+    }
     edit::start(&path).map_err(|r| r.message().to_owned())
 }
 
@@ -929,6 +975,7 @@ fn main() {
             connected::connected_terminal,
             get_broadcast,
             set_broadcast,
+            mask_for_display,
             smoke_scenario,
             #[cfg(debug_assertions)]
             smoke::smoke_report,

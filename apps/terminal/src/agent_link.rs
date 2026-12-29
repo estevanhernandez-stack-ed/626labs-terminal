@@ -126,6 +126,7 @@ fn emit_state(app: &AppHandle, id: &str) {
         .ok()
         .and_then(|m| m.view(id));
     if let Some(v) = view {
+        let v = app.state::<crate::broadcast::Broadcast>().bar(v);
         let _ = app.emit("approval-state", v);
     }
     keep_on_top_while_waiting(app);
@@ -264,7 +265,7 @@ fn open_tab(app: &AppHandle, id: &str, folder: &std::path::Path) -> Result<u32, 
         let _ = app.emit(
             "approval-open",
             OpenBar {
-                bar,
+                bar: app.state::<crate::broadcast::Broadcast>().bar(bar),
                 tab: spawned.id,
                 folder: spawned.folder.clone(),
                 nonce,

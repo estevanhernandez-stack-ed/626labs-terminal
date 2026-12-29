@@ -79,7 +79,11 @@ fn one_place_writes_a_file_and_it_checks_first() {
     ));
     let main = packed(include_str!("../main.rs"));
     assert!(main.contains(
-        "fndoc_edit_start(path:String)->Result<edit::Draft,String>{edit::start(&path).map_err(|r|r.message().to_owned())}"
+        "fndoc_edit_start(mode:State<'_,broadcast::Broadcast>,path:String,)->Result<edit::Draft,String>{"
+    ));
+    // Broadcast mode turns the editor off: it shows the file's own text.
+    assert!(main.contains(
+        "ifmode.is_on(){returnErr(\"Editingisoffwhilebroadcastmodeison.\".to_owned());}edit::start(&path).map_err(|r|r.message().to_owned())}"
     ));
     assert!(main.contains(
         "fndoc_edit_save(path:String,text:String,base:String)->Result<edit::Answer,String>{edit::save(&path,&text,&base).map_err(|r|r.message().to_owned())}"

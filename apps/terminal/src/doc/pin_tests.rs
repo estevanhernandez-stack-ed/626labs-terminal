@@ -180,9 +180,9 @@ fn the_panel_asks_rust_for_every_file() {
     assert!(main.contains(
         "startup_info,doc_open,doc_link,doc_stamp,doc_paths,doc_pick,doc_web,doc_web_open,doc_list,doc_source,doc_quote,doc_edit_start,doc_edit_save,doc_edit_both,doc_unsaved,"
     ));
-    assert!(main.contains("fndoc_open(path:String,base:Option<String>)->Result<doc::View,String>"));
+    assert!(main.contains("fndoc_open(mode:State<'_,broadcast::Broadcast>,path:String,base:Option<String>,)->Result<doc::View,String>"));
     assert!(main.contains(
-        "fndoc_link(from:String,target:String,folder:Option<String>)->Result<doc::View,String>"
+        "fndoc_link(mode:State<'_,broadcast::Broadcast>,from:String,target:String,folder:Option<String>,)->Result<doc::View,String>"
     ));
     assert!(main.contains("fndoc_stamp(path:String)->Option<doc::Stamp>"));
 }
