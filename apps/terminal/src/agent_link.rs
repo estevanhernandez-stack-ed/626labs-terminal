@@ -168,6 +168,10 @@ const NO_POWERSHELL: &str = "no PowerShell found";
 #[cfg(unix)]
 const NO_POWERSHELL: &str = "no shell found";
 
+/// Why `open_tab` opened nothing though a shell is there: no window's page
+/// listens. Like the reason above, it never goes to the Agent.
+const NO_WINDOW: &str = "no window listens";
+
 /// The notices that name the shell.
 #[cfg(windows)]
 const SHELL_NOT_FOUND: &str = "A request to run a command was refused: PowerShell was not found.";
@@ -182,6 +186,10 @@ const TIMED_NOT_RUN: &str = "A timed command did not run: no shell could start."
 /// Returns the pty id. For a recipe that returns its result the shell starts
 /// with the init of `shell_report`; every other tab starts plain.
 fn open_tab(app: &AppHandle, id: &str, folder: &std::path::Path) -> Result<u32, String> {
+    // The tab is for the window that the person used last, read once. With
+    // no window whose page listens nobody would see the tab or its bar, so
+    // nothing opens and the caller refuses.
+    let window = crate::windows::front(app).ok_or_else(|| NO_WINDOW.to_owned())?;
     // Always PowerShell (pwsh, else powershell) on Windows, and zsh, else
     // bash, on Unix: the recipe quoting holds only there. With neither,
     // nothing opens and the caller refuses.
@@ -220,7 +228,7 @@ fn open_tab(app: &AppHandle, id: &str, folder: &std::path::Path) -> Result<u32, 
     #[cfg(windows)]
     let spawned = sessions.spawn(
         app.clone(),
-        None,
+        Some(window.as_str()),
         Some(folder.to_string_lossy().into_owned()),
         Some(shell.to_owned()),
         &args,
@@ -230,7 +238,7 @@ fn open_tab(app: &AppHandle, id: &str, folder: &std::path::Path) -> Result<u32, 
     #[cfg(unix)]
     let spawned = sessions.spawn_with(
         app.clone(),
-        None,
+        Some(window.as_str()),
         Some(folder.to_string_lossy().into_owned()),
         Some(shell.to_owned()),
         &args,
@@ -415,7 +423,7 @@ fn handle(app: &AppHandle, link: &LinkState, msg: Message) {
             if matches!(item, crate::Held::OpenTab(_)) {
                 show_window(app, None);
             }
-            crate::deliver(app, item);
+            crate::deliver(app, vec![item]);
         }
         Message::PhoneDecision { id, choice } => {
             let changed = app

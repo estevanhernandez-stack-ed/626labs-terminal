@@ -12,7 +12,9 @@
 //!
 //! What belongs to no tab yet (a second start, a file to show, a notice, a
 //! tab for the Agent's request) goes to the window that the person used
-//! last. Broadcast mode and the Agent link's state go to every window.
+//! last. The order of use is kept, so when that window is closed the one
+//! used before it is next. Broadcast mode and the Agent link's state go to
+//! every window.
 //!
 //! A tab can move to a new window. Its shell goes on and keeps its number.
 //! The move has four steps, each by the page's own call:
@@ -232,8 +234,9 @@ struct Inner {
     made: u32,
     /// The first window took the launch (`--dir`, `--md`).
     launched: bool,
-    /// The window that the person used last.
-    last: Option<String>,
+    /// The windows that the person used, the last one first. No label is
+    /// in it twice, and a closed window leaves it.
+    recent: Vec<String>,
     /// The windows whose pages listen.
     ready: HashSet<String>,
     /// The window of each tab.
@@ -498,7 +501,11 @@ impl Windows {
 
     /// The person is in this window.
     pub fn used(&self, label: &str) {
-        self.with(|i| i.last = Some(label.to_owned()));
+        self.with(|i| {
+            i.recent.retain(|l| l != label);
+            i.recent.insert(0, label.to_owned());
+            i.recent.truncate(MAX_SIDES + 1);
+        });
     }
 
     /// The window is gone. Gives its tabs, which are in no window now.
@@ -506,9 +513,7 @@ impl Windows {
         self.with(|i| {
             i.ready.remove(label);
             i.carried.remove(label);
-            if i.last.as_deref() == Some(label) {
-                i.last = None;
-            }
+            i.recent.retain(|l| l != label);
             let mut tabs: Vec<u32> = i
                 .owners
                 .iter()
@@ -524,13 +529,14 @@ impl Windows {
     }
 
     /// The window for what belongs to no tab, out of the `open` windows: the
-    /// one that the person used last, else the first window, else the side
-    /// window with the lowest number. Only a window whose page listens.
+    /// one that the person used last, else the one used before it and so
+    /// on, else the first window, else the side window with the lowest
+    /// number. Only a window whose page listens.
     pub fn front(&self, open: &[String]) -> Option<String> {
         self.with(|i| {
             let can = |l: &str| open.iter().any(|o| o == l) && i.ready.contains(l);
-            if let Some(last) = i.last.as_deref().filter(|l| can(l)) {
-                return Some(last.to_owned());
+            if let Some(last) = i.recent.iter().find(|l| can(l)) {
+                return Some(last.clone());
             }
             if can(MAIN) {
                 return Some(MAIN.to_owned());
@@ -603,6 +609,17 @@ pub fn emit_tab<S: Serialize + Clone>(app: &AppHandle, tab: u32, event: &str, pa
         || serde_json::to_value(&payload).ok(),
         |label| app.emit_to(label, event, &payload).is_ok(),
     )
+}
+
+/// Sends an event to one window by its label. For the items of one request
+/// that must all reach the same window (`deliver` in `main.rs`).
+pub fn emit_window<S: Serialize + Clone>(
+    app: &AppHandle,
+    label: &str,
+    event: &str,
+    payload: S,
+) -> bool {
+    app.emit_to(label, event, payload).is_ok()
 }
 
 /// Sends an event to the window that the person used last.
@@ -1134,15 +1151,21 @@ mod tests {
         w.ready("side-2");
         w.used("side-2");
         assert_eq!(w.front(&all).as_deref(), Some("side-2"));
-        // Used last, but its page does not listen yet: the first window.
+        // Used last, but its page does not listen yet (a new window that
+        // loads): the window used before it.
         w.used("side-1");
-        assert_eq!(w.front(&all).as_deref(), Some("main"));
+        assert_eq!(w.front(&all).as_deref(), Some("side-2"));
         w.ready("side-1");
         assert_eq!(w.front(&all).as_deref(), Some("side-1"));
-        // Used last, but closed: the first window, and with no first
-        // window the side window with the lowest number.
+        // Used last, but not open: the window used before it.
         assert_eq!(
             w.front(&labels(&["main", "side-2"])).as_deref(),
+            Some("side-2")
+        );
+        // None that was used is open: the first window, and with no first
+        // window the side window with the lowest number.
+        assert_eq!(
+            w.front(&labels(&["main", "side-10"])).as_deref(),
             Some("main")
         );
         assert_eq!(w.front(&labels(&["side-2"])).as_deref(), Some("side-2"));
@@ -1152,6 +1175,67 @@ mod tests {
             Some("side-2")
         );
         assert_eq!(w.front(&[]), None);
+    }
+
+    /// A second start, an Explorer open and the Agent's request open their
+    /// tab in the window used last. When that window closes, the one used
+    /// before it is next, not always the first window.
+    #[test]
+    fn the_window_used_before_is_next_when_the_last_one_closes() {
+        let w = Windows::default();
+        for l in ["main", "side-1", "side-2"] {
+            w.ready(l);
+        }
+        w.used("main");
+        w.used("side-1");
+        w.used("side-2");
+        w.used("side-1");
+        let all = labels(&["main", "side-1", "side-2"]);
+        assert_eq!(w.front(&all).as_deref(), Some("side-1"));
+        w.gone("side-1");
+        assert_eq!(
+            w.front(&labels(&["main", "side-2"])).as_deref(),
+            Some("side-2")
+        );
+        // A closed window leaves the order. The first window can open
+        // again with its old label: it is then a new window that nobody
+        // used yet, and not the one used last.
+        w.ready("side-1");
+        assert_eq!(w.front(&all).as_deref(), Some("side-2"));
+        w.gone("side-1");
+        w.gone("side-2");
+        assert_eq!(w.front(&labels(&["main"])).as_deref(), Some("main"));
+        // A window that comes back to the front is in the order once: many
+        // uses of one window do not push the others out.
+        let w = Windows::default();
+        for l in ["main", "side-1", "side-2"] {
+            w.ready(l);
+        }
+        w.used("side-2");
+        for _ in 0..40 {
+            w.used("side-1");
+        }
+        w.gone("side-1");
+        assert_eq!(
+            w.front(&labels(&["main", "side-2"])).as_deref(),
+            Some("side-2")
+        );
+        // The order has a limit: one label for each window that can be
+        // open. The oldest one leaves.
+        let w = Windows::default();
+        w.ready("old");
+        w.used("old");
+        for n in 0..=MAX_SIDES {
+            w.used(&format!("new-{n}"));
+        }
+        assert_eq!(w.front(&labels(&["old"])), None);
+        let w = Windows::default();
+        w.ready("old");
+        w.used("old");
+        for n in 0..MAX_SIDES {
+            w.used(&format!("new-{n}"));
+        }
+        assert_eq!(w.front(&labels(&["old"])).as_deref(), Some("old"));
     }
 
     fn packed(text: &str) -> String {
@@ -1257,24 +1341,42 @@ mod tests {
             2
         );
         assert_eq!(main.matches("sessions.spawn(").count(), 2);
-        // A tab for the Agent's request is in the window used last.
+        // A tab for the Agent's request is in the window used last. That
+        // window is read once, before anything starts: with no window
+        // whose page listens nothing opens, so no shell runs in a tab that
+        // nobody can see.
         let link = code(include_str!("agent_link.rs"));
-        assert_eq!(link.matches("sessions.spawn(app.clone(),None,").count(), 1);
+        let open = &link[link.find("fnopen_tab(").expect("open")..];
+        let open = &open[..open.find("fnrun_in_tab(").expect("run")];
+        let at = |needle: &str| open.find(needle).unwrap_or_else(|| panic!("{needle}"));
+        let read = "letwindow=crate::windows::front(app).ok_or_else(||NO_WINDOW.to_owned())?;";
+        assert!(at(read) < at("crate::pty::approval_shell_here()"));
+        assert!(at(read) < at("sessions.spawn"));
+        assert_eq!(link.matches("crate::windows::front(app)").count(), 1);
         assert_eq!(
-            link.matches("sessions.spawn_with(app.clone(),None,")
+            link.matches("sessions.spawn(app.clone(),Some(window.as_str()),")
+                .count(),
+            1
+        );
+        assert_eq!(
+            link.matches("sessions.spawn_with(app.clone(),Some(window.as_str()),")
                 .count(),
             1
         );
         assert_eq!(link.matches("sessions.spawn").count(), 2);
+        assert!(!open.contains("None,"));
     }
 
-    /// The two senders of this file name one window each.
+    /// The three senders of this file name one window each.
     #[test]
     fn a_send_from_here_names_its_window() {
         let here = code(include_str!("windows.rs"));
         let to = ["Some(label)=>app.emit", "_to(label,event,payload).is_ok(),"].concat();
         assert_eq!(here.matches(&to).count(), 1);
-        assert_eq!(here.matches(&["emit", "_to("].concat()).count(), 2);
+        assert_eq!(here.matches(&["emit", "_to("].concat()).count(), 3);
+        // The items of one request, to the window that `deliver` read.
+        let one = ["->bool{app.emit", "_to(label,event,payload).is_ok()}"].concat();
+        assert_eq!(here.matches(&one).count(), 1);
         assert!(!here.contains(&["app.em", "it("].concat()));
         // A tab's event: kept while the tab is on its way, else to the
         // tab's window, with one lock from the check to the send.
@@ -1324,14 +1426,18 @@ mod tests {
         assert!(link.contains("crate::windows::emit_tab(app,spawned.id,\"approval-open\","));
         // To the window used last: what belongs to no tab.
         assert!(link.contains("crate::windows::emit_front(app,\"terminal-notice\","));
+        // The items of one request (a tab, the file beside it, a notice)
+        // all go to one window, which `deliver` reads once.
         for name in ["open-tab", "open-doc", "terminal-notice"] {
             assert_eq!(
-                main.matches(&format!("windows::emit_front(app,\"{name}\","))
+                main.matches(&format!("windows::emit_window(app,to,\"{name}\","))
                     .count(),
                 1,
                 "{name}"
             );
         }
+        assert_eq!(main.matches("emit_front(").count(), 0);
+        assert_eq!(main.matches("emit_window(").count(), 3);
         // The ask about unsaved text: to the window that is closing.
         assert_eq!(
             main.matches("app.emit_to(window.label(),\"close-asked\",());")
