@@ -170,6 +170,11 @@ impl Windows {
         })
     }
 
+    /// The window that owns a tab. A closed window owns none (`gone`).
+    pub fn owner(&self, tab: u32) -> Option<String> {
+        self.with(|i| i.owners.get(&tab).cloned())
+    }
+
     /// The window of a tab, when that window is open.
     pub fn of(&self, tab: u32, open: &[String]) -> Option<String> {
         self.with(|i| i.owners.get(&tab).filter(|l| open.contains(l)).cloned())
@@ -208,8 +213,13 @@ pub fn of(app: &AppHandle, tab: u32) -> Option<String> {
 /// Sends an event to the window of a tab, and to no other window. A tab in
 /// no window (its window closed a moment ago) sends nothing. False only
 /// when a send failed.
+///
+/// This runs for each piece of a shell's output, so it makes no list of
+/// the open windows: a closed window owns no tab, and an event for a label
+/// with no window reaches no listener.
 pub fn emit_tab<S: Serialize + Clone>(app: &AppHandle, tab: u32, event: &str, payload: S) -> bool {
-    match of(app, tab) {
+    let owner = app.try_state::<Windows>().and_then(|held| held.owner(tab));
+    match owner {
         Some(label) => app.emit_to(label, event, payload).is_ok(),
         None => true,
     }
@@ -311,8 +321,11 @@ mod tests {
         assert_eq!(w.of(3, &both), None);
         // The window closed: nothing of its tab goes to another window.
         assert_eq!(w.of(2, &labels(&["main"])), None);
+        assert_eq!(w.owner(1).as_deref(), Some("main"));
+        assert_eq!(w.owner(3), None);
         w.forget(1);
         assert_eq!(w.of(1, &both), None);
+        assert_eq!(w.owner(1), None);
         // A move: the tab is in the other window from then on.
         w.own(2, "main");
         assert_eq!(w.of(2, &both).as_deref(), Some("main"));
@@ -328,6 +341,8 @@ mod tests {
         w.ready("side-1");
         w.used("side-1");
         assert_eq!(w.gone("side-1"), vec![3, 5]);
+        assert_eq!(w.owner(3), None);
+        assert_eq!(w.owner(5), None);
         assert_eq!(w.gone("side-1"), Vec::<u32>::new());
         let open = labels(&["main", "side-2"]);
         assert_eq!(w.of(1, &open).as_deref(), Some("main"));
@@ -493,7 +508,17 @@ mod tests {
         assert_eq!(here.matches(&to).count(), 2);
         assert_eq!(here.matches(&["emit", "_to("].concat()).count(), 2);
         assert!(!here.contains(&["app.em", "it("].concat()));
-        assert!(here.contains(&["matchof(app,tab){", &to].concat()));
+        assert!(here.contains(
+            &[
+                "letowner=app.try_state::<Windows>().and_then(|held|held.owner(tab));matchowner{",
+                &to
+            ]
+            .concat()
+        ));
+        // Not once for each piece of output.
+        let body = &here[here.find("pubfnemit_tab<").expect("emit_tab")..];
+        let body = &body[..body.find("pubfnemit_front<").expect("emit_front")];
+        assert!(!body.contains("open(app)") && !body.contains("webview_windows"));
         assert!(here.contains(&["matchfront(app){", &to].concat()));
     }
 
