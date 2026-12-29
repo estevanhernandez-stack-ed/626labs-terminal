@@ -200,12 +200,32 @@
     storageLimit: 32,
   };
   function pictures(term, host) {
-    if (host !== "new" && host !== "unix") return;
+    if (host !== "new" && host !== "unix") return null;
     try {
-      term.loadAddon(new window.ImageAddon.ImageAddon(PICTURES));
+      var addon = new window.ImageAddon.ImageAddon(PICTURES);
+      term.loadAddon(addon);
+      return addon;
     } catch (e) {
       /* text only */
+      return null;
     }
+  }
+
+  // On air a tab shows no picture: a mask cannot judge pixels. Rust drops a
+  // new picture before it comes here (broadcast/stream.rs). The ones a tab
+  // drew before the mode turned on go here: once now, and once after the
+  // output that still waits to be written.
+  function clearPictures(tab) {
+    if (!tab.pictures) return;
+    var clear = function () {
+      try {
+        tab.pictures.reset();
+      } catch (e) {
+        /* nothing was drawn */
+      }
+    };
+    clear();
+    tab.term.write("", clear);
   }
 
   // The console host of the tab decides how a width is counted (host.rs).
@@ -597,9 +617,11 @@
     if (view.notice) showNotice(view.notice);
     if (was === broadcast.on) return;
     // What already shows is drawn again, masked or not. The output that is
-    // on screen stays as it was drawn; new output follows the mode.
+    // on screen stays as it was drawn; new output follows the mode. A
+    // picture does not stay: going on air clears every tab's pictures.
     tabs.forEach(function (tab) {
       if (tab.closed) return;
+      if (broadcast.on) clearPictures(tab);
       fontFor(tab);
       if (tab.folder !== undefined) shownFolder(tab);
       if (tab.rawTitle !== undefined) retitle(tab);
@@ -863,7 +885,7 @@
     if (adopt !== null) {
       tab.id = adopt;
       widthsFor(term, opts.host);
-      pictures(term, opts.host);
+      tab.pictures = pictures(term, opts.host);
       tab.hostWord = opts.host;
       // Before the output that waited is written.
       if (opts.nonce) watchResult(tab, opts.nonce);
@@ -894,7 +916,7 @@
         tab.id = res.id;
         // Before the output that waited is written.
         widthsFor(term, res.host);
-        pictures(term, res.host);
+        tab.pictures = pictures(term, res.host);
         tab.hostWord = res.host;
         showFolder(tab, res.folder);
         pending = pending.filter(function (p) {

@@ -298,6 +298,17 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_reaches_the_window_only_with_the_mode_off() {
+        let sixel = "\u{1b}Pq\"1;1;6;6#0;2;100;0;0#0~~~~~~\u{1b}\\";
+        let inline = "\u{1b}]1337;File=inline=1;size=4:AAAA\u{7}";
+        let text = format!("one {sixel}two {inline}three\r\n");
+        let mode = Broadcast::default();
+        assert_eq!(through(text.as_bytes(), &mode), text);
+        mode.set_on(true);
+        assert_eq!(through(text.as_bytes(), &mode), "one two three\r\n");
+    }
+
+    #[test]
     fn a_toggle_applies_to_the_next_chunk() {
         let mode = Broadcast::default();
         let (tx, rx) = channel();
