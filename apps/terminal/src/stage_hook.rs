@@ -226,16 +226,21 @@ pub fn write_drop(
     Ok(done)
 }
 
-/// Reads at most [`MAX_STDIN`] bytes. `None` when the input is larger.
-fn read_capped(input: impl Read) -> Option<Vec<u8>> {
+/// Reads at most [`MAX_STDIN`] bytes. `None` when the input is larger. It
+/// reads to the end in both cases and keeps nothing past the cap: Claude
+/// Code writes the whole input, and a pipe that closes early is an error on
+/// its side.
+fn read_capped(mut input: impl Read) -> Option<Vec<u8>> {
     let mut buf = Vec::new();
-    input.take(MAX_STDIN + 1).read_to_end(&mut buf).ok()?;
+    let read = (&mut input).take(MAX_STDIN + 1).read_to_end(&mut buf);
+    let _ = std::io::copy(&mut input, &mut std::io::sink());
+    read.ok()?;
     (buf.len() as u64 <= MAX_STDIN).then_some(buf)
 }
 
-/// One hook run with its inputs passed in. The order: the tab and the token,
-/// the profile folder, the stored mode, stdin, the drop, the write. A step
-/// that fails ends it with nothing written.
+/// One hook run with its inputs passed in. The order: stdin (read to its end
+/// in every case), the tab and the token, the profile folder, the stored
+/// mode, the drop, the write. A step that fails ends it with nothing written.
 fn handle(
     tab: Option<&str>,
     token: Option<&str>,
@@ -244,6 +249,7 @@ fn handle(
     now_ms: u128,
     random: [u8; 4],
 ) -> Option<PathBuf> {
+    let input = read_capped(stdin);
     let tab = parse_tab(tab?)?;
     let token = token.filter(|t| token_shape(t))?;
     let profile = profile?;
@@ -252,7 +258,7 @@ fn handle(
     if !stored.on() {
         return None;
     }
-    let input = read_capped(stdin)?;
+    let input = input?;
     let drop = drop_for(&input, tab, token, &Aliases::new(stored.aliases()))?;
     let inbox = stage_dir::make(profile, &INBOX).ok()?;
     write_drop(&inbox, &drop, now_ms, random).ok()
@@ -611,6 +617,29 @@ mod tests {
         assert_eq!(read_capped(&at[..]).map(|b| b.len()), Some(at.len()));
         let over = vec![b'x'; MAX_STDIN as usize + 1];
         assert_eq!(read_capped(&over[..]), None);
+    }
+
+    /// Claude Code writes the whole input. The hook takes all of it in every
+    /// case, so the writer never meets a closed pipe: over the cap, off air,
+    /// and with no tab or token.
+    #[test]
+    fn stdin_is_read_to_its_end_in_every_case() {
+        let big = vec![b'x'; 3 * MAX_STDIN as usize];
+        let mut left = &big[..];
+        assert_eq!(read_capped(&mut left), None);
+        assert!(left.is_empty());
+
+        let token = "0".repeat(64);
+        let dir = temp("drain");
+        // No broadcast.json: the mode is off.
+        for (tab, token) in [(Some("7"), Some(&token[..])), (None, None)] {
+            let mut left = &big[..];
+            let wrote = handle(tab, token, Some(&dir), &mut left, 1, [0; 4]);
+            assert_eq!(wrote, None);
+            assert!(left.is_empty());
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1047,9 +1047,10 @@ mod tests {
             );
             let get = |name: &str| cmd.get_env(name).and_then(|v| v.to_str());
             assert!(get("LABS_STAGE_TOKEN").is_some_and(|t| stage.tokens.check(7, t)));
-            assert!(
-                get("LABS_STAGE_SETTINGS").is_some_and(|p| Path::new(p).ends_with("hooks.json"))
-            );
+            assert!(get("LABS_STAGE_SETTINGS").is_some_and(|p| {
+                let name = Path::new(p).file_name().and_then(|n| n.to_str());
+                name.is_some_and(|n| n.starts_with("hooks-") && n.ends_with(".json"))
+            }));
         }
         let _ = std::fs::remove_dir_all(&profile);
     }

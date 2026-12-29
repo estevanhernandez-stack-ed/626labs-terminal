@@ -6,9 +6,12 @@
 //! (`LABS_STAGE_TOKEN`). The app never logs it, writes it to no file and
 //! sends it to no page.
 //!
-//! The settings file is `.626labs\terminal\stage\hooks.json`. A person gives
-//! it to Claude Code by hand (`claude --settings $env:LABS_STAGE_SETTINGS`);
-//! no code starts `claude`.
+//! The settings file is `.626labs\terminal\stage\hooks-<8 hex>.json`. The
+//! hex is a hash of this program's path, so each copy of the program (the
+//! installed one, a build from source) has its own file, and one copy never
+//! points the other's tabs at itself. A person gives the file to Claude Code
+//! by hand (`claude --settings $env:LABS_STAGE_SETTINGS`); no code starts
+//! `claude`.
 
 use crate::broadcast::stage_dir;
 use serde::Serialize;
@@ -21,7 +24,16 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 pub const TOKEN_VAR: &str = "LABS_STAGE_TOKEN";
 /// The environment variable that names the settings file.
 pub const SETTINGS_VAR: &str = "LABS_STAGE_SETTINGS";
-pub const SETTINGS_FILE: &str = "hooks.json";
+
+/// The settings file's name for the program at `exe`: `hooks-<8 hex>.json`.
+/// The hex is the 32-bit FNV-1a hash of the path's bytes, the same in every
+/// version of the program.
+pub fn settings_file(exe: &str) -> String {
+    let hash = exe.bytes().fold(0x811c_9dc5_u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    });
+    format!("hooks-{hash:08x}.json")
+}
 
 /// The token of each tab that has a shell. In memory only.
 #[derive(Default)]
@@ -126,8 +138,9 @@ pub fn save_settings(profile: &Path, exe: &Path) -> std::io::Result<PathBuf> {
     let exe = exe.to_str().ok_or_else(stage_dir::refused)?;
     let bytes = settings_json(exe)?;
     let folder = stage_dir::make(profile, &stage_dir::FOLDER)?;
-    let file = folder.join(SETTINGS_FILE);
-    let temp = folder.join(format!("{SETTINGS_FILE}.{}.626tmp", std::process::id()));
+    let name = settings_file(exe);
+    let file = folder.join(&name);
+    let temp = folder.join(format!("{name}.{}.626tmp", std::process::id()));
     stage_dir::put(&file, &temp, &bytes)?;
     Ok(file)
 }
@@ -265,7 +278,7 @@ mod tests {
         let folder = stage_dir::FOLDER
             .iter()
             .fold(profile.clone(), |p, part| p.join(part));
-        let file = folder.join(SETTINGS_FILE);
+        let file = folder.join(settings_file(exe.to_str().unwrap()));
         assert_eq!(
             std::fs::read(&file).unwrap(),
             settings_json(exe.to_str().unwrap()).unwrap()
@@ -280,14 +293,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&profile);
     }
 
+    /// Each copy of the program has its own settings file, with a name that
+    /// holds no part of the path.
+    #[test]
+    fn the_settings_file_is_named_from_a_hash_of_the_program_s_path() {
+        // FNV-1a, 32 bits: the published values for "" and "a".
+        assert_eq!(settings_file(""), "hooks-811c9dc5.json");
+        assert_eq!(settings_file("a"), "hooks-e40c292c.json");
+        let installed = settings_file("C:\\one\\terminal.exe");
+        let built = settings_file("C:\\two\\terminal.exe");
+        assert_ne!(installed, built);
+        for name in [installed, built] {
+            assert_eq!(name.len(), "hooks-00000000.json".len());
+            assert!(!name.contains("one") && !name.contains("two") && !name.contains("terminal"));
+        }
+    }
+
     /// With no file, a tab has its token and no path.
     #[test]
     fn a_failed_write_gives_a_tab_no_path() {
         let profile = temp("refused");
         // A folder where the file goes.
+        let exe = profile.join("terminal.exe");
         let at = stage_dir::make(&profile, &stage_dir::FOLDER)
             .unwrap()
-            .join(SETTINGS_FILE);
+            .join(settings_file(exe.to_str().unwrap()));
         std::fs::create_dir(&at).unwrap();
         let stage = Stage::default();
         stage.start(Some(&profile), Some(&profile.join("terminal.exe")));
