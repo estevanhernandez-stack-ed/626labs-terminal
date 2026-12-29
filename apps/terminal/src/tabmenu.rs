@@ -105,16 +105,18 @@ mod tests {
             "{label:\"Selectall\",key:\"\",enabled:true,run:function(){term.selectAll();},}",
             "{label:\"Clear\",key:\"\",enabled:term.buffer.active.type!==\"alternate\",run:function(){term.clear();},}",
             "{label:\"Role:\"+window.Stage.roleName(tab),key:\"\",enabled:true,run:function(){roleMenu(tab,x,y);},}",
+            "{label:\"Newwindow\",key:window.Keys.hint(\"window\"),enabled:true,run:newWindow,}",
             // The second menu: the list's roles, then the way back to none.
             "varitems=window.Stage.roles().map(function(role){return{label:role.name,key:tab.role===role.id?\"On\":\"\",enabled:true,run:function(){showNotice(window.Stage.cast(tab,role.id));},};});",
             "items.push({label:\"Norole\",key:tab.role?\"\":\"On\",enabled:true,run:function(){showNotice(window.Stage.cast(tab,null));},});",
         ] {
             assert!(js.contains(item), "{item}");
         }
-        // Copy, Paste, Select all, Clear, Role, and "No role" of the second
-        // menu. The broadcast item's label is one of two fixed texts.
-        assert_eq!(js.matches("label:\"").count(), 6);
-        assert_eq!(js.matches("label:").count(), 8);
+        // Copy, Paste, Select all, Clear, Role, New window, and "No role" of
+        // the second menu. The broadcast item's label is one of two fixed
+        // texts.
+        assert_eq!(js.matches("label:\"").count(), 7);
+        assert_eq!(js.matches("label:").count(), 9);
         // A role is set in one place, with a value of the list or null.
         assert_eq!(js.matches("window.Stage.cast(").count(), 2);
         assert_eq!(js.matches("roleMenu(").count(), 2);

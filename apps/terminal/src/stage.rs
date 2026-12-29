@@ -366,9 +366,11 @@ mod tests {
         // prints nothing and emits its two events.
         assert_eq!(pty.matches("&set").count(), 1);
         assert!(!pty.contains("print") && !pty.contains("dbg!"));
-        assert_eq!(pty.matches("emit(").count(), 2);
-        assert!(pty.contains("emit(\"pty-exit\",Exited{id})"));
-        assert!(pty.contains("emit(\"pty-output\",Output{id,data})"));
+        // Both go to the window of the tab, and to no other (`windows.rs`).
+        assert_eq!(pty.matches("emit(").count(), 0);
+        assert_eq!(pty.matches("emit_tab(").count(), 2);
+        assert!(pty.contains("emit_tab(&watcher,id,\"pty-exit\",Exited{id})"));
+        assert!(pty.contains("emit_tab(&app,id,\"pty-output\",Output{id,data})"));
         for (name, src) in [
             ("main.rs", include_str!("main.rs")),
             ("agent_link.rs", include_str!("agent_link.rs")),

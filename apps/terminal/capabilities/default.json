@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The terminal window. Core defaults only: events for shell output, and the app's own pty commands.",
-  "windows": ["main"],
+  "description": "The terminal's windows: the first one and the side windows that the person opens. Core defaults only: events for shell output, and the app's own pty commands.",
+  "windows": ["main", "side-*"],
   "permissions": ["core:default"]
 }

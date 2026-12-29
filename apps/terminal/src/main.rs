@@ -56,6 +56,7 @@ mod title;
 mod vendor;
 mod web;
 mod width;
+mod windows;
 
 use pty::{Sessions, ShellInfo, Spawned};
 use serde::Serialize;
@@ -148,13 +149,13 @@ impl UiGate {
 fn emit_held(app: &tauri::AppHandle, item: Held) {
     match item {
         Held::OpenTab(folder) => {
-            let _ = app.emit("open-tab", OpenTab { folder });
+            windows::emit_front(app, "open-tab", OpenTab { folder });
         }
         Held::OpenDoc(asked) => {
-            let _ = app.emit("open-doc", asked);
+            windows::emit_front(app, "open-doc", asked);
         }
         Held::Notice(message) => {
-            let _ = app.emit("terminal-notice", Notice { message });
+            windows::emit_front(app, "terminal-notice", Notice { message });
         }
     }
 }
@@ -182,9 +183,11 @@ fn start_link_once(app: &tauri::AppHandle) {
     }
 }
 
-/// The window calls this once, after every `listen` is registered.
+/// A window calls this once, after every `listen` is registered. From
+/// then on it can get what belongs to no tab (`windows.rs`).
 #[tauri::command]
-fn ui_ready(app: tauri::AppHandle) {
+fn ui_ready(app: tauri::AppHandle, window: tauri::WebviewWindow) {
+    app.state::<windows::Windows>().ready(window.label());
     let held = app.state::<UiGate>().mark_ready();
     for item in held {
         emit_held(&app, item);
@@ -262,15 +265,25 @@ fn open_addresses<S: AsRef<str>>(app: &tauri::AppHandle, addresses: &[S]) {
     if addresses.is_empty() {
         return;
     }
-    front::bring(app, false);
+    front::bring(app, None, false);
     for item in held_for_opens(addresses) {
         deliver(app, item);
     }
 }
 
+/// What a window starts with. The launch belongs to the first window, once:
+/// a side window, and a first window that was opened again, start with one
+/// plain tab.
 #[cfg(not(target_os = "macos"))]
 #[tauri::command]
-fn startup_info(startup: State<'_, Startup>) -> Startup {
+fn startup_info(
+    window: tauri::WebviewWindow,
+    held: State<'_, windows::Windows>,
+    startup: State<'_, Startup>,
+) -> Startup {
+    if !held.takes_launch(window.label()) {
+        return Startup::default();
+    }
     startup.inner().clone()
 }
 
@@ -278,7 +291,15 @@ fn startup_info(startup: State<'_, Startup>) -> Startup {
 /// came before the window, and its first folder is the first tab's.
 #[cfg(target_os = "macos")]
 #[tauri::command]
-fn startup_info(startup: State<'_, Startup>, gate: State<'_, UiGate>) -> Startup {
+fn startup_info(
+    window: tauri::WebviewWindow,
+    held: State<'_, windows::Windows>,
+    startup: State<'_, Startup>,
+    gate: State<'_, UiGate>,
+) -> Startup {
+    if !held.takes_launch(window.label()) {
+        return Startup::default();
+    }
     let launch = startup.inner().clone();
     if launch.folder.is_some() || launch.doc.is_some() || launch.message.is_some() {
         return launch;
@@ -498,6 +519,7 @@ const NO_SHELL: &str = "No shell was found.";
 #[tauri::command]
 fn tab_resume(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     sessions: State<'_, Sessions>,
     resumes: State<'_, resume::Resumes>,
     id: String,
@@ -512,6 +534,7 @@ fn tab_resume(
         let shell = pty::approval_shell_here().ok_or(NO_SHELL.to_owned())?;
         let spawned = sessions.spawn(
             app.clone(),
+            Some(window.label()),
             Some(folder.to_string_lossy().into_owned()),
             Some(shell.to_owned()),
             &pty::approval_args(shell),
@@ -580,28 +603,35 @@ fn tab_attention(
 /// The last tab closed. A tab with unsaved text asks before it closes, so
 /// nothing is unsaved here.
 #[tauri::command]
-fn close_window(window: tauri::WebviewWindow, closing: State<'_, edit::Closing>) {
-    closing.decided(true);
+fn close_window(window: tauri::WebviewWindow, closing: State<'_, edit::Closings>) {
+    closing.of(window.label()).decided(true);
     let _ = window.close();
+}
+
+/// One more window, for the person's key or menu item (`front.rs`). Not on
+/// the main thread: making a window there hangs on Windows.
+#[tauri::command(async)]
+fn window_new(app: tauri::AppHandle) -> Result<(), String> {
+    front::open_more(&app).map(|_| ())
 }
 
 /// The window says that a tab's editor has unsaved text, or that none has.
 /// The window's close button asks first while one has (see `edit::on_close`).
 #[tauri::command]
-fn doc_unsaved(closing: State<'_, edit::Closing>, unsaved: bool) {
-    closing.set_unsaved(unsaved);
+fn doc_unsaved(window: tauri::WebviewWindow, closing: State<'_, edit::Closings>, unsaved: bool) {
+    closing.of(window.label()).set_unsaved(unsaved);
 }
 
 /// The window shows the ask about unsaved text.
 #[tauri::command]
-fn close_seen(closing: State<'_, edit::Closing>) {
-    closing.seen();
+fn close_seen(window: tauri::WebviewWindow, closing: State<'_, edit::Closings>) {
+    closing.of(window.label()).seen();
 }
 
 /// The person answered the ask about unsaved text: close, or stay.
 #[tauri::command]
-fn close_decided(window: tauri::WebviewWindow, closing: State<'_, edit::Closing>, close: bool) {
-    closing.decided(close);
+fn close_decided(window: tauri::WebviewWindow, closing: State<'_, edit::Closings>, close: bool) {
+    closing.of(window.label()).decided(close);
     if close {
         let _ = window.close();
     }
@@ -641,14 +671,17 @@ fn doc_edit_both(mine: String, theirs: String) -> Result<String, String> {
 #[tauri::command]
 fn pty_spawn(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     sessions: State<'_, Sessions>,
     folder: Option<String>,
     shell: Option<String>,
     cols: Option<u16>,
     rows: Option<u16>,
 ) -> Result<Spawned, String> {
+    // The tab is in the window whose page asked.
     sessions.spawn(
-        app,
+        app.clone(),
+        Some(window.label()),
         folder,
         shell,
         &[],
@@ -773,14 +806,20 @@ fn pty_kill(
     approvals: State<'_, approval::Approvals>,
     id: u32,
 ) {
+    end_tab(&app, &sessions, &approvals, id);
+}
+
+/// A tab closed, or its window did: its shell ends, it is in no window,
+/// and a proposal that waited on it can no longer run.
+fn end_tab(app: &tauri::AppHandle, sessions: &Sessions, approvals: &approval::Approvals, id: u32) {
     sessions.kill(id);
-    // A proposal waiting on this tab can no longer run.
+    app.state::<windows::Windows>().forget(id);
     let changed = approvals
         .0
         .lock()
         .map(|mut m| m.on_tab_closed(id))
         .unwrap_or_default();
-    agent_link::emit_states(&app, &changed);
+    agent_link::emit_states(app, &changed);
 }
 
 /// The person's answer to an approval bar. The decision logic is in
@@ -962,7 +1001,7 @@ fn main() {
         // only asks for attention, `front.rs`); with --dir it opens a tab
         // there and with --md a file in the panel, after the same checks.
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
-            front::bring(app, false);
+            front::bring(app, None, false);
             let args: Vec<String> = argv.into_iter().skip(1).collect();
             for item in held_from(startup_from(&args, Some(&cwd))) {
                 deliver(app, item);
@@ -973,7 +1012,8 @@ fn main() {
         .manage(agent_link::LinkState::default())
         .manage(approval::Approvals::default())
         .manage(UiGate::default())
-        .manage(edit::Closing::default())
+        .manage(edit::Closings::default())
+        .manage(windows::Windows::default())
         .manage(stage_inbox::Inbox::default())
         .manage(if connected::here() {
             resume::Resumes::open()
@@ -1084,19 +1124,38 @@ fn main() {
             tab_progress,
             close_window,
             close_seen,
-            close_decided
+            close_decided,
+            window_new
         ])
         .on_window_event(|window, event| match event {
-            // Unsaved text in an editor: the close is held and the window
-            // asks the person.
+            // Unsaved text in an editor of this window: the close is held
+            // and this window asks the person.
             tauri::WindowEvent::CloseRequested { api, .. } => {
-                if window.app_handle().state::<edit::Closing>().hold() {
+                let app = window.app_handle();
+                if app.state::<edit::Closings>().of(window.label()).hold() {
                     api.prevent_close();
-                    let _ = window.emit("close-asked", ());
+                    let _ = app.emit_to(window.label(), "close-asked", ());
                 }
             }
+            // The person is in this window: it gets what belongs to no tab.
+            tauri::WindowEvent::Focused(true) => {
+                let app = window.app_handle();
+                app.state::<windows::Windows>().used(window.label());
+            }
+            // The window's own tabs end with it. Another window's tabs go
+            // on, and the app ends with its last window.
             tauri::WindowEvent::Destroyed => {
-                window.app_handle().state::<Sessions>().kill_all();
+                let app = window.app_handle();
+                let tabs = app.state::<windows::Windows>().gone(window.label());
+                for tab in tabs {
+                    end_tab(
+                        app,
+                        &app.state::<Sessions>(),
+                        &app.state::<approval::Approvals>(),
+                        tab,
+                    );
+                }
+                app.state::<edit::Closings>().gone(window.label());
             }
             _ => {}
         })

@@ -254,8 +254,23 @@ impl Machine {
 
     /// True while any proposal waits for the person's answer. The window
     /// stays above other windows while this holds, so the bar is seen.
+    #[cfg(test)]
     pub fn any_waiting(&self) -> bool {
-        self.entries.values().any(|e| e.state == State::Proposed)
+        !self.waiting_tabs().is_empty()
+    }
+
+    /// The tabs with a proposal that waits for the person's answer. The
+    /// window of such a tab stays above other windows, so the bar is seen.
+    pub fn waiting_tabs(&self) -> Vec<u32> {
+        let mut tabs: Vec<u32> = self
+            .entries
+            .values()
+            .filter(|e| e.state == State::Proposed)
+            .filter_map(|e| e.tab)
+            .collect();
+        tabs.sort_unstable();
+        tabs.dedup();
+        tabs
     }
 
     fn open_count(&self) -> usize {

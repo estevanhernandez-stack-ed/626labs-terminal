@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 #[cfg(unix)]
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
 #[derive(Clone, Serialize)]
 struct Exited {
@@ -544,16 +544,18 @@ fn end_tabs(tabs: impl IntoIterator<Item = Tab>) {
 
 impl Sessions {
     /// `args` never comes from the window or the pipe: see `shell_command`.
+    #[allow(clippy::too_many_arguments)]
     pub fn spawn(
         &self,
         app: AppHandle,
+        owner: Option<&str>,
         folder: Option<String>,
         shell: Option<String>,
         args: &[OsString],
         cols: u16,
         rows: u16,
     ) -> Result<Spawned, String> {
-        self.spawn_env(app, folder, shell, args, &[], false, cols, rows)
+        self.spawn_env(app, owner, folder, shell, args, &[], false, cols, rows)
     }
 
     /// [`Sessions::spawn`] for a tab that may report its result: `init` is
@@ -564,6 +566,7 @@ impl Sessions {
     pub fn spawn_with(
         &self,
         app: AppHandle,
+        owner: Option<&str>,
         folder: Option<String>,
         shell: Option<String>,
         args: &[OsString],
@@ -573,7 +576,7 @@ impl Sessions {
     ) -> Result<Spawned, String> {
         let env = init.as_ref().map(|i| i.env.as_slice()).unwrap_or(&[]);
         let has_init = init.is_some();
-        let spawned = self.spawn_env(app, folder, shell, args, env, has_init, cols, rows)?;
+        let spawned = self.spawn_env(app, owner, folder, shell, args, env, has_init, cols, rows)?;
         if let (Some(init), Ok(mut inits)) = (init, self.inits.lock()) {
             inits.insert(spawned.id, init.dir);
         }
@@ -584,6 +587,9 @@ impl Sessions {
     fn spawn_env(
         &self,
         app: AppHandle,
+        // The label of the tab's window: the one whose page asked. With
+        // none it is the window that the person used last.
+        owner: Option<&str>,
         folder: Option<String>,
         shell: Option<String>,
         args: &[OsString],
@@ -613,6 +619,15 @@ impl Sessions {
             *next += 1;
             *next
         };
+        // The tab's window, before its shell can print (`windows.rs`).
+        if let Some(held) = app.try_state::<crate::windows::Windows>() {
+            let label = owner
+                .map(str::to_owned)
+                .or_else(|| crate::windows::front(&app));
+            if let Some(label) = label {
+                held.own(id, &label);
+            }
+        }
         let mut set = crate::mdv::env_here(id);
         set.extend_from_slice(env);
         // The stage hook's token, and its settings file (`stage.rs`).
@@ -677,7 +692,7 @@ impl Sessions {
                         #[cfg(unix)]
                         sessions.forget_init(id);
                         sessions.stage.tokens.forget(id);
-                        let _ = watcher.emit("pty-exit", Exited { id });
+                        crate::windows::emit_tab(&watcher, id, "pty-exit", Exited { id });
                         break;
                     }
                 }
@@ -690,7 +705,7 @@ impl Sessions {
         std::thread::spawn(move || read_chunks(reader, tx));
         std::thread::spawn(move || {
             crate::broadcast::pump(rx, mode, crate::broadcast::stream::Filter::new, |data| {
-                app.emit("pty-output", Output { id, data }).is_ok()
+                crate::windows::emit_tab(&app, id, "pty-output", Output { id, data })
             });
         });
         Ok(Spawned {
@@ -1084,7 +1099,7 @@ mod tests {
         let source = source.split("mod tests {").next().unwrap();
         let packed: String = source.split_whitespace().collect();
         for once in [
-            "sessions.stage.tokens.forget(id);let_=watcher.emit(\"pty-exit\",Exited{id});",
+            "sessions.stage.tokens.forget(id);crate::windows::emit_tab(&watcher,id,\"pty-exit\",Exited{id});",
             "spawn_command(cmd).map_err(|e|{self.stage.tokens.forget(id);e.to_string()})?;",
         ] {
             assert_eq!(packed.matches(once).count(), 1, "{once}");

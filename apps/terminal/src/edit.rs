@@ -425,6 +425,26 @@ impl Closing {
     }
 }
 
+/// The close state of each window, by the window's label. A window with
+/// unsaved text asks before it closes, and another window's text does not
+/// hold it.
+#[derive(Default)]
+pub struct Closings(Mutex<std::collections::HashMap<String, std::sync::Arc<Closing>>>);
+
+impl Closings {
+    /// The state of this window.
+    pub fn of(&self, label: &str) -> std::sync::Arc<Closing> {
+        let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        all.entry(label.to_owned()).or_default().clone()
+    }
+
+    /// The window is gone.
+    pub fn gone(&self, label: &str) {
+        let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        all.remove(label);
+    }
+}
+
 #[cfg(all(test, windows))]
 mod tests;
 

@@ -163,8 +163,9 @@ fn one_key_turns_the_stage_off_and_on_and_no_shell_gets_it() {
     }
     let main = page();
     // A window action: the shell does not get the key.
-    assert!(main
-        .contains("varTAB_ACTIONS=[\"new\",\"close\",\"next\",\"prev\",\"broadcast\",\"stage\"];"));
+    assert!(main.contains(
+        "varTAB_ACTIONS=[\"new\",\"close\",\"next\",\"prev\",\"broadcast\",\"stage\",\"window\"];"
+    ));
     assert!(main.contains("elseif(which===\"stage\")flipStage();"));
     assert!(main.contains("functionflipStage(){showNotice(window.Stage.flip());}"));
     // The tab menu stays as short as it was: the key is the one way.

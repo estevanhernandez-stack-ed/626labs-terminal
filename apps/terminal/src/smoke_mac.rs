@@ -357,6 +357,7 @@ pub fn smoke_result_tab(
     keep_page_running(&app);
     let spawned = app.state::<Sessions>().spawn_with(
         app.clone(),
+        None,
         Some(folder.to_string_lossy().into_owned()),
         Some(shell.to_owned()),
         &args,

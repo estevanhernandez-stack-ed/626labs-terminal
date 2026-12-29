@@ -110,7 +110,8 @@ fn run(app: AppHandle, state: LinkState) {
 }
 
 fn notice(app: &AppHandle, message: &str) {
-    let _ = app.emit(
+    crate::windows::emit_front(
+        app,
         "terminal-notice",
         Notice {
             message: message.to_owned(),
@@ -141,9 +142,9 @@ fn keep_on_top_while_waiting(app: &AppHandle) {
         .state::<Approvals>()
         .0
         .lock()
-        .map(|m| m.any_waiting())
-        .unwrap_or(false);
-    crate::front::keep_on_top(app, waiting);
+        .map(|m| m.waiting_tabs())
+        .unwrap_or_default();
+    crate::front::keep_on_top(app, &waiting);
 }
 
 /// Emits a state event for every id; used by the expiry tick and tab closes.
@@ -156,8 +157,8 @@ pub fn emit_states(app: &AppHandle, ids: &[String]) {
 /// Brings the window to the front for a request: restores it when
 /// minimized, and lifts it above other windows for a moment. On air it only
 /// asks for attention (`front.rs`).
-fn show_window(app: &AppHandle) {
-    crate::front::bring(app, true);
+fn show_window(app: &AppHandle, tab: Option<u32>) {
+    crate::front::bring(app, tab, true);
 }
 
 /// Why `open_tab` had no shell. It never goes to the Agent: a deny carries no
@@ -219,6 +220,7 @@ fn open_tab(app: &AppHandle, id: &str, folder: &std::path::Path) -> Result<u32, 
     #[cfg(windows)]
     let spawned = sessions.spawn(
         app.clone(),
+        None,
         Some(folder.to_string_lossy().into_owned()),
         Some(shell.to_owned()),
         &args,
@@ -228,6 +230,7 @@ fn open_tab(app: &AppHandle, id: &str, folder: &std::path::Path) -> Result<u32, 
     #[cfg(unix)]
     let spawned = sessions.spawn_with(
         app.clone(),
+        None,
         Some(folder.to_string_lossy().into_owned()),
         Some(shell.to_owned()),
         &args,
@@ -245,7 +248,10 @@ fn open_tab(app: &AppHandle, id: &str, folder: &std::path::Path) -> Result<u32, 
         m.view(id)
     };
     if let Some(bar) = view {
-        let _ = app.emit(
+        // To the window that got the tab, and to no other.
+        crate::windows::emit_tab(
+            app,
+            spawned.id,
             "approval-open",
             OpenBar {
                 bar: app.state::<crate::broadcast::Broadcast>().bar(bar),
@@ -256,7 +262,7 @@ fn open_tab(app: &AppHandle, id: &str, folder: &std::path::Path) -> Result<u32, 
             },
         );
     }
-    show_window(app);
+    show_window(app, Some(spawned.id));
     keep_on_top_while_waiting(app);
     Ok(spawned.id)
 }
@@ -407,7 +413,7 @@ fn handle(app: &AppHandle, link: &LinkState, msg: Message) {
             // opens no tab. Nothing is typed into the new tab.
             let item = crate::held_for_folder(&folder);
             if matches!(item, crate::Held::OpenTab(_)) {
-                show_window(app);
+                show_window(app, None);
             }
             crate::deliver(app, item);
         }

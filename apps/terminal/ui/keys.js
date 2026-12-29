@@ -19,6 +19,7 @@
       panel: "Ctrl+Shift+M",
       broadcast: "Ctrl+Shift+B",
       stage: "Ctrl+Shift+S",
+      window: "Ctrl+Shift+N",
       save: "Ctrl+S",
       back: "Alt+Left",
       forward: "Alt+Right",
@@ -30,6 +31,7 @@
       panel: "Cmd+Shift+M",
       broadcast: "Cmd+Shift+B",
       stage: "Cmd+Shift+S",
+      window: "Cmd+N",
       save: "Cmd+S",
       back: "Cmd+[",
       forward: "Cmd+]",
@@ -50,6 +52,7 @@
     if (e.ctrlKey && !e.altKey) {
       if (e.shiftKey && k === "t") return "new";
       if (e.shiftKey && k === "w") return "close";
+      if (e.shiftKey && k === "n" && !e.metaKey) return "window";
       if (e.key === "Tab") return e.shiftKey ? "prev" : "next";
       if (!e.metaKey) {
         if (k === "c") return e.shiftKey ? "copy" : "copy-or-interrupt";
@@ -85,6 +88,7 @@
       return null;
     }
     if (k === "t") return "new";
+    if (k === "n") return "window";
     if (k === "w") return "close";
     if (k === "c") return "copy";
     if (k === "v") return "paste";

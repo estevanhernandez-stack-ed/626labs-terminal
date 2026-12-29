@@ -2,7 +2,13 @@
   "use strict";
   var tauri = window.__TAURI__;
   var invoke = tauri.core.invoke;
-  var listen = tauri.event.listen;
+  // A page hears its own window only. An event for a tab goes to the window
+  // that holds the tab (windows.rs); a listener with no target would hear
+  // every window's events. What is sent to all windows still comes.
+  var HERE = tauri.webviewWindow.getCurrentWebviewWindow().label;
+  function listen(name, fn) {
+    return tauri.event.listen(name, fn, { target: HERE });
+  }
 
   var tabs = [];
   var active = null;
@@ -542,7 +548,7 @@
   }
 
   // The actions of the window that a shell must not get (keys.js).
-  var TAB_ACTIONS = ["new", "close", "next", "prev", "broadcast", "stage"];
+  var TAB_ACTIONS = ["new", "close", "next", "prev", "broadcast", "stage", "window"];
 
   // Copies the selected text of a tab. xterm answers the page's own copy
   // event with its selection; the clipboard call is for a web view that
@@ -682,6 +688,12 @@
           },
         },
         {
+          label: "New window",
+          key: window.Keys.hint("window"),
+          enabled: true,
+          run: newWindow,
+        },
+        {
           label: "Clear",
           key: "",
           enabled: term.buffer.active.type !== "alternate",
@@ -704,6 +716,15 @@
     else if (which === "prev") step(-1);
     else if (which === "broadcast") setBroadcast(!broadcast.on);
     else if (which === "stage") flipStage();
+    else if (which === "window") newWindow();
+  }
+
+  // One more window, with one plain tab (front.rs). Rust says why when
+  // none opens.
+  function newWindow() {
+    invoke("window_new").then(null, function (err) {
+      showNotice(String(err));
+    });
   }
 
   // The Stage or the tab as it is (stage.js). Its words are fixed.
