@@ -699,6 +699,34 @@ fn the_name_of_a_new_speaker_shows_large_for_5_s() {
     assert!(css.contains(".stage-name{transition:font-size900msease;}"));
 }
 
+/// The newest card gets the room first. An older card shows only while the
+/// newest text is whole with it on the Stage, so a small window cannot leave
+/// the newest message one line.
+#[test]
+fn the_newest_card_gets_the_room_before_an_older_card() {
+    let js = packed(STAGE);
+    assert!(js.contains("functioncut(c){returnc.textEl.scrollHeight>c.bodyEl.clientHeight+1;}"));
+    // Every paint starts with all cards in, then the oldest goes first while
+    // the newest text is cut. Only then is the text long.
+    assert!(js.contains(
+        "functionfit(s){varnewest=s.cards.length-1;if(newest<0)return;varnow=s.cards[newest];s.cards.forEach(function(c){c.el.classList.remove(\"out\");c.el.classList.remove(\"long\");});for(vari=0;i<newest&&cut(now);i++)s.cards[i].el.classList.add(\"out\");now.el.classList.toggle(\"long\",cut(now));}"
+    ));
+    assert!(js.contains("c.el.classList.toggle(\"live\",i===newest&&!c.done);});fit(s);}"));
+    assert_eq!(js.matches("fit(s)").count(), 2);
+    assert_eq!(js.matches("\"out\"").count(), 2);
+    assert_eq!(js.matches("\"long\"").count(), 2);
+    let css = packed(CSS);
+    assert!(css.contains(".stage-card.out{display:none;}"));
+    // The newest card can give way, an older card cannot: its one row is
+    // whole or not there.
+    assert!(css.contains(".stage-card{position:relative;flex:00auto;"));
+    assert!(css.contains(".stage-card.now{flex:01auto;min-height:0;"));
+    // The fade over a long text is one line high at most.
+    assert!(css.contains(
+        "top:0;height:40px;background:linear-gradient(tobottom,var(--card)12%,transparent);}"
+    ));
+}
+
 /// An older card is one row: its name, then one line from the start of its
 /// text. No part of the Stage has a height in percent, so a small window
 /// cannot squeeze a card's text under its fade or out of the card.
