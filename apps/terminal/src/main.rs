@@ -108,18 +108,33 @@ impl UiGate {
         !self.started.swap(true, std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Returns the item to emit now, or holds it until the window is ready.
-    fn emit_or_hold(&self, item: Held) -> Option<Held> {
+    /// Gives the items of one request back with the window to send them
+    /// to, or holds them until a page listens. `listens` names the window
+    /// that the person used last out of those whose page listens. With
+    /// none (before the first page, or when the windows that listened are
+    /// closed and a new one still loads) the items wait for the next page,
+    /// in order, so a request is never sent to nobody.
+    ///
+    /// `listens` runs inside the gate's lock, and `ui_ready` marks its
+    /// window before it takes that lock, so an item is either sent to a
+    /// page that listens or is in what that page's `ui_ready` drains.
+    fn pass_or_hold(
+        &self,
+        items: Vec<Held>,
+        listens: impl FnOnce() -> Option<String>,
+    ) -> Option<(String, Vec<Held>)> {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if g.0 {
-            Some(item)
-        } else {
-            g.1.push(item);
-            None
+            if let Some(to) = listens() {
+                return Some((to, items));
+            }
         }
+        g.1.extend(items);
+        None
     }
 
-    /// Marks the window ready and drains what was held (empty after the first call).
+    /// Marks the window ready and drains what was held (empty when nothing
+    /// came while no page listened).
     fn mark_ready(&self) -> Vec<Held> {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.0 = true;
@@ -151,16 +166,16 @@ impl UiGate {
     }
 }
 
-fn emit_held(app: &tauri::AppHandle, item: Held) {
+fn emit_held(app: &tauri::AppHandle, to: &str, item: Held) {
     match item {
         Held::OpenTab(folder) => {
-            windows::emit_front(app, "open-tab", OpenTab { folder });
+            windows::emit_window(app, to, "open-tab", OpenTab { folder });
         }
         Held::OpenDoc(asked) => {
-            windows::emit_front(app, "open-doc", asked);
+            windows::emit_window(app, to, "open-doc", asked);
         }
         Held::Notice(message) => {
-            windows::emit_front(app, "terminal-notice", Notice { message });
+            windows::emit_window(app, to, "terminal-notice", Notice { message });
         }
     }
 }
@@ -174,10 +189,17 @@ fn held_for_folder(raw: &str) -> Held {
     }
 }
 
-/// Emits an item now, or holds it until the window is ready.
-fn deliver(app: &tauri::AppHandle, item: Held) {
-    if let Some(item) = app.state::<UiGate>().emit_or_hold(item) {
-        emit_held(app, item);
+/// Sends the items of one request (a second start, an Explorer open, a
+/// folder from the Agent) to the window that the person used last, all to
+/// that one window, or holds them until a page listens.
+fn deliver(app: &tauri::AppHandle, items: Vec<Held>) {
+    let passed = app
+        .state::<UiGate>()
+        .pass_or_hold(items, || windows::front(app));
+    if let Some((to, items)) = passed {
+        for item in items {
+            emit_held(app, &to, item);
+        }
     }
 }
 
@@ -194,8 +216,13 @@ fn start_link_once(app: &tauri::AppHandle) {
 fn ui_ready(app: tauri::AppHandle, window: tauri::WebviewWindow) {
     app.state::<windows::Windows>().ready(window.label());
     let held = app.state::<UiGate>().mark_ready();
-    for item in held {
-        emit_held(&app, item);
+    if !held.is_empty() {
+        // What waited for a page: to the window used last, which can be
+        // this one, and all of it to one window.
+        let to = windows::front(&app).unwrap_or_else(|| window.label().to_owned());
+        for item in held {
+            emit_held(&app, &to, item);
+        }
     }
     start_link_once(&app);
 }
@@ -271,9 +298,7 @@ fn open_addresses<S: AsRef<str>>(app: &tauri::AppHandle, addresses: &[S]) {
         return;
     }
     front::bring(app, None, false);
-    for item in held_for_opens(addresses) {
-        deliver(app, item);
-    }
+    deliver(app, held_for_opens(addresses));
 }
 
 /// What a window starts with. The launch belongs to the first window, once:
@@ -1018,9 +1043,7 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             front::bring(app, None, false);
             let args: Vec<String> = argv.into_iter().skip(1).collect();
-            for item in held_from(startup_from(&args, Some(&cwd))) {
-                deliver(app, item);
-            }
+            deliver(app, held_from(startup_from(&args, Some(&cwd))));
         }))
         .manage(Sessions::default())
         .manage(broadcast_at_start())
@@ -1261,17 +1284,124 @@ mod tests {
     #[test]
     fn gate_holds_until_ready_then_passes() {
         let g = UiGate::default();
-        assert!(g.emit_or_hold(Held::OpenTab("a".into())).is_none());
-        assert!(g.emit_or_hold(Held::Notice("n".into())).is_none());
+        let side = || Some("side-2".to_owned());
+        let none = || None;
+        // Before the first page nothing is sent, whatever listens.
+        assert!(g
+            .pass_or_hold(vec![Held::OpenTab("a".into())], side)
+            .is_none());
+        assert!(g
+            .pass_or_hold(vec![Held::Notice("n".into())], none)
+            .is_none());
         assert_eq!(
             g.mark_ready(),
             vec![Held::OpenTab("a".into()), Held::Notice("n".into())]
         );
         assert!(g.mark_ready().is_empty());
+        // Then the items of one request go on together, with their window.
+        let asked = doc::Asked {
+            path: "/b/plan.md".into(),
+            tab: None,
+            new_tab: true,
+        };
         assert_eq!(
-            g.emit_or_hold(Held::OpenTab("b".into())),
-            Some(Held::OpenTab("b".into()))
+            g.pass_or_hold(
+                vec![Held::OpenTab("b".into()), Held::OpenDoc(asked.clone())],
+                side
+            ),
+            Some((
+                "side-2".to_owned(),
+                vec![Held::OpenTab("b".into()), Held::OpenDoc(asked)]
+            ))
         );
+        assert!(g.mark_ready().is_empty());
+    }
+
+    /// The windows that listened are closed and a new one still loads: a
+    /// request waits for that page. Before this it was sent to no window
+    /// and was lost.
+    #[test]
+    fn a_request_waits_when_no_page_listens() {
+        let g = UiGate::default();
+        assert!(g.mark_ready().is_empty());
+        let none = || None;
+        assert!(g
+            .pass_or_hold(
+                vec![Held::OpenTab("c".into()), Held::Notice("d".into())],
+                none
+            )
+            .is_none());
+        assert!(g
+            .pass_or_hold(vec![Held::OpenTab("e".into())], none)
+            .is_none());
+        // The next page gets all of it, in the order it came.
+        assert_eq!(
+            g.mark_ready(),
+            vec![
+                Held::OpenTab("c".into()),
+                Held::Notice("d".into()),
+                Held::OpenTab("e".into())
+            ]
+        );
+        assert!(g.mark_ready().is_empty());
+        // The window is asked for only after the first page, and once.
+        let g = UiGate::default();
+        let asked = std::cell::Cell::new(0);
+        let count = || {
+            asked.set(asked.get() + 1);
+            None
+        };
+        assert!(g
+            .pass_or_hold(vec![Held::Notice("x".into())], count)
+            .is_none());
+        assert_eq!(asked.get(), 0);
+        g.mark_ready();
+        let count = || {
+            asked.set(asked.get() + 1);
+            Some("main".to_owned())
+        };
+        assert!(g
+            .pass_or_hold(vec![Held::Notice("y".into())], count)
+            .is_some());
+        assert_eq!(asked.get(), 1);
+    }
+
+    #[test]
+    fn a_request_goes_to_one_window_or_waits_for_a_page() {
+        let main = packed_code(include_str!("main.rs"));
+        assert!(main.contains(
+            "fndeliver(app:&tauri::AppHandle,items:Vec<Held>){letpassed=app.state::<UiGate>().pass_or_hold(items,||windows::front(app));ifletSome((to,items))=passed{foriteminitems{emit_held(app,&to,item);}}}"
+        ));
+        // A page marks its window before the gate is drained, so nothing
+        // can be held after the drain while that page listens.
+        assert!(main.contains(
+            "app.state::<windows::Windows>().ready(window.label());letheld=app.state::<UiGate>().mark_ready();if!held.is_empty(){letto=windows::front(&app).unwrap_or_else(||window.label().to_owned());foriteminheld{emit_held(&app,&to,item);}}start_link_once(&app);"
+        ));
+        // A second start, and so an Explorer open: the window used last
+        // comes forward (on air it only asks for attention), then the tab
+        // and its file go there.
+        let second = [
+            "front::bri",
+            "ng(app,None,false);letargs:Vec<String>=argv.into_iter().skip(1).collect();deliver(app,held_from(startup_from(&args,Some(&cwd))));",
+        ]
+        .concat();
+        assert!(main.contains(&second));
+        assert_eq!(main.matches("deliver(app,").count(), 2);
+        assert_eq!(main.matches("pass_or_hold(").count(), 2);
+        assert_eq!(main.matches("emit_held(").count(), 3);
+        // A folder from the Agent takes the same way.
+        let link = packed_code(include_str!("agent_link.rs"));
+        assert_eq!(link.matches("crate::deliver(app,vec![item]);").count(), 1);
+        assert_eq!(link.matches("deliver(").count(), 2);
+    }
+
+    /// The code of a file: no tests, no comment lines, no spaces.
+    fn packed_code(text: &str) -> String {
+        let text = text.split("\nmod tests {").next().unwrap_or(text);
+        text.lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .flat_map(str::split_whitespace)
+            .collect()
     }
 
     #[test]
@@ -1289,7 +1419,7 @@ mod tests {
             Held::OpenDoc(asked.clone()),
             Held::OpenTab("/b".into()),
         ] {
-            assert!(g.emit_or_hold(item).is_none());
+            assert!(g.pass_or_hold(vec![item], || None).is_none());
         }
         let first = g.take_first_open().unwrap();
         assert_eq!(first.folder.as_deref(), Some("/a"));

@@ -204,7 +204,7 @@ fn the_window_loads_the_panel_and_hears_the_launch() {
     assert!(main.contains("if(info.doc)window.DocPanel.open(first,info.doc.path,null);"));
     // The names of the event and of its fields, as Rust sends them.
     let rust = packed(include_str!("../main.rs"));
-    assert!(rust.contains("windows::emit_front(app,\"open-doc\",asked);"));
+    assert!(rust.contains("windows::emit_window(app,to,\"open-doc\",asked);"));
 }
 
 #[test]
