@@ -483,6 +483,16 @@
     return now < s.holdUntil || s.last <= s.keyAt;
   }
 
+  // Data that the window sent to the shell with no key (main.js): the text
+  // of voice typing, of an input method or of an on-screen keyboard. A reply
+  // of the terminal to the program starts with ESC, and it is not the
+  // person. Only the code of the first character is read, and nothing of the
+  // data is kept.
+  function typed(tab, data) {
+    if (typeof data !== "string" || data.length === 0 || data.charCodeAt(0) === 27) return;
+    person(tab, null);
+  }
+
   // A key or a click of the person in a tab (main.js). A plain Enter sends
   // the line: the next news brings the Stage back with no wait. Only the
   // key's name is read, and nothing of it is kept.
@@ -602,6 +612,7 @@
     roleName: roleName,
     cast: cast,
     person: person,
+    typed: typed,
     heard: heard,
     // For a check of the page.
     state: function () {

@@ -512,8 +512,8 @@ fn the_stage_steps_aside_for_the_person_and_comes_back_with_news() {
     assert!(js.contains("person:person,"));
 
     // The page says a key that the shell gets, a click in the tab and a
-    // paste. Not the data that goes to the shell: that also carries the
-    // terminal's own replies, which are not the person.
+    // paste. Data that goes to the shell with no key is looked at apart: it
+    // also carries the terminal's own replies, which are not the person.
     let main = page();
     assert_eq!(main.matches("window.Stage.person(").count(), 4);
     assert_eq!(main.matches("window.Stage.person(tab,null);").count(), 3);
@@ -521,9 +521,32 @@ fn the_stage_steps_aside_for_the_person_and_comes_back_with_news() {
     assert!(main.contains(
         "host.addEventListener(\"mousedown\",function(){touch(tab);attention(tab,\"touched\");window.Stage.person(tab,null);});"
     ));
+    // Text with no key is the person too: voice typing, an input method, an
+    // on-screen keyboard. xterm says a key first and sends its data at once,
+    // so the data of a key is left to the key.
     assert!(main.contains(
-        "term.onData(function(data){touch(tab);if(tab.id!==null&&!tab.exited){invoke(\"pty_write\",{id:tab.id,data:data});}});"
+        "term.onData(function(data){if(!tab.keyed)window.Stage.typed(tab,data);tab.keyed=false;touch(tab);if(tab.id!==null&&!tab.exited){invoke(\"pty_write\",{id:tab.id,data:data});}});"
     ));
+    assert_eq!(main.matches("Stage.typed(").count(), 1);
+    assert_eq!(main.matches("tab.keyed=true;").count(), 1);
+    assert_eq!(main.matches("tab.keyed=").count(), 2);
+    assert!(main.contains("term.onKey(function(key){attention(tab,\"touched\");//"));
+    let vendor = include_str!("../ui/vendor/xterm.js");
+    assert_eq!(
+        vendor.matches("this._onKey.fire({key:").count(),
+        vendor
+            .matches("domEvent:e}),this._showCursor(),this.coreService.triggerDataEvent(")
+            .count()
+    );
+    assert_eq!(vendor.matches("this._onKey.fire({key:").count(), 2);
+    // A reply of the terminal starts with ESC and moves nothing. Only the
+    // first character's code is read.
+    assert!(js.contains(
+        "functiontyped(tab,data){if(typeofdata!==\"string\"||data.length===0||data.charCodeAt(0)===27)return;person(tab,null);}"
+    ));
+    assert!(js.contains("typed:typed,"));
+    // The Stage reads the data in that one place.
+    assert_eq!(js.matches("data.").count(), 2);
 
     // Aside the ground, the cards and the rail fade out, and the frame and
     // its word stay.
