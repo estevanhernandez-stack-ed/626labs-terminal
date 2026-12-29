@@ -5,6 +5,8 @@
 //! - `mask` is the pure function over one piece of text.
 //! - `stream` is the filter over a tab's output, chunk by chunk.
 //! - `file` is `broadcast.json`: the stored switch and the aliases.
+//! - `tally` is `stage\state.json`: what the tab in front does, on air.
+//! - `stage_dir` is the `stage` folder, for the tally file and the stage hook.
 //! - `replay` (tests only) measures what a full-screen program's repaint
 //!   can get past the stream filter.
 //! - [`pump`] (here) runs a tab's output through its filter before the
@@ -19,7 +21,9 @@ pub mod mask;
 // The measurement of the stream filter's gap: tests and a harness only.
 #[cfg(test)]
 mod replay;
+pub mod stage_dir;
 pub mod stream;
+pub mod tally;
 
 use mask::Aliases;
 use serde::Serialize;
@@ -147,6 +151,19 @@ impl Broadcast {
         v.recipe_title = v.recipe_title.as_deref().map(m);
         v.label = v.label.as_deref().map(m);
         v
+    }
+
+    /// The list of closed tabs as it shows with the mode on: each session's
+    /// name and folder name masked. The record keeps both.
+    pub fn closed(&self, mut list: Vec<crate::resume::View>) -> Vec<crate::resume::View> {
+        if self.is_on() {
+            let aliases = self.aliases();
+            for v in &mut list {
+                v.name = mask::mask_text(&v.name, &aliases);
+                v.folder_name = mask::mask_text(&v.folder_name, &aliases);
+            }
+        }
+        list
     }
 
     /// A tab's name as it shows with the mode on.
@@ -445,6 +462,23 @@ mod tests {
             .map(|p| p.text.as_str())
             .collect();
         assert_eq!(odd, vec!["\u{a0}"]);
+    }
+
+    #[test]
+    fn the_closed_list_is_masked_with_the_mode_on() {
+        let row = crate::resume::View {
+            id: "00000000-0000-0000-0000-000000000000".to_owned(),
+            name: "Fix C:\\Users\\someone\\a.rs".to_owned(),
+            folder_name: "Example".to_owned(),
+            started_at_ms: 7,
+            mode: None,
+        };
+        let off = Broadcast::default().closed(vec![row.clone()]);
+        assert_eq!(off, vec![row.clone()]);
+        let on = on_with_host().closed(vec![row.clone()]);
+        assert_eq!(on[0].name, format!("Fix {}", mask::dots(21)));
+        assert_eq!(on[0].folder_name, "Host   ");
+        assert_eq!((&on[0].id, on[0].started_at_ms), (&row.id, 7));
     }
 
     #[test]

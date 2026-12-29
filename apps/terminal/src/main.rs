@@ -33,6 +33,8 @@ mod pick;
 mod pictures;
 mod progress;
 mod pty;
+#[cfg(test)]
+mod quiet;
 mod quote;
 mod resume;
 mod shell_report;
@@ -40,6 +42,8 @@ mod shell_report;
 mod smoke;
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod smoke_mac;
+mod stage;
+mod stage_hook;
 mod tabmenu;
 mod title;
 mod vendor;
@@ -214,7 +218,8 @@ fn held_from(s: Startup) -> Vec<Held> {
     if let Some(folder) = s.folder {
         items.push(Held::OpenTab(folder));
     }
-    if let Some(asked) = s.doc {
+    if let Some(mut asked) = s.doc {
+        asked.new_tab = asked.tab.is_none() && matches!(items.first(), Some(Held::OpenTab(_)));
         items.push(Held::OpenDoc(asked));
     }
     if let Some(message) = s.message {
@@ -467,10 +472,12 @@ pub(crate) fn note_started(app: &tauri::AppHandle, tab: u32, folder: &str, comma
 fn resumable(
     sessions: State<'_, Sessions>,
     resumes: State<'_, resume::Resumes>,
+    mode: State<'_, broadcast::Broadcast>,
 ) -> Vec<resume::View> {
-    resumes
+    let list = resumes
         .with(|s| (s.closed(&|t| sessions.is_open(t)), false))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    mode.closed(list)
 }
 
 #[cfg(windows)]
@@ -844,7 +851,14 @@ fn set_broadcast(
     mode: State<'_, broadcast::Broadcast>,
     on: bool,
 ) -> broadcast::View {
+    let was_on = mode.is_on();
     let view = mode.switch(profile_folder().as_deref(), on);
+    broadcast::tally::switched(
+        profile_folder().as_deref(),
+        was_on,
+        view.on,
+        approval::now_ms(),
+    );
     front::mode_changed(&app);
     let _ = app.emit("broadcast", &view);
     view
@@ -854,13 +868,53 @@ fn set_broadcast(
 #[cfg(target_os = "macos")]
 pub(crate) fn flip_broadcast(app: &tauri::AppHandle) {
     let mode = app.state::<broadcast::Broadcast>();
-    let view = mode.switch(profile_folder().as_deref(), !mode.is_on());
+    let was_on = mode.is_on();
+    let view = mode.switch(profile_folder().as_deref(), !was_on);
+    broadcast::tally::switched(
+        profile_folder().as_deref(),
+        was_on,
+        view.on,
+        approval::now_ms(),
+    );
     front::mode_changed(app);
     let _ = app.emit("broadcast", &view);
 }
 
+/// What the tab in front does, for the tally file (`broadcast/tally.rs`).
+/// Booleans and a number only: no text of a tab has a way in. Not `async`, so
+/// the reports and a switch of the mode are written in the order they came.
+#[tauri::command]
+fn stage_tally(
+    mode: State<'_, broadcast::Broadcast>,
+    has_tab: bool,
+    working: bool,
+    asks: bool,
+    percent: Option<u8>,
+) {
+    let front = broadcast::tally::Front {
+        has_tab,
+        working,
+        asks,
+        percent,
+    };
+    broadcast::tally::report(
+        profile_folder().as_deref(),
+        mode.is_on(),
+        front,
+        approval::now_ms(),
+    );
+}
+
 fn main() {
     let _ = dll::limit();
+    // A Claude Code hook: no window and no Tauri code (`stage_hook.rs`).
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == stage_hook::FLAG)
+    {
+        stage_hook::run();
+        return;
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     // A restart after an update, or the first run after an install.
     #[cfg(target_os = "macos")]
@@ -897,6 +951,12 @@ fn main() {
             resume::Resumes::none()
         })
         .setup(|app| {
+            // Before the first tab: a tab is told of the file only when this
+            // run wrote it (`stage.rs`).
+            app.state::<Sessions>().stage.start(
+                profile_folder().as_deref(),
+                std::env::current_exe().ok().as_deref(),
+            );
             // The one window. On air it opens without taking the keyboard.
             front::open_main(app)?;
             // The link waits for `ui_ready`; this starts it anyway after 15 s.
@@ -965,6 +1025,7 @@ fn main() {
             connected::connected_terminal,
             get_broadcast,
             set_broadcast,
+            stage_tally,
             mask_for_display,
             smoke_scenario,
             #[cfg(debug_assertions)]
@@ -1106,6 +1167,7 @@ mod tests {
         let asked = doc::Asked {
             path: "/a/plan.md".into(),
             tab: None,
+            new_tab: false,
         };
         for item in [
             Held::Notice("n".into()),
@@ -1150,7 +1212,8 @@ mod tests {
                 Held::OpenTab(folder.clone()),
                 Held::OpenDoc(doc::Asked {
                     path: file,
-                    tab: None
+                    tab: None,
+                    new_tab: true,
                 }),
                 notice("That path is not a folder."),
                 notice("That folder does not exist."),
@@ -1397,7 +1460,8 @@ mod tests {
             s.doc,
             Some(doc::Asked {
                 path: r"C:\Projects\app\plan.md".into(),
-                tab: Some(7)
+                tab: Some(7),
+                new_tab: false,
             })
         );
         assert!(s.folder.is_none() && s.message.is_none());
@@ -1435,7 +1499,8 @@ mod tests {
             s.doc,
             Some(doc::Asked {
                 path: "/Users/someone/app/plan.md".into(),
-                tab: Some(7)
+                tab: Some(7),
+                new_tab: false,
             })
         );
         assert!(s.folder.is_none() && s.message.is_none());
@@ -1470,6 +1535,7 @@ mod tests {
         let asked = doc::Asked {
             path: "/a/plan.md".into(),
             tab: None,
+            new_tab: true,
         };
         assert_eq!(held_from(s), vec![Held::OpenTab(tmp), Held::OpenDoc(asked)]);
     }
@@ -1494,6 +1560,7 @@ mod tests {
         let asked = doc::Asked {
             path: r"C:\a\plan.md".into(),
             tab: None,
+            new_tab: true,
         };
         assert_eq!(
             held_from(s),

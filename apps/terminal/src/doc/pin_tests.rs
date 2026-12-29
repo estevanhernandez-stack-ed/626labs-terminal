@@ -196,9 +196,10 @@ fn the_window_loads_the_panel_and_hears_the_launch() {
     let main = packed(include_str!("../../ui/main.js"));
     assert!(main.contains("window.DocPanel.attach(tab);"));
     assert!(main.contains("window.DocPanel.init({invoke:invoke,refit:refit,"));
-    // `--md`: the file goes beside the tab that asked, or the one in front.
+    // `--md`: the file goes beside the tab that asked, the tab of the same
+    // start, or the one in front. On air the front tab stays (`quiet.rs`).
     assert!(main.contains(
-        "on(\"open-doc\",function(event){varp=event.payload;vartab=(typeofp.tab===\"number\"&&byId(p.tab))||active;if(!tab)return;if(tab!==active)activate(tab);window.DocPanel.open(tab,p.path,null);});"
+        "on(\"open-doc\",function(event){varp=event.payload;varmade=p.newTab&&startTab&&!startTab.closed?startTab:null;vartab=(typeofp.tab===\"number\"&&byId(p.tab))||made||active;if(!tab)return;if(tab!==active){if(!mayTakeFront(broadcast.on,false,active!==null)){holdDoc(tab,p.path);return;}activate(tab);}window.DocPanel.open(tab,p.path,null);});"
     ));
     assert!(main.contains("if(info.doc)window.DocPanel.open(first,info.doc.path,null);"));
     // The names of the event and of its fields, as Rust sends them.
@@ -329,7 +330,7 @@ fn a_web_address_opens_only_from_the_confirm() {
         "its own line and `act`"
     );
     assert!(doc.contains(
-        "hooks.invoke(\"doc_web\",{address:String(a.getAttribute(\"data-web\"))}).then(function(web){if(tab.closed||seq!==doc.webSeq)return;doc.web={address:web.address,from:a,at:Date.now()};doc.webHost.textContent=web.host;doc.webAddress.textContent=web.address;doc.confirm.hidden=false;"
+        "hooks.invoke(\"doc_web\",{address:String(a.getAttribute(\"data-web\"))}).then(function(web){if(tab.closed||seq!==doc.webSeq)return;doc.web={address:web.address,host:web.host,from:a,at:Date.now()};paintWeb(doc);doc.confirm.hidden=false;"
     ));
     // The focus goes to Cancel, so a second Enter does not open the page.
     assert!(doc.contains("doc.confirm.hidden=false;//Cancelhasthefocus:asecondEnterdoesnotopenthepage.doc.webCancel.focus();"));
@@ -496,9 +497,12 @@ fn a_copy_is_clean_text_and_the_source_comes_from_rust() {
 #[test]
 fn a_tab_is_told_its_number_before_its_shell_starts() {
     let pty = packed(include_str!("../pty.rs"));
-    assert!(pty.contains(
-        "letmutset=crate::mdv::env_here(id);set.extend_from_slice(env);letcmd=shell_command(&shell,&dir,args,&set);letchild=pair.slave.spawn_command(cmd)"
-    ));
+    let at = |needle: &str| pty.find(needle).expect("in pty.rs");
+    let set = at("letmutset=crate::mdv::env_here(id);set.extend_from_slice(env);");
+    let start = at(
+        "letcmd=tab_command(&shell,&dir,&args,&set,on_air);letchild=pair.slave.spawn_command(cmd)",
+    );
+    assert!(set < start);
     assert_eq!(pty.matches("mdv::env_here(").count(), 1);
     // The command's folder is the only file place the Terminal writes to.
     let mdv = packed(include_str!("../mdv.rs"));

@@ -14,6 +14,9 @@
 //! The nonce is written into the first file that the shell reads, and that
 //! file removes itself before any start file of the person runs. It is in no
 //! environment variable and no argument.
+//!
+//! A plain tab opened on air uses the same files with an empty nonce
+//! ([`on_air`]): no marks, and the short prompt of `LABS_ON_AIR`.
 
 use std::ffi::OsString;
 use std::fs;
@@ -120,6 +123,23 @@ pub fn start(shell: &str, nonce: &str, temp: &Path, zdotdir: Option<OsString>) -
     Ok(Init { args, env, dir })
 }
 
+/// The start of a tab opened on air that has no start files of its own:
+/// those of [`start`] with no nonce, for the short prompt. `None` for a tab
+/// opened off air, one that has its files, a shell that takes none, and
+/// files that could not be written; the tab then starts as it would.
+pub fn on_air(
+    shell: &str,
+    on_air: bool,
+    has_init: bool,
+    temp: &Path,
+    zdotdir: Option<OsString>,
+) -> Option<Init> {
+    if !on_air || has_init {
+        return None;
+    }
+    start(shell, "", temp, zdotdir).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,6 +170,24 @@ mod tests {
         let gone = a.dir.path().to_owned();
         drop(a);
         assert!(!gone.exists());
+    }
+
+    #[test]
+    fn only_a_tab_opened_on_air_with_no_files_gets_them() {
+        for shell in ["zsh", "bash"] {
+            assert!(on_air(shell, false, false, &temp(), None).is_none());
+            assert!(on_air(shell, true, true, &temp(), None).is_none());
+            let init = on_air(shell, true, false, &temp(), None).unwrap();
+            let first = if shell == "zsh" {
+                ".zshenv"
+            } else {
+                "init.bash"
+            };
+            let text = fs::read_to_string(init.dir.path().join(first)).unwrap();
+            assert!(!text.contains("@NONCE@"));
+            assert!(text.contains("__lab626_nonce=''"));
+        }
+        assert!(on_air("fish", true, false, &temp(), None).is_none());
     }
 
     /// The nonce is in one file, which the shell removes: never in an
