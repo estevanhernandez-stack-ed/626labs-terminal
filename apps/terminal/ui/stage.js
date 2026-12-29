@@ -37,8 +37,6 @@
   var MAX_CELLS = 8;
   // The highest count that is shown.
   var MAX_MORE = 999;
-  // The kinds of a tool call that have a shape and a word of their own. Any
-  // other kind is drawn as "other" and reads "Working".
   // The words of the state frame, by the name that Rust sends.
   var STATES = {
     working: "Working",
@@ -46,6 +44,8 @@
     human: "Needs a human",
     done: "Done",
   };
+  // The kinds of a tool call that have a shape and a word of their own. Any
+  // other kind is drawn as "other" and reads "Working".
   var WORDS = {
     read: "Reading",
     write: "Writing",
