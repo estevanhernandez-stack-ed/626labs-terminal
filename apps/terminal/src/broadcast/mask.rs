@@ -56,7 +56,7 @@ impl Aliases {
             .filter(|a| !a.name.trim().is_empty())
             .collect();
         // The longest first: the regex takes the first branch that matches.
-        list.sort_by(|a, b| b.name.chars().count().cmp(&a.name.chars().count()));
+        list.sort_by_key(|a| std::cmp::Reverse(a.name.chars().count()));
         if list.is_empty() {
             return Self::default();
         }
