@@ -525,6 +525,8 @@ pub fn parse_args<S: AsRef<str>>(args: &[S]) -> DocArg {
 pub struct Asked {
     pub path: String,
     pub tab: Option<u32>,
+    /// The same launch opens a tab, and the file goes with that tab.
+    pub new_tab: bool,
 }
 
 /// Turns `--md` into what the window opens. Text checks only: the window
@@ -537,6 +539,7 @@ pub fn asked(arg: &DocArg, cwd: Option<&str>) -> Result<Option<Asked>, Refusal> 
         DocArg::Value { path, tab } => Ok(Some(Asked {
             path: check_text(cwd, path)?.to_string_lossy().into_owned(),
             tab: *tab,
+            new_tab: false,
         })),
     }
 }

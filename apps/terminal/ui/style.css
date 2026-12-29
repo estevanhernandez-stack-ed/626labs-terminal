@@ -117,6 +117,8 @@ body.broadcast .on-air { display: inline-block; }
 #term .pane { position: absolute; inset: 6px 0 0 8px; }
 #term .pane { display: flex; flex-direction: row; }
 #term .pane.hidden { display: none; }
+/* A tab that opened behind the front one on air: it has its size and shows nothing. */
+#term .pane.behind { visibility: hidden; opacity: 0; z-index: -1; pointer-events: none; }
 #term .pane .shell-col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
 #term .pane .term-host { flex: 1 1 auto; min-height: 0; }
 #term .pane .xterm { height: 100%; }

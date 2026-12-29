@@ -33,6 +33,8 @@ mod pick;
 mod pictures;
 mod progress;
 mod pty;
+#[cfg(test)]
+mod quiet;
 mod quote;
 mod resume;
 mod shell_report;
@@ -214,7 +216,8 @@ fn held_from(s: Startup) -> Vec<Held> {
     if let Some(folder) = s.folder {
         items.push(Held::OpenTab(folder));
     }
-    if let Some(asked) = s.doc {
+    if let Some(mut asked) = s.doc {
+        asked.new_tab = asked.tab.is_none() && matches!(items.first(), Some(Held::OpenTab(_)));
         items.push(Held::OpenDoc(asked));
     }
     if let Some(message) = s.message {
@@ -467,10 +470,12 @@ pub(crate) fn note_started(app: &tauri::AppHandle, tab: u32, folder: &str, comma
 fn resumable(
     sessions: State<'_, Sessions>,
     resumes: State<'_, resume::Resumes>,
+    mode: State<'_, broadcast::Broadcast>,
 ) -> Vec<resume::View> {
-    resumes
+    let list = resumes
         .with(|s| (s.closed(&|t| sessions.is_open(t)), false))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    mode.closed(list)
 }
 
 #[cfg(windows)]
@@ -1106,6 +1111,7 @@ mod tests {
         let asked = doc::Asked {
             path: "/a/plan.md".into(),
             tab: None,
+            new_tab: false,
         };
         for item in [
             Held::Notice("n".into()),
@@ -1150,7 +1156,8 @@ mod tests {
                 Held::OpenTab(folder.clone()),
                 Held::OpenDoc(doc::Asked {
                     path: file,
-                    tab: None
+                    tab: None,
+                    new_tab: true,
                 }),
                 notice("That path is not a folder."),
                 notice("That folder does not exist."),
@@ -1397,7 +1404,8 @@ mod tests {
             s.doc,
             Some(doc::Asked {
                 path: r"C:\Projects\app\plan.md".into(),
-                tab: Some(7)
+                tab: Some(7),
+                new_tab: false,
             })
         );
         assert!(s.folder.is_none() && s.message.is_none());
@@ -1435,7 +1443,8 @@ mod tests {
             s.doc,
             Some(doc::Asked {
                 path: "/Users/someone/app/plan.md".into(),
-                tab: Some(7)
+                tab: Some(7),
+                new_tab: false,
             })
         );
         assert!(s.folder.is_none() && s.message.is_none());
@@ -1470,6 +1479,7 @@ mod tests {
         let asked = doc::Asked {
             path: "/a/plan.md".into(),
             tab: None,
+            new_tab: true,
         };
         assert_eq!(held_from(s), vec![Held::OpenTab(tmp), Held::OpenDoc(asked)]);
     }
@@ -1494,6 +1504,7 @@ mod tests {
         let asked = doc::Asked {
             path: r"C:\a\plan.md".into(),
             tab: None,
+            new_tab: true,
         };
         assert_eq!(
             held_from(s),

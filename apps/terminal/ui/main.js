@@ -37,6 +37,8 @@
       if (tab.titleSeq === 0) {
         tab.titleEl.textContent = name;
         tab.tabEl.title = where;
+        // A tab with a mark says it in its tooltip too.
+        if (tab.mark) drawTab(tab);
       } else {
         drawTab(tab);
       }
@@ -59,8 +61,9 @@
     tab.view = t;
     if (t.working === true) tab.workedAt = Date.now();
     drawTab(tab);
-    // The session went on by itself: the mark comes off (rule in Rust).
-    if (t.working === true && tab.mark !== null) attention(tab, "working");
+    // The session went on by itself: the mark comes off (rule in Rust). A
+    // file that waits for the person keeps it.
+    if (t.working === true && tab.mark !== null && !tab.heldDoc) attention(tab, "working");
   }
 
   // The tab's name, its state and its tooltip. A mark shows in place of
@@ -76,7 +79,7 @@
     tab.tabEl.classList.toggle("asks", kind === "asks");
     tab.tabEl.classList.toggle("done", kind === "done");
     tab.tabEl.classList.toggle("working", kind === null && !!t && t.working === true);
-    var words = kind === "asks" ? "Asks for you" : kind === "done" ? "Done" : "";
+    var words = kind ? tab.mark.words || (kind === "asks" ? "Asks for you" : "Done") : "";
     // The progress is in words too, after the mark's.
     var more = progressWords(tab.progress);
     var said = words && more ? words + " \u00b7 " + more : words || more;
@@ -132,8 +135,11 @@
       drawTab(tab);
       return;
     }
+    var mark = tab.mark;
+    // A bell says more than "this tab opened behind": it gets its own mark.
+    if (signal === "bell" && mark && mark.what === "opened") mark = null;
     invoke("tab_attention", {
-      mark: tab.mark,
+      mark: mark,
       signal: signal,
       now: Date.now(),
       seen: active === tab && document.hasFocus(),
@@ -145,8 +151,27 @@
     });
   }
 
+  // The notice line. A message can hold an error's own text, so on air it
+  // goes through the mask, and shows dots until the answer comes.
+  var noticeText = "";
+  var noticeSeq = 0;
+  function paintNotice() {
+    var seq = ++noticeSeq;
+    if (!broadcast.on) {
+      notice.textContent = noticeText;
+      return;
+    }
+    notice.textContent = "\u2022\u2022\u2022";
+    invoke("mask_for_display", { texts: [noticeText] }).then(
+      function (r) {
+        if (seq === noticeSeq) notice.textContent = r[0];
+      },
+      function () {}
+    );
+  }
   function showNotice(message) {
-    notice.textContent = message;
+    noticeText = String(message);
+    paintNotice();
     notice.hidden = false;
   }
   notice.addEventListener("click", function () {
@@ -243,6 +268,36 @@
     }
   }
 
+  // May this tab come to the front? On air only the person's own action
+  // moves the front tab. What a program asked for stays behind it.
+  function mayTakeFront(onAir, byPerson, hasFront) {
+    return byPerson || !onAir || !hasFront;
+  }
+
+  // The mark of what waits behind the front tab: one of the two marks of a
+  // tab, with words of its own. `what` is "request" or "opened".
+  function markWaiting(tab, kind, words, what) {
+    tab.attnSeq += 1;
+    tab.mark = { at: Date.now(), kind: kind, words: words, what: what };
+    drawTab(tab);
+  }
+
+  // A tab that opens behind the front one. Its pane has its size but does
+  // not show, so the shell gets the true width.
+  function openBehind(tab) {
+    tab.pane.classList.add("behind");
+    if (tab.bar && tab.bar.pending) markWaiting(tab, "asks", "Asks for you", "request");
+    else markWaiting(tab, "done", "Opened behind", "opened");
+  }
+
+  // A file for a tab that is not in front waits for the person to go there.
+  function holdDoc(tab, path) {
+    tab.heldDoc = path;
+    if (tab.mark === null || tab.mark.what === "opened") {
+      markWaiting(tab, "done", "A file waits", "opened");
+    }
+  }
+
   window.Gpu.resized = refit;
 
   function activate(tab) {
@@ -252,6 +307,7 @@
     tabs.forEach(function (t) {
       var on = t === tab;
       t.pane.classList.toggle("hidden", !on);
+      t.pane.classList.remove("behind");
       t.tabEl.classList.toggle("active", on);
       t.tabEl.setAttribute("aria-selected", on ? "true" : "false");
     });
@@ -261,6 +317,11 @@
     // container, never on a button, so a stray Enter cannot approve.
     if (tab.bar && tab.bar.pending) tab.bar.el.focus();
     else tab.term.focus();
+    if (tab.heldDoc) {
+      var held = tab.heldDoc;
+      tab.heldDoc = null;
+      window.DocPanel.open(tab, held, null);
+    }
   }
 
   // A tab with unsaved text in its editor asks first (edit.js).
@@ -596,6 +657,10 @@
     document.body.classList.toggle("broadcast", broadcast.on);
     if (view.notice) showNotice(view.notice);
     if (was === broadcast.on) return;
+    if (!notice.hidden) paintNotice();
+    // The list of closed tabs holds names: the old rows go at once.
+    if (broadcast.on) closedList.textContent = "";
+    refreshClosed();
     // What already shows is drawn again, masked or not. The output that is
     // on screen stays as it was drawn; new output follows the mode.
     tabs.forEach(function (tab) {
@@ -623,6 +688,7 @@
 
   // opts.adopt: the pty id of a shell Rust already opened (an approval tab).
   // opts.nonce: set when that tab's recipe sends its result back.
+  // opts.byProgram: the person did not ask for this tab (`mayTakeFront`).
   function newTab(folder, opts) {
     var adopt = opts && typeof opts.adopt === "number" ? opts.adopt : null;
     var pane = document.createElement("div");
@@ -709,6 +775,7 @@
       titleSeq: 0,
       view: null,
       mark: null,
+      heldDoc: null, // a file that waits for the person (holdDoc)
       workedAt: null,
       attnSeq: 0,
     };
@@ -849,7 +916,9 @@
     });
 
     if (opts && opts.bar) attachBar(tab, opts.bar);
-    activate(tab);
+    var byPerson = !(opts && opts.byProgram);
+    if (mayTakeFront(broadcast.on, byPerson, active !== null)) activate(tab);
+    else openBehind(tab);
     // On air every tab has the larger font, a new one too.
     if (broadcast.on) term.options.fontSize = BROADCAST_FONT_SIZE;
     term.open(host);
@@ -1095,6 +1164,9 @@
     bar.state = s;
     bar.baseText = text;
     bar.statusEl.textContent = text;
+    if (!bar.pending && tab.mark && tab.mark.what === "request") {
+      markWaiting(tab, "done", "Opened behind", "opened");
+    }
     bar.buttonsEl.hidden = !bar.pending;
     bar.typingEl.hidden = s !== "proposed";
     if (!bar.pending && bar.timer !== null) {
@@ -1150,17 +1222,27 @@
     if (tab) markExited(tab);
   });
 
+  // The last tab of a second start: its `--md` file goes with it.
+  var startTab = null;
   on("open-tab", function (event) {
-    newTab(event.payload.folder);
+    startTab = newTab(event.payload.folder, { byProgram: true });
   });
 
   // `terminal.exe --md <file>`: the file goes beside the tab that asked,
-  // or beside the tab in front.
+  // the tab of the same start, or the tab in front. On air it does not move
+  // the front tab.
   on("open-doc", function (event) {
     var p = event.payload;
-    var tab = (typeof p.tab === "number" && byId(p.tab)) || active;
+    var made = p.newTab && startTab && !startTab.closed ? startTab : null;
+    var tab = (typeof p.tab === "number" && byId(p.tab)) || made || active;
     if (!tab) return;
-    if (tab !== active) activate(tab);
+    if (tab !== active) {
+      if (!mayTakeFront(broadcast.on, false, active !== null)) {
+        holdDoc(tab, p.path);
+        return;
+      }
+      activate(tab);
+    }
     window.DocPanel.open(tab, p.path, null);
   });
 
@@ -1301,7 +1383,13 @@
     var heard = [
       listen("approval-open", function (event) {
         var p = event.payload;
-        newTab(p.folder, { adopt: p.tab, bar: p.bar, nonce: p.nonce, host: p.host });
+        newTab(p.folder, {
+          adopt: p.tab,
+          bar: p.bar,
+          nonce: p.nonce,
+          host: p.host,
+          byProgram: true,
+        });
       }),
       listen("approval-state", function (event) {
         var tab = tabForBar(event.payload.id);

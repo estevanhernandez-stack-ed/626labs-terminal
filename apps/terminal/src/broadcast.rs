@@ -149,6 +149,19 @@ impl Broadcast {
         v
     }
 
+    /// The list of closed tabs as it shows with the mode on: each session's
+    /// name and folder name masked. The record keeps both.
+    pub fn closed(&self, mut list: Vec<crate::resume::View>) -> Vec<crate::resume::View> {
+        if self.is_on() {
+            let aliases = self.aliases();
+            for v in &mut list {
+                v.name = mask::mask_text(&v.name, &aliases);
+                v.folder_name = mask::mask_text(&v.folder_name, &aliases);
+            }
+        }
+        list
+    }
+
     /// A tab's name as it shows with the mode on.
     pub fn title(&self, mut t: crate::title::TabTitle) -> crate::title::TabTitle {
         if self.is_on() {
@@ -434,6 +447,23 @@ mod tests {
             .map(|p| p.text.as_str())
             .collect();
         assert_eq!(odd, vec!["\u{a0}"]);
+    }
+
+    #[test]
+    fn the_closed_list_is_masked_with_the_mode_on() {
+        let row = crate::resume::View {
+            id: "00000000-0000-0000-0000-000000000000".to_owned(),
+            name: "Fix C:\\Users\\someone\\a.rs".to_owned(),
+            folder_name: "Example".to_owned(),
+            started_at_ms: 7,
+            mode: None,
+        };
+        let off = Broadcast::default().closed(vec![row.clone()]);
+        assert_eq!(off, vec![row.clone()]);
+        let on = on_with_host().closed(vec![row.clone()]);
+        assert_eq!(on[0].name, format!("Fix {}", mask::dots(21)));
+        assert_eq!(on[0].folder_name, "Host   ");
+        assert_eq!((&on[0].id, on[0].started_at_ms), (&row.id, 7));
     }
 
     #[test]
