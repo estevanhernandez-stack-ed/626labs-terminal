@@ -15,6 +15,11 @@
 // its call ends, and a failed call turns magenta. Rust also holds the pace:
 // calls that start too close together come as a count (stage_rail.rs).
 //
+// The state frame is a line around the Stage and one large word at its
+// top: Working, Waiting, Needs a human or Done. Rust chooses the word and
+// holds each for 3 s (stage_frame.rs); this script draws it from a fixed
+// table, with a colour for each. A word alone brings no Stage to a tab.
+//
 // Every text is set as text, never as markup. The layer takes no click and
 // no key: the tab below works as always.
 (function () {
@@ -34,6 +39,13 @@
   var MAX_MORE = 999;
   // The kinds of a tool call that have a shape and a word of their own. Any
   // other kind is drawn as "other" and reads "Working".
+  // The words of the state frame, by the name that Rust sends.
+  var STATES = {
+    working: "Working",
+    waiting: "Waiting",
+    human: "Needs a human",
+    done: "Done",
+  };
   var WORDS = {
     read: "Reading",
     write: "Writing",
@@ -58,6 +70,10 @@
   function attach(tab, host) {
     var layer = el("div", "stage");
     layer.setAttribute("aria-hidden", "true");
+    var frame = el("div", "stage-frame");
+    var state = el("div", "stage-state");
+    layer.appendChild(frame);
+    layer.appendChild(state);
     var rail = el("div", "stage-rail");
     var word = el("div", "stage-word");
     var cells = el("div", "stage-cells");
@@ -85,6 +101,8 @@
       cells: [],
       more: 0,
       moreFailed: false,
+      stateEl: state,
+      state: null,
     };
     all.push(tab);
   }
@@ -104,6 +122,7 @@
     s.cellsEl.textContent = "";
     s.more = 0;
     s.moreFailed = false;
+    s.state = null;
   }
 
   // The end of a long text. A cut never leaves half of a character.
@@ -229,11 +248,28 @@
     s.moreEl.classList.toggle("failed", s.moreFailed);
   }
 
+  // ---- The state frame.
+
+  function paintFrame(s) {
+    var layer = s.layer;
+    Object.keys(STATES).forEach(function (name) {
+      layer.classList.toggle("s-" + name, s.state === name);
+    });
+    if (s.state !== null) s.stateEl.textContent = STATES[s.state];
+  }
+
   // One event from Rust for a tab. Off air nothing is kept and nothing is
-  // drawn.
+  // drawn. The word of the state frame is kept for a tab with no Stage yet,
+  // and it is no news: it brings no Stage up and ends no "Stand by".
   function card(tab, p) {
     if (!onAir || !tab || !tab.stage || !p) return;
     var s = tab.stage;
+    if (p.event === "frame") {
+      if (!Object.prototype.hasOwnProperty.call(STATES, p.state)) return;
+      s.state = p.state;
+      paint(tab);
+      return;
+    }
     if (p.event === "stop") {
       // The reply ended: no card is still written and no call still runs.
       s.cards.forEach(function (c) {
@@ -257,6 +293,7 @@
     if (!up) return;
     s.layer.classList.toggle("idle", Date.now() - s.last >= STAND_BY_MS);
     paintRail(s);
+    paintFrame(s);
     var newest = s.cards.length - 1;
     s.cards.forEach(function (c, i) {
       c.el.classList.toggle("now", i === newest);

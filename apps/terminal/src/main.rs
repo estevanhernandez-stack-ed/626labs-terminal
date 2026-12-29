@@ -43,6 +43,7 @@ mod smoke;
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod smoke_mac;
 mod stage;
+mod stage_frame;
 mod stage_hook;
 mod stage_inbox;
 #[cfg(test)]
@@ -888,17 +889,31 @@ pub(crate) fn flip_broadcast(app: &tauri::AppHandle) {
     let _ = app.emit("broadcast", &view);
 }
 
-/// What the tab in front does, for the tally file (`broadcast/tally.rs`).
-/// Booleans and a number only: no text of a tab has a way in. Not `async`, so
-/// the reports and a switch of the mode are written in the order they came.
+/// What the tab in front does, for the tally file (`broadcast/tally.rs`) and
+/// for the Stage's state frame (`stage_frame.rs`). Booleans and numbers only:
+/// no text of a tab has a way in. Not `async`, so the reports and a switch of
+/// the mode are written in the order they came.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 fn stage_tally(
     mode: State<'_, broadcast::Broadcast>,
+    inbox: State<'_, stage_inbox::Inbox>,
     has_tab: bool,
     working: bool,
     asks: bool,
     percent: Option<u8>,
+    tab: Option<u32>,
+    rings: u32,
+    seen_rings: u32,
 ) {
+    let seen = stage_frame::Front {
+        tab: tab.filter(|_| has_tab),
+        working,
+        asks,
+        rings,
+        seen_rings,
+    };
+    inbox.frame().report(mode.is_on(), seen, approval::now_ms());
     let front = broadcast::tally::Front {
         has_tab,
         working,

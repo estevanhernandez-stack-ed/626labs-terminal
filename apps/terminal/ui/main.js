@@ -130,6 +130,8 @@
   function attention(tab, signal) {
     var seq = ++tab.attnSeq;
     if (signal === "touched") {
+      // The person has seen every bell so far (stage_frame.rs).
+      tab.seenRings = tab.rings;
       if (tab.mark === null) return;
       tab.mark = null;
       drawTab(tab);
@@ -709,8 +711,10 @@
     });
   }
 
-  // The state of the tab in front, for the tally file (tally.rs). Booleans
-  // and a number go to Rust, no text of a tab. On air only: a look every
+  // The state of the tab in front, for the tally file (tally.rs) and the
+  // Stage's state frame (stage_frame.rs). Booleans and numbers go to Rust,
+  // no text of a tab: the last three are the tab's number, how many times
+  // it rang its bell, and that count at the person's last touch. On air only: a look every
   // 250 ms sends a change, and after 5 s it sends anyway, so the file does
   // not go stale. No other code calls this: a new way to change a tab's
   // state cannot be forgotten here.
@@ -729,6 +733,9 @@
       working: !!(tab && !tab.exited && tab.view && tab.view.working === true),
       asks: !!(tab && ((tab.mark && tab.mark.kind === "asks") || (tab.bar && tab.bar.pending))),
       percent: tab && tab.progress && typeof tab.progress.percent === "number" ? tab.progress.percent : null,
+      tab: tab ? tab.id : null,
+      rings: tab ? tab.rings : 0,
+      seenRings: tab ? tab.seenRings : 0,
     };
     var key = JSON.stringify(said);
     var now = Date.now();
@@ -845,6 +852,8 @@
       heldDoc: null, // a file that waits for the person (holdDoc)
       workedAt: null,
       attnSeq: 0,
+      rings: 0,
+      seenRings: 0,
     };
     tabs.push(tab);
     window.Stage.attach(tab, host);
@@ -917,6 +926,9 @@
     // sits idle, if its notification channel is the terminal bell. No
     // sound is made.
     term.onBell(function () {
+      // The count is for the Stage's state frame: there the bell of the
+      // tab in front counts too.
+      tab.rings = (tab.rings + 1) % 1000000;
       attention(tab, "bell");
     });
     // A key clears the mark. Not onData: that also carries the terminal's

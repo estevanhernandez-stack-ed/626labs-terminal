@@ -64,8 +64,10 @@ fn a_card_is_text_and_never_markup() {
     }
     let js = packed(STAGE);
     // The places that set words: the fixed word, the two clears, a card,
-    // and on the rail a word of the fixed table and the count.
-    assert_eq!(js.matches(".textContent=").count(), 6);
+    // on the rail a word of the fixed table and the count, and the word of
+    // the state frame from its table.
+    assert_eq!(js.matches(".textContent=").count(), 7);
+    assert!(js.contains("if(s.state!==null)s.stateEl.textContent=STATES[s.state];"));
     assert!(js.contains("s.cellsEl.textContent=\"\";"));
     assert!(js.contains("if(running!==null)s.wordEl.textContent=wordOf(running.kind);"));
     assert!(js.contains("s.moreEl.textContent=s.more>0?\"+\"+s.more:\"\";"));
@@ -96,7 +98,7 @@ fn off_air_nothing_is_kept_or_drawn() {
         js.contains("functionmode(on){onAir=on===true;if(!onAir)all.forEach(forget);paintAll();}")
     );
     assert!(js.contains(
-        "functionforget(tab){vars=tab.stage;s.cards=[];s.cardsEl.textContent=\"\";s.last=0;s.seen=false;s.cells=[];s.cellsEl.textContent=\"\";s.more=0;s.moreFailed=false;}"
+        "functionforget(tab){vars=tab.stage;s.cards=[];s.cardsEl.textContent=\"\";s.last=0;s.seen=false;s.cells=[];s.cellsEl.textContent=\"\";s.more=0;s.moreFailed=false;s.state=null;}"
     ));
     // The page tells the Stage of each change of the mode, once.
     let main = page();
@@ -240,7 +242,7 @@ fn the_stage_keeps_the_rules_of_a_stream() {
     assert!(css.contains("width:56px;height:5px;"));
     // With reduced motion a card only fades, and nothing pulses.
     assert!(css.contains(
-        "@media(prefers-reduced-motion:reduce){.stage-card{animation-name:stage-fade;}.stage-card.live::after{animation:none;}}"
+        "@media(prefers-reduced-motion:reduce){.stage-card{animation-name:stage-fade;}.stage-card.live::after{animation:none;}.stage.s-human.stage-state{animation:none;}}"
     ));
     assert!(css.contains("@keyframesstage-fade{from{opacity:0;}}"));
 }
@@ -279,9 +281,9 @@ fn the_rail_draws_a_kind_from_a_fixed_table_and_nothing_else_of_a_call() {
     // The one class that comes from an event is that fixed kind.
     assert!(js.contains("varkind=kindOf(p);varnode=el(\"div\",\"stage-cellk-\"+kind);"));
     assert_eq!(js.matches("p.kind").count(), 2);
-    // Eleven elements are made, and one class of them holds a kind.
-    assert_eq!(js.matches("el(\"div\",").count(), 11);
-    assert_eq!(js.matches("el(\"div\",\"stage").count(), 11);
+    // Thirteen elements are made, and one class of them holds a kind.
+    assert_eq!(js.matches("el(\"div\",").count(), 13);
+    assert_eq!(js.matches("el(\"div\",\"stage").count(), 13);
     // No command, no path, no name of a tool: the script reads these fields
     // of an event and no other.
     assert_eq!(
@@ -292,6 +294,7 @@ fn the_rail_draws_a_kind_from_a_fixed_table_and_nothing_else_of_a_call() {
             "final",
             "kind",
             "messageId",
+            "state",
             "text",
             "toolUseId"
         ]
@@ -337,4 +340,78 @@ fn the_rail_keeps_a_few_cells_and_the_pace_is_rust_s() {
     let rail = packed(include_str!("stage_rail.rs"));
     assert!(rail.contains("pubconstEVERY:Duration=Duration::from_millis(800);"));
     assert!(rail.contains("ifnow.saturating_duration_since(tab.cell)>=EVERY{"));
+}
+
+#[test]
+fn the_frame_s_word_is_from_a_fixed_table_and_rust_chooses_it() {
+    let js = packed(STAGE);
+    assert!(js.contains(
+        "varSTATES={working:\"Working\",waiting:\"Waiting\",human:\"Needsahuman\",done:\"Done\",};"
+    ));
+    // A state that is not an own key of the table changes nothing.
+    assert!(js.contains(
+        "if(p.event===\"frame\"){if(!Object.prototype.hasOwnProperty.call(STATES,p.state))return;s.state=p.state;paint(tab);return;}"
+    ));
+    assert_eq!(js.matches("p.state").count(), 2);
+    // The word and the class come from the table, never from the event.
+    assert!(js.contains(
+        "Object.keys(STATES).forEach(function(name){layer.classList.toggle(\"s-\"+name,s.state===name);});if(s.state!==null)s.stateEl.textContent=STATES[s.state];"
+    ));
+    // The word and its hold are Rust's; the tests are in `stage_frame.rs`.
+    assert!(!js.contains("3000") && !js.contains("HOLD"));
+    let frame = packed(include_str!("stage_frame.rs"));
+    assert!(frame.contains("Some((_,since))ifnow.saturating_sub(since)<HOLD_MS=>None,"));
+    // The style sheet has a colour for each word of the table.
+    let css = packed(CSS);
+    for (name, colour) in [
+        ("working", "var(--cyan)"),
+        ("waiting", "#7f8ea3"),
+        ("human", "var(--magenta)"),
+        ("done", "#2ee6c9"),
+    ] {
+        assert!(
+            css.contains(&format!(".stage.s-{name}{{--state:{colour};}}")),
+            "{name}"
+        );
+    }
+    assert!(css.contains(".stage-frame{position:absolute;inset:0;border:4pxsolidtransparent;transition:border-color900msease;}"));
+}
+
+/// A word says nothing new of a tab: it brings no Stage to a tab that
+/// showed none, and it ends no "Stand by".
+#[test]
+fn the_frame_brings_no_stage_up_and_goes_with_the_mode() {
+    let js = packed(STAGE);
+    let frame = &js[js.find("if(p.event===\"frame\"){").unwrap()..];
+    let frame = &frame[..frame.find("return;}").unwrap()];
+    assert!(!frame.contains("s.seen") && !frame.contains("s.last"));
+    // The branch comes after the one gate for the mode.
+    assert!(js.contains(
+        "functioncard(tab,p){if(!onAir||!tab||!tab.stage||!p)return;vars=tab.stage;if(p.event===\"frame\"){"
+    ));
+    assert!(js.contains("s.more=0;s.moreFailed=false;s.state=null;}"));
+    // With no Stage up the frame's parts are not seen: they are in the layer.
+    assert!(js.contains(
+        "varframe=el(\"div\",\"stage-frame\");varstate=el(\"div\",\"stage-state\");layer.appendChild(frame);layer.appendChild(state);"
+    ));
+}
+
+/// The bell of the tab in front counts for the frame: the window counts
+/// every bell of a tab, and a touch says that the person has seen them.
+#[test]
+fn the_window_counts_a_tab_s_bells_and_a_touch_sees_them() {
+    let main = packed(include_str!("../ui/main.js"));
+    assert_eq!(main.matches("tab.rings=").count(), 1);
+    assert_eq!(main.matches("tab.seenRings=").count(), 1);
+    let bell = main
+        .find("tab.rings=(tab.rings+1)%1000000;attention(tab,\"bell\");")
+        .unwrap();
+    assert!(main[bell..].starts_with("tab.rings=(tab.rings+1)%1000000;attention(tab,\"bell\");});"));
+    assert!(main.contains("if(signal===\"touched\"){"));
+    let touched = &main[main.find("if(signal===\"touched\"){").unwrap()..];
+    assert!(
+        touched.find("tab.seenRings=tab.rings;").unwrap()
+            < touched.find("if(tab.mark===null)return;").unwrap()
+    );
+    assert!(main.contains("attnSeq:0,rings:0,seenRings:0,};"));
 }

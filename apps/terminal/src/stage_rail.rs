@@ -7,6 +7,7 @@
 //! A counted call has no cell, so its end is not sent. Its failure is sent:
 //! the page marks the count.
 
+use crate::stage_frame::Said;
 use crate::stage_hook::Event;
 use crate::stage_inbox::Card;
 use serde::Serialize;
@@ -35,6 +36,8 @@ pub struct More {
 pub enum Shown {
     Card(Card),
     More(More),
+    /// The word of the state frame (`stage_frame.rs`).
+    Frame(Said),
 }
 
 struct Tab {
