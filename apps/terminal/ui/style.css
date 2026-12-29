@@ -178,7 +178,7 @@ body.broadcast .on-air { display: inline-block; }
    colour of the state. The colour changes in 900ms. "Needs a human" also
    breathes, slowly, and not under reduced motion. */
 .stage-frame { position: absolute; inset: 0; border: 4px solid transparent; transition: border-color 900ms ease; }
-.stage-state { flex: 0 0 auto; align-self: flex-start; display: none; margin-bottom: 14px; padding: 4px 18px 6px; border-radius: 8px; background: var(--state); color: var(--bg-0); font-size: 34px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; white-space: nowrap; transition: background-color 900ms ease; }
+.stage-state { flex: 0 0 auto; display: none; margin-bottom: 14px; padding: 4px 18px 6px; border-radius: 8px; background: var(--state); color: var(--bg-0); font-size: 34px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; white-space: nowrap; transition: background-color 900ms ease; }
 .stage.s-working { --state: var(--cyan); }
 .stage.s-waiting { --state: #7f8ea3; }
 .stage.s-human { --state: var(--magenta); }
@@ -186,6 +186,25 @@ body.broadcast .on-air { display: inline-block; }
 .stage.s-working .stage-frame, .stage.s-waiting .stage-frame, .stage.s-human .stage-frame, .stage.s-done .stage-frame { border-color: var(--state); }
 .stage.s-working .stage-state, .stage.s-waiting .stage-state, .stage.s-human .stage-state, .stage.s-done .stage-state { display: block; }
 .stage.s-human .stage-state { animation: stage-breathe 1800ms ease-in-out infinite alternate; }
+/* The pulse: beside the word, a clock of the work and a row of bars. A bar
+   is as high as the tab's shell wrote much in one second, and its height
+   changes in 900ms. The bars show while the word is Working, and not
+   under reduced motion; the clock stays. */
+.stage-head { flex: 0 0 auto; display: flex; align-items: center; gap: 18px; }
+.stage-clock { flex: 0 0 auto; margin-bottom: 14px; font-size: 34px; font-weight: 700; letter-spacing: 0.04em; font-variant-numeric: tabular-nums; color: var(--state); transition: color 900ms ease; }
+.stage-clock:empty { display: none; }
+.stage-pulse { flex: 1 1 0; min-width: 0; max-width: 520px; overflow: hidden; display: none; align-items: flex-end; gap: 6px; height: 46px; margin-bottom: 14px; transition: opacity 600ms ease; }
+.stage.s-working .stage-pulse { display: flex; }
+.stage.aside .stage-pulse { opacity: 0; }
+.stage-beat { flex: 1 1 0; min-width: 3px; height: 4px; border-radius: 2px; background: var(--state); transition: height 900ms ease; }
+.stage-beat.b1 { height: 9px; }
+.stage-beat.b2 { height: 14px; }
+.stage-beat.b3 { height: 20px; }
+.stage-beat.b4 { height: 25px; }
+.stage-beat.b5 { height: 30px; }
+.stage-beat.b6 { height: 36px; }
+.stage-beat.b7 { height: 41px; }
+.stage-beat.b8 { height: 46px; }
 /* The work rail: one cell for each tool call, a shape for its kind. A cell
    dims to 35% when its call ends, in 1.2s. A failed call turns magenta and
    stays bright. The word is of the call that runs now. */
@@ -216,6 +235,7 @@ body.broadcast .on-air { display: inline-block; }
   .stage.s-human .stage-state { animation: none; }
   .stage-name { transition: none; }
   .stage-card.intro .stage-name { font-size: 26px; }
+  .stage.s-working .stage-pulse { display: none; }
 }
 #term .xterm .xterm-viewport { overflow-y: hidden; background-color: transparent; } /* xterm.js 6 scrolls in an element of its own; this one kept a native scroll bar and a black ground, and both showed under the last row */
 .approval { flex: 0 0 auto; margin: 0 8px 6px 0; padding: 0.55rem 0.75rem; background: var(--bg-1); border: 1px solid var(--border-1); border-left: 4px solid var(--magenta); border-radius: 4px; font-family: var(--font-display); font-size: 0.85rem; outline: none; }
