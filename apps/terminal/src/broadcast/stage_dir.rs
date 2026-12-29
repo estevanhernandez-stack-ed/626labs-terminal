@@ -39,6 +39,19 @@ pub fn make(profile: &Path, parts: &[&str]) -> std::io::Result<PathBuf> {
     Ok(folder)
 }
 
+/// The folder of `parts` under `profile`, when it is there and every part is
+/// a real folder. Nothing is made, and no link is followed.
+pub fn find(profile: &Path, parts: &[&str]) -> Option<PathBuf> {
+    let mut folder = profile.to_path_buf();
+    for part in parts {
+        folder.push(part);
+        if !std::fs::symlink_metadata(&folder).ok()?.is_dir() {
+            return None;
+        }
+    }
+    Some(folder)
+}
+
 /// Puts `bytes` at `file`: `temp`, a new file in the same folder, then one
 /// rename. A folder or a link at `file` is refused and left as it is. On
 /// Unix the file is 0600.

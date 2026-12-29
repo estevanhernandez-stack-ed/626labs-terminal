@@ -364,6 +364,7 @@
     tabs.splice(idx, 1);
     // A closed Claude tab can come back: the list counts it after the kill.
     if (tab.id !== null) invoke("pty_kill", { id: tab.id }).then(refreshClosed, refreshClosed);
+    window.Stage.detach(tab);
     tab.term.dispose();
     tab.pane.remove();
     tab.tabEl.remove();
@@ -539,7 +540,7 @@
   }
 
   // The actions of the window that a shell must not get (keys.js).
-  var TAB_ACTIONS = ["new", "close", "next", "prev", "broadcast"];
+  var TAB_ACTIONS = ["new", "close", "next", "prev", "broadcast", "stage"];
 
   // Copies the selected text of a tab. xterm answers the page's own copy
   // event with its selection; the clipboard call is for a web view that
@@ -658,6 +659,12 @@
     } else if (which === "next") step(1);
     else if (which === "prev") step(-1);
     else if (which === "broadcast") setBroadcast(!broadcast.on);
+    else if (which === "stage") flipStage();
+  }
+
+  // The Stage or the tab as it is (stage.js). Its words are fixed.
+  function flipStage() {
+    showNotice(window.Stage.flip());
   }
 
   // ---- Broadcast mode (broadcast.rs): one switch for the whole window. Rust
@@ -684,6 +691,7 @@
     document.body.classList.toggle("broadcast", broadcast.on);
     if (view.notice) showNotice(view.notice);
     if (was === broadcast.on) return;
+    window.Stage.mode(broadcast.on);
     if (!notice.hidden) paintNotice();
     // The list of closed tabs holds names: the old rows go at once.
     if (broadcast.on) closedList.textContent = "";
@@ -839,6 +847,7 @@
       attnSeq: 0,
     };
     tabs.push(tab);
+    window.Stage.attach(tab, host);
     window.DocPanel.attach(tab);
     // A path that a program prints: a Ctrl+click opens it in the panel. A
     // path with no drive is read from the folder the tab started in.
@@ -1283,6 +1292,13 @@
     var tab = byId(p.id);
     if (tab) tab.term.write(p.data);
     else pending.push(p);
+  });
+
+  // A card of the Stage (stage.js). Rust checked the tab's token and masked
+  // the text. The tab is the one whose number the event holds.
+  on("stage", function (event) {
+    var p = event.payload;
+    if (p && typeof p.tab === "number") window.Stage.card(byId(p.tab), p);
   });
 
   on("broadcast", function (event) {

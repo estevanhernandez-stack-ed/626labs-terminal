@@ -67,8 +67,6 @@ impl Tokens {
     }
 
     /// Whether `given` is the token of `tab`, in constant time.
-    // No caller yet: the reader of the inbox is the next item.
-    #[allow(dead_code)]
     pub fn check(&self, tab: u32, given: &str) -> bool {
         self.map()
             .get(&tab)

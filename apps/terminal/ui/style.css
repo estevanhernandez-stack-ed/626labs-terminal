@@ -122,6 +122,33 @@ body.broadcast .on-air { display: inline-block; }
 #term .pane .shell-col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
 #term .pane .term-host { flex: 1 1 auto; min-height: 0; }
 #term .pane .xterm { height: 100%; }
+/* The Stage (stage.js): on air, an agent's messages as large cards over its
+   tab. The layer takes no click, so the tab below works as always. For a
+   stream: no text under 26px, no line under 3px, and no change of
+   brightness faster than 600ms. With reduced motion a card only fades. A
+   card is opaque, so the tab's text never shows through its words. */
+#term .pane .term-host { position: relative; }
+.stage { position: absolute; inset: 0; z-index: 20; pointer-events: none; display: flex; flex-direction: column; justify-content: flex-end; padding: 24px 28px 28px 18px; background: rgba(9, 16, 35, 0.9); font-family: var(--font-display); visibility: hidden; opacity: 0; transition: opacity 600ms ease, visibility 0s linear 600ms; }
+.stage.up { visibility: visible; opacity: 1; transition: opacity 600ms ease; }
+.stage-cards { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; justify-content: flex-end; gap: 16px; }
+.stage-card { position: relative; flex: 0 0 auto; max-height: 16%; display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden; padding: 16px 24px 18px 32px; --card: #101f33; background: var(--card); border: 3px solid #22364d; border-radius: 12px; color: #7f8ea3; font-size: 26px; line-height: 1.3; font-weight: 500; transition: color 700ms ease, background-color 700ms ease, border-color 700ms ease; animation: stage-in 700ms ease backwards; }
+.stage-card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 8px; background: var(--fg-3); }
+.stage-card.now { flex: 0 1 auto; min-height: 0; max-height: none; padding: 22px 26px 30px 34px; font-size: 30px; line-height: 1.32; --card: #152a40; border-color: #33485f; color: var(--fg-1); }
+.stage-card.now::before { background: var(--gradient); }
+.stage-fade { display: none; position: absolute; left: 8px; right: 0; top: 0; height: 64px; background: linear-gradient(to bottom, var(--card) 12%, transparent); }
+.stage-card.long .stage-fade { display: block; }
+.stage-card.live::after { content: ""; position: absolute; left: 34px; bottom: 12px; width: 56px; height: 5px; border-radius: 3px; background: var(--gradient); animation: stage-live 1800ms ease-in-out infinite alternate; }
+.stage-text { flex: 0 0 auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.stage-idle { display: none; margin: auto; padding-bottom: 14px; border-bottom: 5px solid var(--cyan); font-size: 64px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--fg-2); animation: stage-fade 900ms ease backwards; }
+.stage.idle .stage-cards { display: none; }
+.stage.idle .stage-idle { display: block; }
+@keyframes stage-in { from { opacity: 0; transform: translateY(20px); } }
+@keyframes stage-fade { from { opacity: 0; } }
+@keyframes stage-live { from { opacity: 0.35; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .stage-card { animation-name: stage-fade; }
+  .stage-card.live::after { animation: none; }
+}
 #term .xterm .xterm-viewport { overflow-y: hidden; background-color: transparent; } /* xterm.js 6 scrolls in an element of its own; this one kept a native scroll bar and a black ground, and both showed under the last row */
 .approval { flex: 0 0 auto; margin: 0 8px 6px 0; padding: 0.55rem 0.75rem; background: var(--bg-1); border: 1px solid var(--border-1); border-left: 4px solid var(--magenta); border-radius: 4px; font-family: var(--font-display); font-size: 0.85rem; outline: none; }
 .approval.ok { border-left-color: var(--teal); }

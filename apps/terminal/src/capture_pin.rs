@@ -91,6 +91,7 @@ fn no_code_sets_the_title_at_run_time() {
         ("edit.js", include_str!("../ui/edit.js")),
         ("tabmenu.js", include_str!("../ui/tabmenu.js")),
         ("keys.js", include_str!("../ui/keys.js")),
+        ("stage.js", include_str!("../ui/stage.js")),
     ] {
         assert!(!src.contains(&js_call), "{name}");
         assert!(!src.contains(&js_field), "{name}");

@@ -217,7 +217,7 @@ fn the_hide_key_and_the_widths_are_the_ones_in_the_notes() {
     ));
     let keys = packed(include_str!("../../ui/keys.js"));
     assert!(keys.contains(
-        "functionwindows(e){if(!isKey(e))returne.ctrlKey?\"open-path\":null;if(e.type!==\"keydown\")returnnull;vark=String(e.key).toLowerCase();if(e.ctrlKey&&!e.altKey){if(e.shiftKey&&k===\"t\")return\"new\";if(e.shiftKey&&k===\"w\")return\"close\";if(e.key===\"Tab\")returne.shiftKey?\"prev\":\"next\";if(!e.metaKey){if(k===\"c\")returne.shiftKey?\"copy\":\"copy-or-interrupt\";if(k===\"v\"&&!e.shiftKey)return\"paste\";if(k===\"m\"&&e.shiftKey)return\"panel\";if(k===\"b\"&&e.shiftKey)return\"broadcast\";if(k===\"s\"&&!e.shiftKey)return\"save\";}}if(e.altKey&&!e.ctrlKey&&!e.shiftKey){if(e.key===\"ArrowLeft\")return\"back\";if(e.key===\"ArrowRight\")return\"forward\";}returnnull;}"
+        "functionwindows(e){if(!isKey(e))returne.ctrlKey?\"open-path\":null;if(e.type!==\"keydown\")returnnull;vark=String(e.key).toLowerCase();if(e.ctrlKey&&!e.altKey){if(e.shiftKey&&k===\"t\")return\"new\";if(e.shiftKey&&k===\"w\")return\"close\";if(e.key===\"Tab\")returne.shiftKey?\"prev\":\"next\";if(!e.metaKey){if(k===\"c\")returne.shiftKey?\"copy\":\"copy-or-interrupt\";if(k===\"v\"&&!e.shiftKey)return\"paste\";if(k===\"m\"&&e.shiftKey)return\"panel\";if(k===\"b\"&&e.shiftKey)return\"broadcast\";if(k===\"s\"&&e.shiftKey)return\"stage\";if(k===\"s\"&&!e.shiftKey)return\"save\";}}if(e.altKey&&!e.ctrlKey&&!e.shiftKey){if(e.key===\"ArrowLeft\")return\"back\";if(e.key===\"ArrowRight\")return\"forward\";}returnnull;}"
     ));
     // Windows gets that table: Rust says the platform, and the Windows
     // table holds until it says macOS.
