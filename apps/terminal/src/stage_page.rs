@@ -68,8 +68,10 @@ fn a_card_is_text_and_never_markup() {
     // The places that set words: the fixed word, the two clears, a card,
     // on the rail a word of the fixed table and the count, the word of the
     // state frame from its table, the clock of the work (digits that the
-    // script makes from two times), and a role's name from its table.
-    assert_eq!(js.matches(".textContent=").count(), 9);
+    // script makes from two times), and a role's name from its table. A
+    // figure adds four: its box, emptied before it is drawn and after its
+    // fade, and a row's words and value.
+    assert_eq!(js.matches(".textContent=").count(), 13);
     assert!(js.contains("s.clockEl.textContent=clockOf(s,Date.now());"));
     assert!(js.contains("c.nameEl.textContent=named?nameOf(role,c.voice):\"\";"));
     assert!(js.contains("if(s.state!==null)s.stateEl.textContent=STATES[s.state];"));
@@ -263,11 +265,14 @@ fn the_stage_keeps_the_rules_of_a_stream() {
         "{sizes} {times} {lines}"
     );
     // The sizes of the Stage's text, in the order of the sheet: an older
-    // card, the newest card, the other speaker's card, a name, a new
-    // speaker's name, Stand by, the
-    // state's word, the clock, the rail's word and count, and a new
-    // speaker's name with reduced motion.
-    assert_eq!(text, [20, 24, 20, 20, 26, 48, 26, 26, 22, 20, 20]);
+    // card, the newest card, the other speaker's card, a name, a figure's
+    // words and value and its one, two or three large counts, a new
+    // speaker's name, Stand by, the state's word, the clock, the rail's
+    // word and count, and a new speaker's name with reduced motion.
+    assert_eq!(
+        text,
+        [20, 24, 20, 20, 20, 20, 72, 56, 44, 26, 48, 26, 26, 22, 20, 20]
+    );
     // A card's room follows its text.
     let css = packed(CSS);
     assert!(css.contains("justify-content:flex-end;gap:12px;transition:opacity600msease;}"));
@@ -320,9 +325,11 @@ fn the_rail_draws_a_kind_from_a_fixed_table_and_nothing_else_of_a_call() {
     // The one class that comes from an event is that fixed kind.
     assert!(js.contains("varkind=kindOf(p);varnode=el(\"div\",\"stage-cellk-\"+kind);"));
     assert_eq!(js.matches("p.kind").count(), 2);
-    // Twenty-two elements are made, and one class of them holds a kind.
-    assert_eq!(js.matches("el(\"div\",").count(), 22);
-    assert_eq!(js.matches("el(\"div\",\"stage").count(), 22);
+    // Twenty-nine elements are made, and one class of them holds a kind.
+    // Seven are a figure's: its two boxes, and a row's five. A bar's class
+    // ends in a step that the script counts, of 0 to 20.
+    assert_eq!(js.matches("el(\"div\",").count(), 29);
+    assert_eq!(js.matches("el(\"div\",\"stage").count(), 29);
     // No command, no path, no name of a tool: the script reads these fields
     // of an event and no other.
     assert_eq!(
@@ -707,7 +714,7 @@ fn a_host_tab_with_two_names_speaks_with_two_voices() {
         "functionspeak(s,from,id,text,card,pair){varlines=[];functionflush(){varmore=lines.join(\"\\n\");varnone=lines.length===0||(!card&&more.trim()===\"\");lines=[];if(none)return;if(!card)card=newCard(s,from,id);write(card,more);}text.split(\"\\n\").forEach(function(line){varsaid=markOf(line,pair);if(!said){lines.push(line);return;}flush();"
     ));
     assert!(js.contains(
-        "varused=card&&(card.text.trim()!==\"\"||card.picture!==null);if(used&&card.voice!==said.voice){card.done=true;card=null;}if(!card)card=newCard(s,from,id);card.voice=said.voice;lines.push(said.rest);});flush();returncard;}"
+        "varused=card&&(card.text.trim()!==\"\"||card.picture!==null||card.figure!==null);if(used&&card.voice!==said.voice){card.done=true;card=null;}if(!card)card=newCard(s,from,id);card.voice=said.voice;lines.push(said.rest);});flush();returncard;}"
     ));
     assert!(js.contains(
         "if(!card&&p.text===\"\")returnfalse;if(pair)card=speak(s,from,p.messageId,p.text,card,pair);else{if(!card)card=newCard(s,from,p.messageId);write(card,p.text);}if(card&&p.final===true)card.done=true;returncard!==null;});}"
@@ -841,28 +848,38 @@ fn a_host_s_line_shows_a_picture_and_a_face_stands_for_a_shape() {
     assert!(js.contains(
         "varwords=roleOf(card.from)===SHOWS?shown(card,more):more;card.text=tail(joined(card.text,words));"
     ));
+    // A line that shows a picture or a figure is not text. The card keeps
+    // the last one, and never both.
     assert!(js.contains(
-        "functionshown(card,more){returnmore.split(\"\\n\").filter(function(line){varname=pictureOf(line);if(name!==null)card.picture=name;returnname===null;}).join(\"\\n\");}"
+        "functionshown(card,more){returnmore.split(\"\\n\").filter(function(line){varname=pictureOf(line);vardrawn=name===null?figureOf(line):null;if(name===null&&drawn===null)returntrue;card.picture=name;card.figure=drawn;returnfalse;}).join(\"\\n\");}"
     ));
     assert_eq!(js.matches(".picture=").count(), 1);
     assert_eq!(js.matches("pictureOf(").count(), 2);
     assert_eq!(js.matches("shown(").count(), 2);
     assert_eq!(js.matches("packName(").count(), 4);
-    // The Stage's picture is that of its newest card that has one, and not
-    // at Stand by. A picture that is not read yet changes nothing, and no
-    // change starts before the last one is over.
+    // The Stage's picture is that of its newest card that has one, or that
+    // card's figure, and not at Stand by. A picture that is not read yet
+    // changes nothing, and no change starts before the last one is over.
     assert!(js.contains(
-        "functionpaintShot(s,idle,now){varwant=null;for(vari=s.cards.length-1;i>=0&&want===null&&!idle;i--){if(kept[s.cards[i].picture]!==\"none\")want=s.cards[i].picture;}varsource=want!==null?picture(want):null;"
+        "functionpaintShot(s,idle,now){varwant=null;vardrawn=null;for(vari=s.cards.length-1;i>=0&&want===null&&drawn===null&&!idle;i--){if(s.cards[i].figure!==null)drawn=s.cards[i].figure;elseif(kept[s.cards[i].picture]!==\"none\")want=s.cards[i].picture;}varsource=want!==null?picture(want):drawn;"
     ));
     assert!(js.contains(
-        "varwaits=want!==null&&source===null&&kept[want]===\"wait\";if(source===null)want=null;if(!waits&&want!==s.shot&&now>=s.shotUntil)shot(s,want,source);"
+        "varwaits=want!==null&&source===null&&kept[want]===\"wait\";if(source===null)want=null;if(drawn!==null)want=drawn.key;"
+    ));
+    // A picture and a figure do not cross: the one fades out first.
+    assert!(js.contains(
+        "if(want!==null&&s.shot!==null&&(drawn!==null)!==s.figured)want=null;if(!waits&&want!==s.shot&&now>=s.shotUntil)shot(s,want,source);"
     ));
     assert!(js.contains("s.layer.classList.toggle(\"pictured\",s.shot!==null||now<s.shotUntil);}"));
     assert!(js.contains("paintShot(s,s.layer.classList.contains(\"idle\"),now);"));
-    // Two canvases take turns, so one picture fades out while the next
-    // fades in. A canvas lets its pixels go after its fade.
+    // Two boxes take turns, so one picture fades out while the next fades
+    // in. After its fade a canvas lets its pixels go, and a figure its
+    // words.
     assert!(js.contains(
-        "functionshot(s,name,source){varnext=-1;if(name!==null){next=s.shotOn===0?1:0;copy(source,s.shotEls[next],0);}s.shotEls.forEach(function(node,i){node.classList.toggle(\"on\",i===next);});s.shotOn=next;s.shot=name;s.shotUntil=Date.now()+SHOT_MS;setTimeout(function(){if(Date.now()<s.shotUntil)return;s.shotEls.forEach(function(node,i){if(i!==s.shotOn)node.width=0;});},SHOT_MS+100);}"
+        "functionshot(s,name,source){varnext=-1;varisFigure=name!==null&&typeofsource.kind===\"string\";if(name!==null){next=s.shotOn===0?1:0;if(isFigure)figure(source,s.figureEls[next]);elsecopy(source,s.shotEls[next],0);}s.shotEls.forEach(function(node,i){node.classList.toggle(\"on\",i===next&&!isFigure);});s.figureEls.forEach(function(node,i){node.classList.toggle(\"on\",i===next&&isFigure);});"
+    ));
+    assert!(js.contains(
+        "if(name!==null)s.figured=isFigure;s.layer.classList.toggle(\"figured\",s.figured);s.shotOn=next;s.shot=name;s.shotUntil=Date.now()+SHOT_MS;setTimeout(function(){if(Date.now()<s.shotUntil)return;s.shotEls.forEach(function(node){if(!node.classList.contains(\"on\"))node.width=0;});s.figureEls.forEach(function(node){if(!node.classList.contains(\"on\"))node.textContent=\"\";});},SHOT_MS+100);}"
     ));
     assert_eq!(js.matches("shot(s,").count(), 3);
     assert_eq!(js.matches("shot(tab.stage,").count(), 1);
@@ -873,7 +890,7 @@ fn a_host_s_line_shows_a_picture_and_a_face_stands_for_a_shape() {
     assert!(css.contains(
         ".stage-shot{flex:00auto;position:relative;height:0;overflow:hidden;transition:opacity600msease;}.stage.pictured.stage-shot{height:42%;margin-bottom:16px;}.stage.aside.stage-shot{opacity:0;}.stage-shot-pic{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0;transition:opacity900msease;}.stage-shot-pic.on{opacity:1;}"
     ));
-    assert_eq!(css.matches(".stage-shot").count(), 5);
+    assert_eq!(css.matches(".stage-shot").count(), 6);
     // A face: the picture with the speaker's name, or for the first voice
     // the one with the role's own word. It is drawn once on its card.
     assert!(js.contains(
@@ -891,6 +908,100 @@ fn a_host_s_line_shows_a_picture_and_a_face_stands_for_a_shape() {
     assert!(css.find(ring).unwrap() > css.rfind(".stage-mark{clip-path:polygon(").unwrap());
     assert!(css.contains(
         ".stage-face{display:none;width:100%;height:100%;}.stage-card.faced.stage-face{display:block;}"
+    ));
+}
+
+/// A Host's line can ask for a chart, counts or a meter. The Stage draws it
+/// from the numbers of that line alone: no file, no address, no markup. The
+/// words are the tab's masked text and are set as text.
+#[test]
+fn a_host_s_line_draws_a_chart_counts_or_a_meter_from_its_own_numbers() {
+    let js = packed(STAGE);
+    // The mark is alone on its line and has one of three words. An item is
+    // up to 24 characters of words, then a number: digits, a comma only
+    // before a group of three, two decimals at most, one letter of scale.
+    // A meter is a percent, or two whole numbers under a million.
+    assert!(js.contains(
+        r#"varFIGURE=/^\s*\[(chart|count|meter):\s*([^\[\]]{1,160})\]\s*$/i;varITEM=/^(.{1,24}?)[\s:=]+((?:[0-9]{1,3}(?:,[0-9]{3}){1,4}|[0-9]{1,15})(?:\.[0-9]{1,2})?)([kKmMbBtT]?)$/;varPART=/^(.{1,24}?)[\s:=]+(?:([0-9]{1,3})%|([0-9]{1,3}(?:,[0-9]{3})?|[0-9]{1,6})\s*(?:of|\/)\s*([0-9]{1,3}(?:,[0-9]{3})?|[0-9]{1,6}))$/i;"#
+    ));
+    // Between two items: a semicolon, a bar, or a comma that no digit
+    // follows. Five bars, three counts, and nine characters of a value.
+    assert!(js.contains(
+        r#"varBETWEEN=/\s*[;|]\s*|,\s+|,(?=[^0-9])/;varSCALE={k:1e3,m:1e6,b:1e9,t:1e12};varMAX_BARS=5;varMAX_COUNTS=3;varMAX_VALUE=9;"#
+    ));
+    assert!(js.contains("varSTEPS=20;"));
+    assert!(js.contains(
+        "functionamount(digits,scale){varby=scale?SCALE[scale.toLowerCase()]:1;returnparseFloat(digits.replace(/,/g,\"\"))*by;}"
+    ));
+    assert!(js.contains(
+        "functionitemOf(text){varm=ITEM.exec(text.trim());if(!m)returnnull;varn=amount(m[2],m[3]);varvalue=m[2]+m[3];if(!isFinite(n)||value.length>MAX_VALUE)returnnull;return{label:m[1].trim(),value:value,n:n,part:0};}"
+    ));
+    // A line that is not all of this is no figure, and stays plain text.
+    assert!(js.contains(
+        "functionfigureOf(line){varm=FIGURE.exec(line);if(!m)returnnull;varkind=m[1].toLowerCase();varbody=m[2].trim();varkey=\"=\"+kind+\":\"+body.toLowerCase();if(kind===\"meter\"){varg=PART.exec(body);if(!g)returnnull;varper=g[2]!==undefined;varpart=per?amount(g[2],\"\")/100:amount(g[3],\"\")/amount(g[4],\"\");"
+    ));
+    assert!(js.contains(
+        "if(!isFinite(part))returnnull;varsaid=per?g[2]+\"%\":g[3]+\"of\"+g[4];varrow={label:g[1].trim(),value:said,n:part,part:Math.min(1,part)};return{kind:kind,key:key,rows:[row]};}varrows=body.split(BETWEEN).map(itemOf);varleast=kind===\"chart\"?2:1;varmost=kind===\"chart\"?MAX_BARS:MAX_COUNTS;if(rows.length<least||rows.length>most||rows.indexOf(null)!==-1)returnnull;vartop=0;rows.forEach(function(r){top=Math.max(top,r.n);});"
+    ));
+    assert!(js.contains(
+        "if(kind===\"chart\"&&!(top>0))returnnull;rows.forEach(function(r){r.part=top>0?r.n/top:0;});return{kind:kind,key:key,rows:rows};}"
+    ));
+    // Only a Host's line is looked at: a figure comes from the one place
+    // that takes a picture's mark, and from no event.
+    assert!(js.contains("varwords=roleOf(card.from)===SHOWS?shown(card,more):more;"));
+    assert_eq!(js.matches("figureOf(").count(), 2);
+    assert_eq!(js.matches("itemOf").count(), 2);
+    assert_eq!(js.matches("amount(").count(), 5);
+    assert_eq!(js.matches(".figure=").count(), 1);
+    assert!(js.contains("figure:null,"));
+    // A bar's length is a class of 21, never a number in a style. A value
+    // above zero shows one step, and only a full value shows a full bar.
+    assert!(js.contains(
+        "functionstepOf(part){if(!(part>0))return0;if(part>=1)returnSTEPS;returnMath.min(STEPS-1,Math.max(1,Math.round(part*STEPS)));}"
+    ));
+    assert_eq!(js.matches("stepOf(").count(), 2);
+    // The figure is elements and text. Its classes are the kind, of three,
+    // and the count of its rows.
+    assert!(js.contains(
+        "functionfigure(drawn,node){node.textContent=\"\";node.className=\"stage-figuref-\"+drawn.kind+\"n\"+drawn.rows.length;drawn.rows.forEach(function(r){varrow=el(\"div\",\"stage-figure-row\");varlabel=el(\"div\",\"stage-figure-label\");label.textContent=r.label;row.appendChild(label);if(drawn.kind!==\"count\"){vartrack=el(\"div\",\"stage-figure-track\");track.appendChild(el(\"div\",\"stage-figure-barw\"+stepOf(r.part)));row.appendChild(track);}varvalue=el(\"div\",\"stage-figure-value\");value.textContent=r.value;row.appendChild(value);node.appendChild(row);});}"
+    ));
+    assert_eq!(js.matches("figure(").count(), 2);
+    // Two places set a whole class name: the maker of an element, from a
+    // fixed word, and this one.
+    assert_eq!(js.matches(".className=").count(), 2);
+    assert!(js.contains("node.className=cls;"));
+    // A Stage has two boxes for a figure, beside the two for a picture.
+    assert!(js.contains(
+        "varfigures=[el(\"div\",\"stage-figure\"),el(\"div\",\"stage-figure\")];box.appendChild(figures[0]);box.appendChild(figures[1]);"
+    ));
+    assert!(js.contains("figureEls:figures,"));
+    assert!(js.contains("figured:false,"));
+    assert_eq!(js.matches("s.figured=").count(), 1);
+    assert_eq!(js.matches("\"figured\"").count(), 1);
+    let css = packed(CSS);
+    // For a stream: a figure comes and goes in 900 ms, as a picture does.
+    // Its box is as high as its rows, and that rule comes after the
+    // picture's, so it wins. The colours are variables, for themes.
+    assert!(css.contains(
+        ".stage.figured.stage-shot{display:grid;align-content:center;height:auto;}.stage-figure{grid-area:1/1;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:10px;opacity:0;transition:opacity900msease;--figure-ink:var(--fg-1);--figure-soft:var(--fg-3);--figure-track:rgba(255,255,255,0.1);--figure-1:var(--cyan);--figure-2:var(--magenta);--figure-3:var(--teal);--figure-4:var(--voice-2,#ffc857);--figure-5:var(--fg-1);}.stage-figure.on{opacity:1;}"
+    ));
+    assert!(
+        css.find(".stage.pictured.stage-shot{").unwrap()
+            < css.find(".stage.figured.stage-shot{").unwrap()
+    );
+    // Words are 20px, a bar is 18px high, and a bar above zero is 6px wide
+    // or more.
+    assert!(css.contains(
+        ".stage-figure:not(:empty){padding:12px04px;}.stage-figure-row{display:flex;align-items:center;gap:16px;min-width:0;--figure-bar:var(--figure-1);}.stage-figure-row:nth-child(2){--figure-bar:var(--figure-2);}.stage-figure-row:nth-child(3){--figure-bar:var(--figure-3);}.stage-figure-row:nth-child(4){--figure-bar:var(--figure-4);}.stage-figure-row:nth-child(5){--figure-bar:var(--figure-5);}.stage-figure-label{flex:0022%;min-width:0;font-size:20px;line-height:1.2;color:var(--figure-soft);text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}.stage-figure-track{flex:11auto;min-width:0;height:18px;border-radius:9px;background:var(--figure-track);overflow:hidden;}.stage-figure-bar{width:0;height:100%;border-radius:9px;background:var(--figure-bar);}.stage-figure-bar:not(.w0){min-width:6px;}"
+    ));
+    // Every step has its length, and there is no other.
+    for step in 1..=20 {
+        let rule = format!(".stage-figure-bar.w{step}{{width:{}%;}}", step * 5);
+        assert!(css.contains(&rule), "{rule}");
+    }
+    assert_eq!(css.matches(".stage-figure-bar.w").count(), 20);
+    assert!(css.contains(
+        ".stage-figure-value{flex:00auto;min-width:5ch;font-size:20px;line-height:1.2;font-weight:600;color:var(--figure-ink);font-variant-numeric:tabular-nums;white-space:nowrap;}.stage-figure.f-meter.stage-figure-track{height:28px;border-radius:14px;}.stage-figure.f-meter.stage-figure-bar{border-radius:14px;}.stage-figure.f-count{flex-direction:row;align-items:center;justify-content:space-evenly;gap:24px;}.stage-figure.f-count.stage-figure-row{flex-direction:column-reverse;gap:6px;}.stage-figure.f-count.stage-figure-label{flex:00auto;max-width:100%;text-align:center;}.stage-figure.f-count.stage-figure-value{min-width:0;font-size:72px;line-height:1;color:var(--figure-bar);}.stage-figure.f-count.n2.stage-figure-value{font-size:56px;}.stage-figure.f-count.n3.stage-figure-value{font-size:44px;}"
     ));
 }
 

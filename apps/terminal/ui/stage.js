@@ -95,6 +95,30 @@
   // a line of a tab with this role counts.
   var SHOW = /^\s*\[picture:\s*([A-Za-z0-9][A-Za-z0-9 -]{0,31})\]\s*$/i;
   var SHOWS = "host";
+  // A figure: a chart, counts or a meter that the Stage draws from a Host's
+  // own numbers. The mark is alone on its line, as a picture's:
+  //   [chart: Eggs 120, Coins 45, Gems 9]     2 to 5 bars
+  //   [count: Eggs 1,240, Coins 3.2M]         1 to 3 large numbers
+  //   [meter: Level 7 of 10]  or  [meter: Quest 70%]
+  // A value is digits, with a comma before each three if it has commas, at
+  // most two decimals and one of k, M, B, T: 9 characters at most. A
+  // meter's two numbers are whole, under a million. The words are the
+  // tab's masked text (Rust masks a message before the page has it) and are
+  // drawn as text. A line that is not all of this stays plain text.
+  var FIGURE = /^\s*\[(chart|count|meter):\s*([^\[\]]{1,160})\]\s*$/i;
+  var ITEM =
+    /^(.{1,24}?)[\s:=]+((?:[0-9]{1,3}(?:,[0-9]{3}){1,4}|[0-9]{1,15})(?:\.[0-9]{1,2})?)([kKmMbBtT]?)$/;
+  var PART =
+    /^(.{1,24}?)[\s:=]+(?:([0-9]{1,3})%|([0-9]{1,3}(?:,[0-9]{3})?|[0-9]{1,6})\s*(?:of|\/)\s*([0-9]{1,3}(?:,[0-9]{3})?|[0-9]{1,6}))$/i;
+  // Between two items: a semicolon, a bar, or a comma that no digit follows
+  // (a comma between digits is a part of the number).
+  var BETWEEN = /\s*[;|]\s*|,\s+|,(?=[^0-9])/;
+  var SCALE = { k: 1e3, m: 1e6, b: 1e9, t: 1e12 };
+  var MAX_BARS = 5;
+  var MAX_COUNTS = 3;
+  var MAX_VALUE = 9;
+  // A bar's length is one of this many steps.
+  var STEPS = 20;
   // The types that Rust lets through, by a file's first byte.
   var TYPES = { 137: "image/png", 255: "image/jpeg", 82: "image/webp" };
   // A read picture is kept with this many pixels a side at most, and this
@@ -161,6 +185,10 @@
     var shots = [el("canvas", "stage-shot-pic"), el("canvas", "stage-shot-pic")];
     box.appendChild(shots[0]);
     box.appendChild(shots[1]);
+    // A figure is drawn as elements and text, in the same place.
+    var figures = [el("div", "stage-figure"), el("div", "stage-figure")];
+    box.appendChild(figures[0]);
+    box.appendChild(figures[1]);
     layer.appendChild(box);
     var cards = el("div", "stage-cards");
     var idle = el("div", "stage-idle");
@@ -192,9 +220,12 @@
       workSince: 0,
       workFor: 0,
       shotEls: shots,
+      figureEls: figures,
       // The canvas that shows, or -1, the name of its picture, and when the
       // last change of the picture is over.
       shotOn: -1,
+      // The box holds a figure, or held one last: it has a figure's height.
+      figured: false,
       shot: null,
       shotUntil: 0,
     };
@@ -383,6 +414,8 @@
       // The picture that a line of the card asked for, and the face that is
       // drawn on the card: names of the pack, or null.
       picture: null,
+      // The figure that a line of the card asked for, or null.
+      figure: null,
       face: null,
       faceEl: face,
       // Another speaker than the card before: its name shows large for a time.
@@ -394,7 +427,8 @@
   }
 
   function write(card, more) {
-    // In a Host tab, a line that shows a picture of the pack is not text.
+    // In a Host tab, a line that shows a picture of the pack or a figure
+    // is not text.
     var words = roleOf(card.from) === SHOWS ? shown(card, more) : more;
     card.text = tail(joined(card.text, words));
     // An empty line at the start or the end is not drawn.
@@ -448,7 +482,8 @@
       flush();
       // The other host's turn: the card that has words or a picture is
       // ended. An empty card takes the mark, and a host goes on in its own.
-      var used = card && (card.text.trim() !== "" || card.picture !== null);
+      var used =
+        card && (card.text.trim() !== "" || card.picture !== null || card.figure !== null);
       if (used && card.voice !== said.voice) {
         card.done = true;
         card = null;
@@ -593,17 +628,107 @@
     return m ? packName(m[1]) : null;
   }
 
-  // Takes the lines that show a picture out of a batch. The card keeps the
-  // last name.
+  // Takes the lines that show a picture or a figure out of a batch. The
+  // card keeps the last one: a picture's name or a figure, never both.
   function shown(card, more) {
     return more
       .split("\n")
       .filter(function (line) {
         var name = pictureOf(line);
-        if (name !== null) card.picture = name;
-        return name === null;
+        var drawn = name === null ? figureOf(line) : null;
+        if (name === null && drawn === null) return true;
+        card.picture = name;
+        card.figure = drawn;
+        return false;
       })
       .join("\n");
+  }
+
+  // ---- Figures.
+
+  // A value as a number, or NaN: "1,240" is 1240, and "3.2M" is 3200000.
+  function amount(digits, scale) {
+    var by = scale ? SCALE[scale.toLowerCase()] : 1;
+    return parseFloat(digits.replace(/,/g, "")) * by;
+  }
+
+  // One item of a chart or a count: its words, its value as it was
+  // written, and the number. Null for anything else.
+  function itemOf(text) {
+    var m = ITEM.exec(text.trim());
+    if (!m) return null;
+    var n = amount(m[2], m[3]);
+    var value = m[2] + m[3];
+    if (!isFinite(n) || value.length > MAX_VALUE) return null;
+    return { label: m[1].trim(), value: value, n: n, part: 0 };
+  }
+
+  // The figure that a line asks for, or null: the line is plain text. A
+  // figure is its kind, a key that says when two are the same, and rows
+  // with a part from 0 to 1 for the bar.
+  function figureOf(line) {
+    var m = FIGURE.exec(line);
+    if (!m) return null;
+    var kind = m[1].toLowerCase();
+    var body = m[2].trim();
+    var key = "=" + kind + ":" + body.toLowerCase();
+    if (kind === "meter") {
+      var g = PART.exec(body);
+      if (!g) return null;
+      var per = g[2] !== undefined;
+      var part = per ? amount(g[2], "") / 100 : amount(g[3], "") / amount(g[4], "");
+      // 0 of 0 gives no number, and 3 of 0 gives none that has an end.
+      if (!isFinite(part)) return null;
+      var said = per ? g[2] + "%" : g[3] + " of " + g[4];
+      var row = { label: g[1].trim(), value: said, n: part, part: Math.min(1, part) };
+      return { kind: kind, key: key, rows: [row] };
+    }
+    var rows = body.split(BETWEEN).map(itemOf);
+    var least = kind === "chart" ? 2 : 1;
+    var most = kind === "chart" ? MAX_BARS : MAX_COUNTS;
+    if (rows.length < least || rows.length > most || rows.indexOf(null) !== -1) return null;
+    var top = 0;
+    rows.forEach(function (r) {
+      top = Math.max(top, r.n);
+    });
+    // A chart of nothing but zeros has no bar to draw.
+    if (kind === "chart" && !(top > 0)) return null;
+    rows.forEach(function (r) {
+      r.part = top > 0 ? r.n / top : 0;
+    });
+    return { kind: kind, key: key, rows: rows };
+  }
+
+  // A bar's length is a class of a fixed list, never a number in a style.
+  // A value above zero shows one step at least, and only a full value
+  // shows a full bar.
+  function stepOf(part) {
+    if (!(part > 0)) return 0;
+    if (part >= 1) return STEPS;
+    return Math.min(STEPS - 1, Math.max(1, Math.round(part * STEPS)));
+  }
+
+  // Draws a figure in one of the Stage's two figure boxes: for each row its
+  // words, its bar (not for a count) and its value. Every word is set as
+  // text. The classes are the kind, of three, and the count of the rows.
+  function figure(drawn, node) {
+    node.textContent = "";
+    node.className = "stage-figure f-" + drawn.kind + " n" + drawn.rows.length;
+    drawn.rows.forEach(function (r) {
+      var row = el("div", "stage-figure-row");
+      var label = el("div", "stage-figure-label");
+      label.textContent = r.label;
+      row.appendChild(label);
+      if (drawn.kind !== "count") {
+        var track = el("div", "stage-figure-track");
+        track.appendChild(el("div", "stage-figure-bar w" + stepOf(r.part)));
+        row.appendChild(track);
+      }
+      var value = el("div", "stage-figure-value");
+      value.textContent = r.value;
+      row.appendChild(value);
+      node.appendChild(row);
+    });
   }
 
   // The picture that is a speaker's face: the one with the speaker's name,
@@ -687,43 +812,64 @@
     c.el.classList.toggle("faced", c.face !== null);
   }
 
-  // The Stage's picture is that of its newest card that has one, and a
-  // picture that was refused does not count. It stays while that card is
-  // on the Stage. Two canvases take turns: one picture fades out while the
-  // next fades in, and no change starts before the last one is over.
+  // The Stage's picture is that of its newest card that has one, or that
+  // card's figure, and a picture that was refused does not count. It stays
+  // while that card is on the Stage. Two boxes take turns: one picture
+  // fades out while the next fades in, and no change starts before the last
+  // one is over. That holds for a figure too, so a Host cannot make the
+  // Stage flash with new numbers.
   function paintShot(s, idle, now) {
     var want = null;
-    for (var i = s.cards.length - 1; i >= 0 && want === null && !idle; i--) {
-      if (kept[s.cards[i].picture] !== "none") want = s.cards[i].picture;
+    var drawn = null;
+    for (var i = s.cards.length - 1; i >= 0 && want === null && drawn === null && !idle; i--) {
+      if (s.cards[i].figure !== null) drawn = s.cards[i].figure;
+      else if (kept[s.cards[i].picture] !== "none") want = s.cards[i].picture;
     }
-    var source = want !== null ? picture(want) : null;
+    var source = want !== null ? picture(want) : drawn;
     // A picture that is not read yet changes nothing.
     var waits = want !== null && source === null && kept[want] === "wait";
     if (source === null) want = null;
+    if (drawn !== null) want = drawn.key;
+    // A picture and a figure do not cross: the box has another height for
+    // each. The one fades out first, and a later paint brings the other.
+    if (want !== null && s.shot !== null && (drawn !== null) !== s.figured) want = null;
     if (!waits && want !== s.shot && now >= s.shotUntil) shot(s, want, source);
     // The box keeps its room until the last picture has faded out.
     s.layer.classList.toggle("pictured", s.shot !== null || now < s.shotUntil);
   }
 
-  // Changes a Stage's picture. The next one is drawn on the canvas that is
-  // not in use, and the two change places. With no next one the picture
-  // only fades out. A canvas lets its pixels go after its fade.
+  // Changes a Stage's picture. The next one is drawn in the box that is
+  // not in use, a picture on its canvas and a figure in its element, and
+  // the two boxes change places. With no next one the picture only fades
+  // out. After its fade a canvas lets its pixels go and a figure its words.
   function shot(s, name, source) {
     var next = -1;
+    var isFigure = name !== null && typeof source.kind === "string";
     if (name !== null) {
       next = s.shotOn === 0 ? 1 : 0;
-      copy(source, s.shotEls[next], 0);
+      if (isFigure) figure(source, s.figureEls[next]);
+      else copy(source, s.shotEls[next], 0);
     }
     s.shotEls.forEach(function (node, i) {
-      node.classList.toggle("on", i === next);
+      node.classList.toggle("on", i === next && !isFigure);
     });
+    s.figureEls.forEach(function (node, i) {
+      node.classList.toggle("on", i === next && isFigure);
+    });
+    // A figure's box is as high as its rows, and a picture's has a part
+    // of the Stage. The box keeps its height while its last one fades out.
+    if (name !== null) s.figured = isFigure;
+    s.layer.classList.toggle("figured", s.figured);
     s.shotOn = next;
     s.shot = name;
     s.shotUntil = Date.now() + SHOT_MS;
     setTimeout(function () {
       if (Date.now() < s.shotUntil) return;
-      s.shotEls.forEach(function (node, i) {
-        if (i !== s.shotOn) node.width = 0;
+      s.shotEls.forEach(function (node) {
+        if (!node.classList.contains("on")) node.width = 0;
+      });
+      s.figureEls.forEach(function (node) {
+        if (!node.classList.contains("on")) node.textContent = "";
       });
     }, SHOT_MS + 100);
   }
