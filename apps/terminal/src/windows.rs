@@ -68,6 +68,49 @@ pub const NOT_HERE: &str = "This tab is not in this window.";
 pub const ON_ITS_WAY: &str = "This tab is on its way to another window.";
 pub const NOT_HELD: &str = "The move ran out of time. The tab stays here.";
 pub const BAD_CARRY: &str = "The tab could not move. It stays here.";
+pub const NO_TARGET: &str = "That window cannot take a tab now. The tab stays here.";
+/// How far below a window's top edge a dropped tab still joins that window:
+/// its title bar and its tab strip, in logical pixels. Lower down, or on no
+/// window of the Terminal, a dropped tab gets a new window.
+pub const JOIN_BAND: f64 = 120.0;
+/// The first window's name in the list of windows that a tab can move into.
+pub const FIRST_TITLE: &str = "Terminal 626";
+
+/// A window's place on the desktop, in physical pixels, with its scale.
+#[derive(Clone, Debug)]
+pub struct Place {
+    pub label: String,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub scale: f64,
+}
+
+/// True when a tab that is let go at `at` joins the window at this place:
+/// the point is in the band of its title bar and tab strip.
+pub fn in_band(at: (f64, f64), p: &Place) -> bool {
+    let all = [at.0, at.1, p.x, p.y, p.w, p.h];
+    if !all.iter().all(|v| v.is_finite()) || p.w <= 0.0 || p.h <= 0.0 {
+        return false;
+    }
+    let scale = if p.scale.is_finite() && p.scale > 0.0 {
+        p.scale
+    } else {
+        1.0
+    };
+    let band = (JOIN_BAND * scale).min(p.h);
+    at.0 >= p.x && at.0 < p.x + p.w && at.1 >= p.y && at.1 < p.y + band
+}
+
+/// The name of a window for the person: the first window's title, or a
+/// side window's. Nothing for any other label.
+pub fn title_of(label: &str) -> Option<String> {
+    if label == MAIN {
+        return Some(FIRST_TITLE.to_owned());
+    }
+    side_number(label).map(side_title)
+}
 
 /// What a new page needs to draw a tab that moved to it. The old page
 /// makes it; it is kept in memory only, and given out once.
@@ -167,6 +210,8 @@ struct Move {
     from: String,
     /// The window that it goes to, once that window is made.
     to: Option<String>,
+    /// The open window that it goes into, when the move makes no window.
+    into: Option<String>,
     /// What its shell made on the way: the event and its payload, in order.
     held: VecDeque<(String, Value)>,
     bytes: usize,
@@ -302,15 +347,32 @@ impl Windows {
         sides(open) < MAX_SIDES
     }
 
-    /// Step 1 of a move. `from` is the window whose page asks. `said` tells
-    /// that page, and runs before any later output of the tab can be sent,
-    /// so the page hears it after everything that came before. Gives the
-    /// number of this hold.
+    /// Step 1 of a move to a new window.
+    #[cfg(test)]
     pub fn hold(
         &self,
         tab: u32,
         from: &str,
         open: &[String],
+        said: impl FnOnce(),
+    ) -> Result<u64, &'static str> {
+        self.hold_for(tab, from, open, None, said)
+    }
+
+    /// Step 1 of a move. `from` is the window whose page asks. `said` tells
+    /// that page, and runs before any later output of the tab can be sent,
+    /// so the page hears it after everything that came before. Gives the
+    /// number of this hold.
+    ///
+    /// With `into` the tab goes into that window, which must be another
+    /// open window whose page listens and that no other tab is on its way
+    /// to. No window is made then, so the limit of windows does not count.
+    pub fn hold_for(
+        &self,
+        tab: u32,
+        from: &str,
+        open: &[String],
+        into: Option<&str>,
         said: impl FnOnce(),
     ) -> Result<u64, &'static str> {
         self.with(|i| {
@@ -322,8 +384,24 @@ impl Windows {
             if i.moving.contains_key(&tab) {
                 return Err(ON_ITS_WAY);
             }
-            if !Self::room(open) {
-                return Err(FULL);
+            match into {
+                Some(to) => {
+                    let free = to != from
+                        && open.iter().any(|l| l == to)
+                        && i.ready.contains(to)
+                        && !i
+                            .moving
+                            .values()
+                            .any(|m| m.into.as_deref() == Some(to) || m.to.as_deref() == Some(to));
+                    if !free {
+                        return Err(NO_TARGET);
+                    }
+                }
+                None => {
+                    if !Self::room(open) {
+                        return Err(FULL);
+                    }
+                }
             }
             i.turns += 1;
             let turn = i.turns;
@@ -332,6 +410,7 @@ impl Windows {
                 Move {
                     from: from.to_owned(),
                     to: None,
+                    into: into.map(str::to_owned),
                     held: VecDeque::new(),
                     bytes: 0,
                     turn,
@@ -393,6 +472,50 @@ impl Windows {
         })
     }
 
+    /// The open window that the held tab goes into, or nothing for a move
+    /// to a new window.
+    pub fn target(&self, tab: u32, from: &str) -> Option<String> {
+        self.with(|i| {
+            i.moving
+                .get(&tab)
+                .filter(|m| m.to.is_none() && m.from == from)
+                .and_then(|m| m.into.clone())
+        })
+    }
+
+    /// The window that a tab let go at `at` joins, out of `places` (the
+    /// other windows that are in view and on top at that point): one whose
+    /// page listens and whose band holds the point. Of two, the one used
+    /// last.
+    pub fn pick(&self, at: (f64, f64), places: &[Place], from: &str) -> Option<String> {
+        self.with(|i| {
+            let can = |p: &&Place| p.label != from && i.ready.contains(&p.label) && in_band(at, p);
+            let found: Vec<&Place> = places.iter().filter(can).collect();
+            i.recent
+                .iter()
+                .find(|l| found.iter().any(|p| &p.label == *l))
+                .cloned()
+                .or_else(|| found.first().map(|p| p.label.clone()))
+        })
+    }
+
+    /// The other windows that a tab of `from` can move into, with their
+    /// names: the first window, then the side windows by number.
+    pub fn targets(&self, from: &str, open: &[String]) -> Vec<(String, String)> {
+        self.with(|i| {
+            let mut list: Vec<(u32, String, String)> = open
+                .iter()
+                .filter(|l| l.as_str() != from && i.ready.contains(l.as_str()))
+                .filter_map(|l| {
+                    let order = if l == MAIN { 0 } else { side_number(l)? };
+                    Some((order, l.clone(), title_of(l)?))
+                })
+                .collect();
+            list.sort();
+            list.into_iter().map(|(_, l, t)| (l, t)).collect()
+        })
+    }
+
     /// True while this window's page may hand over the carry of the tab.
     pub fn held_by(&self, tab: u32, from: &str) -> bool {
         self.with(|i| {
@@ -410,6 +533,14 @@ impl Windows {
             };
             if m.to.is_some() || m.from != from || to == from {
                 return Err(NOT_HELD);
+            }
+            // Into an open window: only the one that the hold named, while
+            // its page listens. And no window gets two tabs at once.
+            let named = m.into.as_deref();
+            if named.is_some_and(|want| want != to || !i.ready.contains(to))
+                || i.carried.contains_key(to)
+            {
+                return Err(NO_TARGET);
             }
             m.to = Some(to.to_owned());
             i.owners.insert(tab, to.to_owned());
@@ -1177,6 +1308,206 @@ mod tests {
         assert_eq!(w.front(&[]), None);
     }
 
+    /// A tab goes into a window that is open: by the menu item, or let go
+    /// on that window's tab strip.
+    #[test]
+    fn a_tab_goes_into_an_open_window_that_can_take_it() {
+        let w = Windows::default();
+        let open = labels(&["main", "side-1", "side-2"]);
+        let say = || {};
+        w.own(1, "main");
+        w.own(2, "side-1");
+        w.own(3, "side-1");
+        w.own(4, "side-2");
+        w.ready("main");
+        w.ready("side-1");
+        w.ready("side-9");
+        // Not into its own window, a window that is not open, or one
+        // whose page does not listen.
+        for no in ["side-1", "side-9", "side-2"] {
+            assert_eq!(
+                w.hold_for(2, "side-1", &open, Some(no), say),
+                Err(NO_TARGET),
+                "{no}"
+            );
+        }
+        assert_eq!(w.target(2, "side-1"), None);
+        // With every window open no new one can be made, but a tab can
+        // still go into one that is there.
+        let full = labels(&[
+            "main", "side-1", "side-2", "side-3", "side-4", "side-5", "side-6", "side-7",
+        ]);
+        assert_eq!(w.hold(2, "side-1", &full, say), Err(FULL));
+        assert!(w.hold_for(2, "side-1", &full, Some("main"), say).is_ok());
+        assert_eq!(w.target(2, "side-1").as_deref(), Some("main"));
+        assert_eq!(w.target(2, "main"), None);
+        // One tab at a time for a window.
+        assert_eq!(
+            w.hold_for(3, "side-1", &open, Some("main"), say),
+            Err(NO_TARGET)
+        );
+        // The carry goes to the window that the hold named, and to no
+        // other, also when that other window's page listens.
+        w.ready("side-2");
+        assert_eq!(w.carry(2, "side-1", "side-2", carry()), Err(NO_TARGET));
+        assert_eq!(w.owner(2).as_deref(), Some("side-1"));
+        assert_eq!(w.carry(2, "side-1", "main", carry()), Ok(()));
+        assert_eq!(w.owner(2).as_deref(), Some("main"));
+        assert_eq!(w.target(2, "side-1"), None);
+        // No window gets a second carry while one waits for its page.
+        assert!(w.hold(4, "side-2", &open, say).is_ok());
+        assert_eq!(w.carry(4, "side-2", "main", carry()), Err(NO_TARGET));
+        assert_eq!(w.owner(4).as_deref(), Some("side-2"));
+        assert_eq!(
+            w.hold_for(3, "side-1", &open, Some("main"), say),
+            Err(NO_TARGET)
+        );
+        assert!(w.claim("side-1").is_none());
+        assert_eq!(w.claim("main").map(|(tab, _)| tab), Some(2));
+        assert!(w.claim("main").is_none());
+        assert!(w.arrived(2, "main", |_, _| {}));
+        // Then the next tab can go there.
+        assert!(w.hold_for(3, "side-1", &open, Some("main"), say).is_ok());
+        // The window closed before the carry came: the tab stays.
+        w.gone("main");
+        assert_eq!(w.carry(3, "side-1", "main", carry()), Err(NO_TARGET));
+        assert_eq!(w.owner(3).as_deref(), Some("side-1"));
+        // A move to a new window names no window, and its carry goes to
+        // the new one.
+        let w = Windows::default();
+        w.own(1, "main");
+        w.own(2, "main");
+        assert!(w.hold(1, "main", &open, say).is_ok());
+        assert_eq!(w.target(1, "main"), None);
+        assert_eq!(w.carry(1, "main", "side-3", carry()), Ok(()));
+        // The new window takes no second tab before the first is drawn.
+        let more = labels(&["main", "side-3"]);
+        w.ready("main");
+        w.ready("side-3");
+        assert_eq!(w.claim("side-3").map(|(tab, _)| tab), Some(1));
+        assert_eq!(
+            w.hold_for(2, "main", &more, Some("side-3"), say),
+            Err(NO_TARGET)
+        );
+        assert!(w.arrived(1, "side-3", |_, _| {}));
+        assert!(w.hold_for(2, "main", &more, Some("side-3"), say).is_ok());
+    }
+
+    #[test]
+    fn a_dropped_tab_joins_the_window_whose_strip_is_under_it() {
+        let place = |label: &str, x: f64, y: f64, scale: f64| Place {
+            label: label.to_owned(),
+            x,
+            y,
+            w: 1000.0,
+            h: 700.0,
+            scale,
+        };
+        let a = place("side-1", 100.0, 100.0, 1.0);
+        // The band: the window's width, and JOIN_BAND down from its top.
+        assert!(in_band((100.0, 100.0), &a));
+        assert!(in_band((1099.0, 219.0), &a));
+        assert!(!in_band((1100.0, 150.0), &a));
+        assert!(!in_band((99.0, 150.0), &a));
+        assert!(!in_band((500.0, 99.0), &a));
+        assert!(!in_band((500.0, 220.0), &a));
+        // The band is in the window's own scale.
+        let b = place("side-2", 0.0, 0.0, 2.0);
+        assert!(in_band((10.0, 239.0), &b));
+        assert!(!in_band((10.0, 240.0), &b));
+        // It is never higher than the window.
+        let low = Place {
+            h: 50.0,
+            ..a.clone()
+        };
+        assert!(in_band((500.0, 149.0), &low));
+        assert!(!in_band((500.0, 150.0), &low));
+        // A number that is no place gives no band; a scale that is none
+        // counts as 1.
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(!in_band((bad, 150.0), &a));
+            assert!(!in_band((500.0, bad), &a));
+            let wide = Place {
+                w: bad,
+                ..a.clone()
+            };
+            assert!(!in_band((500.0, 150.0), &wide));
+            let scaled = Place {
+                scale: bad,
+                ..a.clone()
+            };
+            assert!(in_band((500.0, 150.0), &scaled));
+            assert!(!in_band((500.0, 230.0), &scaled));
+        }
+        let none = Place {
+            w: 0.0,
+            ..a.clone()
+        };
+        assert!(!in_band((100.0, 150.0), &none));
+
+        let w = Windows::default();
+        let over = [
+            place("main", 0.0, 100.0, 1.0),
+            place("side-1", 100.0, 100.0, 1.0),
+            place("side-2", 5000.0, 5000.0, 1.0),
+        ];
+        let at = (500.0, 150.0);
+        // No page listens: the tab gets a new window.
+        assert_eq!(w.pick(at, &over, "side-3"), None);
+        for l in ["main", "side-1", "side-2"] {
+            w.ready(l);
+        }
+        // Two bands hold the point: the window used last, and with none
+        // used the first one given.
+        assert_eq!(w.pick(at, &over, "side-3").as_deref(), Some("main"));
+        w.used("side-1");
+        assert_eq!(w.pick(at, &over, "side-3").as_deref(), Some("side-1"));
+        w.used("side-2");
+        assert_eq!(w.pick(at, &over, "side-3").as_deref(), Some("side-1"));
+        w.used("main");
+        assert_eq!(w.pick(at, &over, "side-3").as_deref(), Some("main"));
+        // Never the window that lets the tab go.
+        assert_eq!(w.pick(at, &over, "main").as_deref(), Some("side-1"));
+        // Below every band, or on no window: a new window.
+        assert_eq!(w.pick((500.0, 400.0), &over, "side-3"), None);
+        assert_eq!(w.pick((3000.0, 150.0), &over, "side-3"), None);
+    }
+
+    #[test]
+    fn the_menu_lists_the_other_windows_that_listen() {
+        let w = Windows::default();
+        let open = labels(&["side-10", "side-2", "main", "side-3", "other"]);
+        for l in ["side-10", "side-2", "main", "other"] {
+            w.ready(l);
+        }
+        let pair = |l: &str, t: &str| (l.to_owned(), t.to_owned());
+        assert_eq!(
+            w.targets("side-2", &open),
+            vec![
+                pair("main", "Terminal 626"),
+                pair("side-10", "Terminal 626 (11)")
+            ]
+        );
+        assert_eq!(
+            w.targets("main", &open),
+            vec![
+                pair("side-2", "Terminal 626 (3)"),
+                pair("side-10", "Terminal 626 (11)")
+            ]
+        );
+        assert!(w.targets("main", &labels(&["main"])).is_empty());
+        assert_eq!(title_of("main").as_deref(), Some(FIRST_TITLE));
+        assert_eq!(title_of("side-1"), Some(side_title(1)));
+        assert_eq!(title_of("other"), None);
+        // The first window's name is its title in the config.
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json");
+        assert_eq!(
+            config["app"]["windows"][0]["title"].as_str(),
+            Some(FIRST_TITLE)
+        );
+    }
+
     /// A second start, an Explorer open and the Agent's request open their
     /// tab in the window used last. When that window closes, the one used
     /// before it is next, not always the first window.
@@ -1291,7 +1622,7 @@ mod tests {
             assert!(!src.contains("TAURI__.event"), "{name}");
         }
         // The thirteen events that the page hears.
-        assert_eq!(page.matches("on(\"").count(), 9);
+        assert_eq!(page.matches("on(\"").count(), 10);
         assert_eq!(page.matches("listen(\"").count(), 4);
     }
 
