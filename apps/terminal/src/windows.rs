@@ -201,6 +201,20 @@ pub fn side_number(label: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
+/// How many side windows are open.
+pub fn sides(open: &[String]) -> usize {
+    open.iter().filter(|l| side_number(l).is_some()).count()
+}
+
+/// True when the next window is a side window. A plain new window is the
+/// first window again when none is open, so a capture that is bound to it
+/// has its window back. The window of a tab that moves (`moved`) is always
+/// a side window: the first window is the one on a stream, and a tab that
+/// the person takes out of a window must not land there by itself.
+pub fn next_is_side(open: &[String], moved: bool) -> bool {
+    moved || open.iter().any(|l| l == MAIN)
+}
+
 /// True for the label of a window of the Terminal.
 pub fn is_ours(label: &str) -> bool {
     label == MAIN || side_number(label).is_some()
@@ -279,10 +293,10 @@ impl Windows {
     }
 
     /// True when one more side window can open, with these windows open.
+    /// This is the room for a tab that moves, whose window is always a side
+    /// window.
     pub fn room(open: &[String]) -> bool {
-        let first = open.iter().any(|l| l == MAIN);
-        // With no first window the next window is the first one again.
-        !first || open.iter().filter(|l| side_number(l).is_some()).count() < MAX_SIDES
+        sides(open) < MAX_SIDES
     }
 
     /// Step 1 of a move. `from` is the window whose page asks. `said` tells
@@ -742,8 +756,11 @@ mod tests {
         assert_eq!(w.hold(1, "main", &full, say), Err(FULL));
         assert!(!Windows::room(&full));
         assert!(Windows::room(&full[..7]));
-        // With no first window the new window is the first one again.
-        assert!(Windows::room(&full[1..]));
+        // With no first window there is still no room: a tab that moves
+        // goes to a side window, never to the first one.
+        assert!(!Windows::room(&full[1..]));
+        assert_eq!(w.hold(2, "side-1", &full[1..], say), Err(FULL));
+        assert!(Windows::room(&full[2..]));
         assert_eq!(said.get(), 0);
         // The page is told once, inside the hold.
         assert_eq!(w.hold(1, "main", &both, say), Ok(1));
@@ -756,6 +773,30 @@ mod tests {
         assert_eq!(said.get(), 1);
         // Each hold has its own number.
         assert_eq!(w.hold(2, "side-1", &both, say), Ok(2));
+    }
+
+    /// Which window comes next: the first one or a side window.
+    #[test]
+    fn a_tab_that_moves_never_lands_in_the_first_window() {
+        let none = labels(&[]);
+        let first = labels(&["main"]);
+        let side = labels(&["side-3"]);
+        let both = labels(&["main", "side-1", "side-4"]);
+        // A plain new window: the first window when none is open.
+        assert!(!next_is_side(&none, false));
+        assert!(!next_is_side(&side, false));
+        assert!(next_is_side(&first, false));
+        assert!(next_is_side(&both, false));
+        // A tab that moves: a side window, whatever is open.
+        for open in [&none, &first, &side, &both] {
+            assert!(next_is_side(open, true));
+        }
+        assert_eq!(sides(&none), 0);
+        assert_eq!(sides(&first), 0);
+        assert_eq!(sides(&side), 1);
+        assert_eq!(sides(&both), 2);
+        // A label of another shape is no side window.
+        assert_eq!(sides(&labels(&["side-", "side-01", "sidecar", "main"])), 0);
     }
 
     /// A window for a dropped tab: its title bar under the pointer, and
@@ -1304,7 +1345,7 @@ mod tests {
     fn a_window_ends_its_own_tabs_and_no_others() {
         let main = code(include_str!("main.rs"));
         assert!(main.contains(
-            "tauri::WindowEvent::Destroyed=>{letapp=window.app_handle();lettabs=app.state::<windows::Windows>().gone(window.label());fortabintabs{end_tab(app,&app.state::<Sessions>(),&app.state::<approval::Approvals>(),tab,);}app.state::<edit::Closings>().gone(window.label());}"
+            "tauri::WindowEvent::Destroyed=>{letapp=window.app_handle();lettabs=app.state::<windows::Windows>().gone(window.label());fortabintabs{end_tab(app,&app.state::<Sessions>(),&app.state::<approval::Approvals>(),tab,);}app.state::<edit::Closings>().gone(window.label());app.state::<stage_inbox::Inbox>().frame().gone(window.label());}"
         ));
         // Every shell ends only when the app does.
         assert_eq!(main.matches("kill_all()").count(), 1);

@@ -53,6 +53,8 @@ mod stage_inbox;
 #[cfg(test)]
 mod stage_page;
 mod stage_rail;
+#[cfg(test)]
+mod stream_windows;
 mod tab_move;
 mod tabmenu;
 mod title;
@@ -937,13 +939,15 @@ pub(crate) fn flip_broadcast(app: &tauri::AppHandle) {
     let _ = app.emit("broadcast", &view);
 }
 
-/// What the tab in front does, for the tally file (`broadcast/tally.rs`) and
-/// for the Stage's state frame (`stage_frame.rs`). Booleans and numbers only:
+/// What the tab in front of a window does, for the Stage's state frame of
+/// that window (`stage_frame.rs`) and, from the first window, for the tally
+/// file (`broadcast/tally.rs`). The window is the one that called. Booleans and numbers only:
 /// no text of a tab has a way in. Not `async`, so the reports and a switch of
 /// the mode are written in the order they came.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 fn stage_tally(
+    window: tauri::WebviewWindow,
     mode: State<'_, broadcast::Broadcast>,
     inbox: State<'_, stage_inbox::Inbox>,
     has_tab: bool,
@@ -961,7 +965,15 @@ fn stage_tally(
         rings,
         seen_rings,
     };
-    inbox.frame().report(mode.is_on(), seen, approval::now_ms());
+    inbox
+        .frame()
+        .report(mode.is_on(), window.label(), seen, approval::now_ms());
+    // The tally file is of the first window alone: it is the one that a
+    // capture is bound to, so the light on a stream says what that window
+    // does. A side window's tab in front never reaches the file.
+    if window.label() != front::MAIN {
+        return;
+    }
     let front = broadcast::tally::Front {
         has_tab,
         working,
@@ -1164,6 +1176,9 @@ fn main() {
                     );
                 }
                 app.state::<edit::Closings>().gone(window.label());
+                app.state::<stage_inbox::Inbox>()
+                    .frame()
+                    .gone(window.label());
             }
             _ => {}
         })

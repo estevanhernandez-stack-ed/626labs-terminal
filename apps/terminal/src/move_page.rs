@@ -403,8 +403,8 @@ fn each_command_acts_for_the_window_that_called_it() {
         at("if!held.held_by(id,&from){returnErr(windows::NOT_HELD.to_owned());}")
             < at("if!carry.fits(){")
     );
-    assert!(at("if!carry.fits(){") < at("crate::front::plan_more(&app)"));
-    assert!(at("crate::front::plan_more(&app)") < at("held.carry(id,&from,&to,carry)?;"));
+    assert!(at("if!carry.fits(){") < at("crate::front::plan_side(&app)"));
+    assert!(at("crate::front::plan_side(&app)") < at("held.carry(id,&from,&to,carry)?;"));
     assert!(at("held.carry(id,&from,&to,carry)?;") < at("crate::front::build_at(&app,config,at)"));
     // No window: the tab is in its old window again, with what was kept.
     assert!(out.contains("ifletErr(why)=crate::front::build_at(&app,config,at){"));
@@ -439,7 +439,9 @@ fn each_command_acts_for_the_window_that_called_it() {
         ("windows.rs", include_str!("windows.rs")),
     ] {
         assert!(
-            !src.contains("plan_more(") && !src.contains("build_more("),
+            !src.contains("plan_more(")
+                && !src.contains("plan_side(")
+                && !src.contains("build_more("),
             "{name}"
         );
         assert!(

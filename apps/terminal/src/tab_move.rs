@@ -113,7 +113,7 @@ pub fn tab_move_out(
         release(&app, id, Some(&from), None);
         return Err(windows::BAD_CARRY.to_owned());
     }
-    let config = match crate::front::plan_more(&app) {
+    let config = match crate::front::plan_side(&app) {
         Ok(config) => config,
         Err(why) => {
             release(&app, id, Some(&from), None);

@@ -20,6 +20,7 @@
 
 use crate::attention::{self, Kind, Mark, Signal};
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 
 /// A word stays this long before another takes its place.
@@ -161,37 +162,60 @@ impl Seen {
     }
 }
 
-/// The frame's state, for the app. Off air nothing is kept and nothing is
-/// said.
+/// The most windows with a frame: the first window and the side windows.
+pub const MAX_WINDOWS: usize = crate::windows::MAX_SIDES + 1;
+
+/// The frame's state, one for each window: each window has its own tab in
+/// front and its own Stage, so the report of one window never changes the
+/// word of another. Off air nothing is kept and nothing is said.
 #[derive(Default)]
-pub struct Frame(Mutex<Seen>);
+pub struct Frame(Mutex<BTreeMap<String, Seen>>);
 
 impl Frame {
-    fn seen(&self) -> MutexGuard<'_, Seen> {
+    fn seen(&self) -> MutexGuard<'_, BTreeMap<String, Seen>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The page's report. `on` comes from the switch, never from the page.
-    pub fn report(&self, on: bool, front: Front, now: u64) {
-        if on {
-            self.seen().report(front, now);
+    /// The report of a window's page. `on` comes from the switch and
+    /// `window` from the framework, never from the page.
+    pub fn report(&self, on: bool, window: &str, front: Front, now: u64) {
+        if !on {
+            return;
         }
+        let mut all = self.seen();
+        if !all.contains_key(window) && all.len() >= MAX_WINDOWS {
+            return;
+        }
+        all.entry(window.to_owned()).or_default().report(front, now);
     }
 
-    /// One look of the reader's loop: the word, when it changes.
-    pub fn tick(&self, on: bool, now: u64) -> Option<Said> {
-        if on {
-            self.seen().tick(now)
-        } else {
-            None
+    /// One look of the reader's loop: the word of each window whose word
+    /// changes.
+    pub fn tick(&self, on: bool, now: u64) -> Vec<Said> {
+        if !on {
+            return Vec::new();
         }
+        self.seen()
+            .values_mut()
+            .filter_map(|seen| seen.tick(now))
+            .collect()
     }
 
     /// After a switch of the mode: the next report starts new.
     pub fn switched(&self, was_on: bool, on: bool) {
         if was_on != on {
-            *self.seen() = Seen::default();
+            self.seen().clear();
         }
+    }
+
+    /// The window is gone: nothing of it is kept.
+    pub fn gone(&self, window: &str) {
+        self.seen().remove(window);
+    }
+
+    #[cfg(test)]
+    fn tab_of(&self, window: &str) -> Option<u32> {
+        self.seen().get(window).and_then(|seen| seen.tab)
     }
 }
 
@@ -460,26 +484,96 @@ mod tests {
     #[test]
     fn off_air_nothing_is_kept_and_a_switch_starts_new() {
         let frame = Frame::default();
-        frame.report(false, front(true, true), T);
-        assert_eq!(frame.seen().tab, None);
-        assert_eq!(frame.tick(false, T), None);
-        assert_eq!(frame.tick(true, T), None);
+        let one = |word| said(word).into_iter().collect::<Vec<_>>();
+        frame.report(false, "main", front(true, true), T);
+        assert_eq!(frame.tab_of("main"), None);
+        assert!(frame.seen().is_empty());
+        assert_eq!(frame.tick(false, T), Vec::new());
+        assert_eq!(frame.tick(true, T), Vec::new());
 
-        frame.report(true, front(true, false), T);
-        assert_eq!(frame.tick(true, T), said(Word::Working));
+        frame.report(true, "main", front(true, false), T);
+        assert_eq!(frame.tick(true, T), one(Word::Working));
         // The look says nothing off air, whatever is kept.
-        frame.report(true, front(true, true), T + 5_000);
-        assert_eq!(frame.tick(false, T + 5_000), None);
+        frame.report(true, "main", front(true, true), T + 5_000);
+        assert_eq!(frame.tick(false, T + 5_000), Vec::new());
         // No change of the mode: the word is kept.
         frame.switched(true, true);
-        assert_eq!(frame.seen().tab, Some(7));
+        assert_eq!(frame.tab_of("main"), Some(7));
         frame.switched(true, false);
-        assert_eq!(frame.seen().tab, None);
-        assert_eq!(frame.tick(true, T + 9_000), None);
+        assert_eq!(frame.tab_of("main"), None);
+        assert!(frame.seen().is_empty());
+        assert_eq!(frame.tick(true, T + 9_000), Vec::new());
         // On again: the first report shows at once.
         frame.switched(false, true);
-        frame.report(true, front(false, false), T + 10_000);
-        assert_eq!(frame.tick(true, T + 10_000), said(Word::Waiting));
+        frame.report(true, "main", front(false, false), T + 10_000);
+        assert_eq!(frame.tick(true, T + 10_000), one(Word::Waiting));
+    }
+
+    /// Two windows report at the same pace, each its own tab in front. One
+    /// shared state would start new at every report and never hold a word.
+    #[test]
+    fn each_window_has_its_own_word() {
+        let frame = Frame::default();
+        let other = Front {
+            tab: Some(9),
+            ..front(false, true)
+        };
+        let words = |list: Vec<Said>| list.iter().map(|s| (s.tab, s.state)).collect::<Vec<_>>();
+        frame.report(true, "main", front(true, false), T);
+        frame.report(true, "side-1", other, T);
+        // In the order of the labels.
+        assert_eq!(
+            words(frame.tick(true, T)),
+            vec![(7, Word::Working), (9, Word::Human)]
+        );
+        // Report after report, each window keeps what it knows.
+        for step in 1..=20 {
+            let now = T + step * 250;
+            frame.report(true, "main", front(true, false), now);
+            frame.report(true, "side-1", other, now);
+            assert_eq!(frame.tick(true, now), Vec::new(), "{step}");
+        }
+        assert_eq!(frame.tab_of("main"), Some(7));
+        assert_eq!(frame.tab_of("side-1"), Some(9));
+        // The end of work in one window is that window's word only, and it
+        // is DONE because the window still knows that the tab worked.
+        frame.report(true, "main", front(false, false), T + 6_000);
+        frame.report(true, "side-1", other, T + 6_000);
+        assert_eq!(words(frame.tick(true, T + 6_000)), vec![(7, Word::Done)]);
+        // A window that is gone says nothing more, and the other goes on.
+        frame.gone("main");
+        assert_eq!(frame.tab_of("main"), None);
+        assert_eq!(frame.tab_of("side-1"), Some(9));
+        let free = Front {
+            tab: Some(9),
+            ..front(false, false)
+        };
+        frame.report(true, "side-1", free, T + 10_000);
+        assert_eq!(
+            words(frame.tick(true, T + 10_000)),
+            vec![(9, Word::Waiting)]
+        );
+    }
+
+    /// No more frames than windows, whatever the label.
+    #[test]
+    fn at_most_one_frame_for_each_window_that_can_be_open() {
+        assert_eq!(MAX_WINDOWS, 8);
+        let frame = Frame::default();
+        for n in 0..20 {
+            frame.report(true, &format!("side-{n}"), front(true, false), T);
+        }
+        assert_eq!(frame.seen().len(), MAX_WINDOWS);
+        assert_eq!(frame.tick(true, T).len(), MAX_WINDOWS);
+        // A window that has a frame still reports, and a place comes free
+        // when a window goes.
+        frame.report(true, "side-0", front(false, true), T + 4_000);
+        assert_eq!(frame.tick(true, T + 4_000).len(), 1);
+        frame.report(true, "main", front(true, false), T + 4_000);
+        assert_eq!(frame.tab_of("main"), None);
+        frame.gone("side-3");
+        frame.report(true, "main", front(true, false), T + 4_000);
+        assert_eq!(frame.tab_of("main"), Some(7));
     }
 
     /// What the page reads.
@@ -512,7 +606,12 @@ mod tests {
         let code = packed(code);
         assert!(code.contains("pubstructSaid{pubtab:u32,"));
         assert!(code.contains("pubstate:Word,}"));
-        assert!(!code.contains("String") && !code.contains("&str,"));
+        // The one text in the file is the label of a window, which the
+        // framework gives: the key of the frames, and no part of an event.
+        assert!(code.contains("pubstructFrame(Mutex<BTreeMap<String,Seen>>);"));
+        assert_eq!(code.matches("String").count(), 2);
+        assert_eq!(code.matches("window:&str").count(), 2);
+        assert_eq!(code.matches("&str").count(), 2);
         assert!(code.contains("pubconstHOLD_MS:u64=3_000;"));
     }
 }
