@@ -142,13 +142,14 @@ body.broadcast .on-air { display: inline-block; }
 .stage-card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 8px; background: var(--fg-3); }
 .stage-card.now { flex: 0 1 auto; min-height: 0; padding: 22px 26px 30px 34px; font-size: 30px; line-height: 1.32; --card: #152a40; border-color: #33485f; color: var(--fg-1); }
 .stage-card.now::before { background: var(--gradient); }
-.stage-fade { display: none; position: absolute; left: 0; right: 0; top: 0; height: 64px; background: linear-gradient(to bottom, var(--card) 12%, transparent); }
+.stage-fade { display: none; position: absolute; left: 0; right: 0; top: 0; height: 40px; background: linear-gradient(to bottom, var(--card) 12%, transparent); }
 .stage-card.now.long .stage-fade { display: block; }
 .stage-card.live::after { content: ""; position: absolute; left: 34px; bottom: 12px; width: 56px; height: 5px; border-radius: 3px; background: var(--gradient); animation: stage-live 1800ms ease-in-out infinite alternate; }
 .stage-text { flex: 0 0 auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* An older card is one row: its name, then one line from the start of its
    text. It has its own height, so the card that is written gets the rest. */
 .stage-card:not(.now) { flex-direction: row; align-items: center; gap: 18px; }
+.stage-card.out { display: none; }
 .stage-card:not(.now) .stage-who { margin: -6px 0 -6px -14px; }
 .stage-card:not(.now) .stage-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* The cast: a card of a tab with a role carries the role's colour, shape

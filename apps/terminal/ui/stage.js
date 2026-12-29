@@ -568,9 +568,29 @@
       c.nameEl.textContent = named ? ROLES[role] : "";
       c.el.classList.toggle("now", i === newest);
       c.el.classList.toggle("live", i === newest && !c.done);
-      // A text higher than its card shows its end, under a fade at the top.
-      c.el.classList.toggle("long", c.textEl.scrollHeight > c.bodyEl.clientHeight + 1);
     });
+    fit(s);
+  }
+
+  // A card's text is higher than the room that the card has for it.
+  function cut(c) {
+    return c.textEl.scrollHeight > c.bodyEl.clientHeight + 1;
+  }
+
+  // The newest card gets the room first. An older card shows only while
+  // the newest text is whole with it on the Stage, and the oldest goes
+  // first. A text that is higher than the whole room shows its end, under a
+  // fade at the top.
+  function fit(s) {
+    var newest = s.cards.length - 1;
+    if (newest < 0) return;
+    var now = s.cards[newest];
+    s.cards.forEach(function (c) {
+      c.el.classList.remove("out");
+      c.el.classList.remove("long");
+    });
+    for (var i = 0; i < newest && cut(now); i++) s.cards[i].el.classList.add("out");
+    now.el.classList.toggle("long", cut(now));
   }
 
   function paintAll() {
