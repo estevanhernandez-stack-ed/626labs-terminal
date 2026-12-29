@@ -138,14 +138,19 @@ body.broadcast .on-air { display: inline-block; }
 .stage.aside { background-color: transparent; }
 .stage.aside .stage-cards, .stage.aside .stage-rail, .stage.aside .stage-idle { opacity: 0; }
 .stage-cards { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; justify-content: flex-end; gap: 16px; transition: opacity 600ms ease; }
-.stage-card { position: relative; flex: 0 0 auto; max-height: 16%; display: flex; flex-direction: column; overflow: hidden; padding: 16px 24px 18px 32px; --card: #101f33; background: var(--card); border: 3px solid #22364d; border-radius: 12px; color: #7f8ea3; font-size: 26px; line-height: 1.3; font-weight: 500; transition: color 700ms ease, background-color 700ms ease, border-color 700ms ease; animation: stage-in 700ms ease backwards; }
+.stage-card { position: relative; flex: 0 0 auto; display: flex; flex-direction: column; overflow: hidden; padding: 16px 24px 18px 32px; --card: #101f33; background: var(--card); border: 3px solid #22364d; border-radius: 12px; color: #7f8ea3; font-size: 26px; line-height: 1.3; font-weight: 500; transition: color 700ms ease, background-color 700ms ease, border-color 700ms ease; animation: stage-in 700ms ease backwards; }
 .stage-card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 8px; background: var(--fg-3); }
-.stage-card.now { flex: 0 1 auto; min-height: 0; max-height: none; padding: 22px 26px 30px 34px; font-size: 30px; line-height: 1.32; --card: #152a40; border-color: #33485f; color: var(--fg-1); }
+.stage-card.now { flex: 0 1 auto; min-height: 0; padding: 22px 26px 30px 34px; font-size: 30px; line-height: 1.32; --card: #152a40; border-color: #33485f; color: var(--fg-1); }
 .stage-card.now::before { background: var(--gradient); }
 .stage-fade { display: none; position: absolute; left: 0; right: 0; top: 0; height: 64px; background: linear-gradient(to bottom, var(--card) 12%, transparent); }
-.stage-card.long .stage-fade { display: block; }
+.stage-card.now.long .stage-fade { display: block; }
 .stage-card.live::after { content: ""; position: absolute; left: 34px; bottom: 12px; width: 56px; height: 5px; border-radius: 3px; background: var(--gradient); animation: stage-live 1800ms ease-in-out infinite alternate; }
 .stage-text { flex: 0 0 auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* An older card is one row: its name, then one line from the start of its
+   text. It has its own height, so the card that is written gets the rest. */
+.stage-card:not(.now) { flex-direction: row; align-items: center; gap: 18px; }
+.stage-card:not(.now) .stage-who { margin: -6px 0 -6px -14px; }
+.stage-card:not(.now) .stage-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* The cast: a card of a tab with a role carries the role's colour, shape
    and name. The shape tells the roles apart without colour: a hexagon
    (Host), a chevron (Driver), brackets (Builder). A role that is not in
@@ -155,9 +160,8 @@ body.broadcast .on-air { display: inline-block; }
 .stage-card.named .stage-who { display: flex; }
 .stage-mark { flex: 0 0 auto; width: 30px; height: 30px; background: currentColor; }
 .stage-name { transition: font-size 900ms ease; }
-.stage-body { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden; }
-.stage-card.cast { --role: #7f8ea3; max-height: 22%; }
-.stage-card.cast.now { max-height: none; }
+.stage-body { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden; }
+.stage-card.cast { --role: #7f8ea3; }
 .stage-card.cast::before, .stage-card.cast.now::before { background: var(--role); }
 .stage-card.r-host { --role: var(--cyan); }
 .stage-card.r-driver { --role: #2ee6c9; }
