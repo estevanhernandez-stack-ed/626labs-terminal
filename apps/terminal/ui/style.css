@@ -295,6 +295,9 @@ body.broadcast .on-air { display: inline-block; }
 .doc-status.ok { background: rgba(23, 212, 250, 0.12); border-bottom-color: var(--cyan); }
 .doc-confirm { flex: 0 0 auto; padding: 0.55rem 0.75rem 0.6rem; background: var(--bg-1); border-bottom: 1px solid var(--cyan); font-size: 0.8rem; color: var(--fg-2); }
 .doc-confirm[hidden] { display: none; }
+/* The same confirm for a link that a program printed in a tab (link.js):
+   over the tab's text and over the Stage. */
+.tab-link { position: absolute; left: 0; right: 0; top: 0; z-index: 30; font-family: var(--font-display); }
 .doc-confirm-ask { color: var(--fg-1); }
 .doc-confirm-host { margin-top: 0.35rem; color: var(--fg-1); font-weight: 600; font-size: 0.92rem; overflow-wrap: anywhere; user-select: text; }
 .doc-confirm-address { margin-top: 0.15rem; max-height: 6.5em; overflow: auto; font-family: var(--font-mono); font-size: 0.74rem; line-height: 1.4; color: var(--fg-2); overflow-wrap: anywhere; word-break: break-all; user-select: text; color-scheme: dark; }

@@ -161,6 +161,16 @@ mod tests {
         }
     }
 
+    /// A sign-in address as a program prints it: a long query with
+    /// percent codes, plus signs and a second address inside it.
+    #[test]
+    fn a_sign_in_address_with_a_long_query_passes_as_it_is() {
+        let address = "https://example.com/oauth/authorize?code=true&client_id=0a1b2c3d-0000-4000-8000-000000000000&response_type=code&redirect_uri=https%3A%2F%2Fexample.org%2Foauth%2Fcode%2Fcallback&scope=org%3Acreate+user%3Aprofile+user%3Ainference&code_challenge=AbC-dEf_123&code_challenge_method=S256&state=xYz-789_Q";
+        let web = check(address).expect("plain form");
+        assert_eq!(web.address, address);
+        assert_eq!(web.host, "example.com");
+    }
+
     #[test]
     fn a_text_that_is_not_the_plain_form_is_refused_and_not_corrected() {
         for address in [

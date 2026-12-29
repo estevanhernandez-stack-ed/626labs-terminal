@@ -21,6 +21,8 @@ mod gpu;
 mod host;
 mod letters;
 #[cfg(test)]
+mod link_page;
+#[cfg(test)]
 mod mac_package_tests;
 mod mdv;
 #[cfg(target_os = "macos")]
