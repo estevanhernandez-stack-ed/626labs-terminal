@@ -21,3 +21,7 @@ apps/terminal/ui/vendor/mermaid.min.js -text
 apps/terminal/ui/vendor/codemirror.js -text
 apps/terminal/ui/vendor/codemirror.css -text
 apps/terminal/ui/vendor/codemirror-markdown.js -text
+# Small real pictures for the tests of the picture pack, byte for byte.
+apps/terminal/src/broadcast/pack_real/small.png -text
+apps/terminal/src/broadcast/pack_real/small.jpg -text
+apps/terminal/src/broadcast/pack_real/small.webp -text

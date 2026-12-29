@@ -6,6 +6,7 @@
 //! - `stream` is the filter over a tab's output, chunk by chunk.
 //! - `file` is `broadcast.json`: the stored switch and the aliases.
 //! - `cast` is the names of the Stage's roles, from the same file.
+//! - `pack` is the person's pictures for the Stage, in a folder beside it.
 //! - `tally` is `stage\state.json`: what the tab in front does, on air.
 //! - `stage_dir` is the `stage` folder, for the tally file and the stage hook.
 //! - `replay` (tests only) measures what a full-screen program's repaint
@@ -20,6 +21,7 @@
 pub mod cast;
 pub mod file;
 pub mod mask;
+pub mod pack;
 // The measurement of the stream filter's gap: tests and a harness only.
 #[cfg(test)]
 mod replay;
@@ -45,6 +47,8 @@ pub struct View {
     pub notice: Option<String>,
     /// The names that the person gave the Stage's roles.
     pub cast: cast::Cast,
+    /// The names of the person's picture pack: no path and no bytes.
+    pub pictures: Vec<String>,
 }
 
 #[derive(Default)]
@@ -54,6 +58,7 @@ struct Inner {
     cast: RwLock<cast::Cast>,
     /// The file has a `cast` that could not be used.
     cast_bad: AtomicBool,
+    pictures: RwLock<Vec<String>>,
 }
 
 /// The switch and the alias list, shared by the window and every reader.
@@ -110,12 +115,40 @@ impl Broadcast {
         }
     }
 
+    /// The names of the picture pack, as the folder gave them at the last
+    /// load or toggle.
+    pub fn pictures(&self) -> Vec<String> {
+        match self.inner.pictures.read() {
+            Ok(p) => p.clone(),
+            Err(p) => p.into_inner().clone(),
+        }
+    }
+
+    /// Reads the names of the pack again. With no profile folder, none.
+    fn set_pictures(&self, profile: Option<&Path>) {
+        let new = profile.map(pack::list).unwrap_or_default();
+        match self.inner.pictures.write() {
+            Ok(mut p) => *p = new,
+            Err(p) => *p.into_inner() = new,
+        }
+    }
+
+    /// A picture of the pack for the Stage: on air only, and only for a
+    /// name that the last list gave. The bytes are checked (`pack::read`).
+    pub fn picture(&self, profile: Option<&Path>, name: &str) -> Option<Vec<u8>> {
+        if !self.is_on() || !self.pictures().iter().any(|have| have == name) {
+            return None;
+        }
+        pack::read(profile?, name)
+    }
+
     /// The stored state at start: a missing or broken file is off with no
     /// aliases and no names. With no profile folder, the same.
     pub fn load(&self, profile: Option<&Path>) {
         let loaded = profile.map_or(file::Loaded::Missing, file::read);
         self.set_aliases(Aliases::new(loaded.aliases()));
         self.set_cast(&loaded);
+        self.set_pictures(profile);
         self.set_on(loaded.on());
     }
 
@@ -128,6 +161,8 @@ impl Broadcast {
             self.set_aliases(Aliases::new(loaded.aliases()));
             self.set_cast(&loaded);
         }
+        // The pack is its own folder: a broken file does not hide it.
+        self.set_pictures(profile);
         self.set_on(on);
         let saved = match profile {
             Some(p) => file::save(p, on),
@@ -143,6 +178,7 @@ impl Broadcast {
                 .map(|e| e.message().to_owned())
                 .or_else(|| unnamed.then(|| cast::NOT_USED.to_owned())),
             cast: self.cast(),
+            pictures: self.pictures(),
         }
     }
 
@@ -151,6 +187,7 @@ impl Broadcast {
             on: self.is_on(),
             notice: None,
             cast: self.cast(),
+            pictures: self.pictures(),
         }
     }
 
@@ -443,6 +480,7 @@ mod tests {
                 on: true,
                 notice: None,
                 cast: cast::Cast::default(),
+                pictures: Vec::new(),
             }
         );
         // A new window reads it back.
@@ -522,6 +560,50 @@ mod tests {
         let none = Broadcast::default();
         none.load(Some(&profile));
         assert_eq!(none.switch(Some(&profile), true).notice, None);
+        let _ = std::fs::remove_dir_all(&profile);
+    }
+
+    #[test]
+    fn the_stage_gets_a_picture_of_the_pack_on_air_only() {
+        let profile =
+            std::env::temp_dir().join(format!("626-broadcast-pack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&profile);
+        let folder = pack::folder_in(&profile);
+        std::fs::create_dir_all(&folder).unwrap();
+        let eggs = pack::tests::png_of(64, 48, &[]);
+        std::fs::write(folder.join("eggs.png"), &eggs).unwrap();
+        let mode = Broadcast::default();
+        mode.load(Some(&profile));
+        // A window knows the names at its start. Off air no picture is read.
+        assert_eq!(mode.view().pictures, ["eggs"]);
+        assert_eq!(mode.picture(Some(&profile), "eggs"), None);
+        let v = mode.switch(Some(&profile), true);
+        assert_eq!(v.pictures, ["eggs"]);
+        assert_eq!(mode.picture(Some(&profile), "eggs"), Some(eggs.clone()));
+        assert_eq!(mode.picture(None, "eggs"), None);
+        assert_eq!(mode.picture(Some(&profile), "nope"), None);
+        // A picture that came after the last toggle is not of the list yet.
+        std::fs::write(folder.join("late.png"), &eggs).unwrap();
+        assert_eq!(mode.picture(Some(&profile), "late"), None);
+        // The list is read again at each toggle.
+        assert_eq!(
+            mode.switch(Some(&profile), false).pictures,
+            ["eggs", "late"]
+        );
+        assert_eq!(mode.picture(Some(&profile), "late"), None);
+        mode.switch(Some(&profile), true);
+        assert_eq!(mode.picture(Some(&profile), "late"), Some(eggs));
+        // A picture that left the folder since then.
+        std::fs::remove_file(folder.join("eggs.png")).unwrap();
+        assert_eq!(mode.picture(Some(&profile), "eggs"), None);
+        // A broken broadcast.json does not hide the pack.
+        std::fs::write(file::path_in(&profile), b"{ broken").unwrap();
+        assert_eq!(mode.switch(Some(&profile), true).pictures, ["late"]);
+        // No profile folder: no pack.
+        let none = Broadcast::default();
+        none.load(None);
+        assert!(none.view().pictures.is_empty());
+        assert!(none.switch(None, true).pictures.is_empty());
         let _ = std::fs::remove_dir_all(&profile);
     }
 

@@ -908,6 +908,13 @@
     if (tab === active) refit(tab);
   }
 
+  // The one call that reads a picture of the person's pack. The Stage gets
+  // it from here: stage.js asks Rust for nothing by itself. Rust gives the
+  // bytes on air only, checked, for a name of its own list.
+  function stagePicture(name) {
+    return invoke("stage_picture", { name: name });
+  }
+
   function showBroadcast(view) {
     var was = broadcast.on;
     broadcast.on = view.on === true;
@@ -915,6 +922,7 @@
     if (view.notice) showNotice(view.notice);
     // The names of the Stage's roles, from the person's file.
     window.Stage.names(view.cast);
+    window.Stage.pack(view.pictures, stagePicture);
     if (was === broadcast.on) return;
     window.Stage.mode(broadcast.on);
     // A confirm for a link shows an address: it goes with the change.

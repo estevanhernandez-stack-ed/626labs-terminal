@@ -923,6 +923,19 @@ fn get_broadcast(mode: State<'_, broadcast::Broadcast>) -> broadcast::View {
     mode.view()
 }
 
+/// A picture of the person's pack for the Stage (`broadcast/pack.rs`): its
+/// bytes, checked, for a name of the pack's list. On air only. The page
+/// gives a name and never a path.
+#[tauri::command(async)]
+fn stage_picture(
+    mode: State<'_, broadcast::Broadcast>,
+    name: String,
+) -> Result<tauri::ipc::Response, String> {
+    mode.picture(profile_folder().as_deref(), &name)
+        .map(tauri::ipc::Response::new)
+        .ok_or_else(|| "No picture.".to_owned())
+}
+
 /// Turns broadcast mode on or off for the whole window (the key, the tab
 /// menu). Every part of the window hears the `broadcast` event.
 #[tauri::command]
@@ -1135,6 +1148,7 @@ fn main() {
             connected::connected_terminal,
             get_broadcast,
             set_broadcast,
+            stage_picture,
             stage_tally,
             mask_for_display,
             smoke_scenario,
