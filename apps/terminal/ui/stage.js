@@ -20,6 +20,12 @@
 // holds each for 3 s (stage_frame.rs); this script draws it from a fixed
 // table, with a colour for each. A word alone brings no Stage to a tab.
 //
+// The pulse shows that the work goes on. Beside the word a clock counts the
+// time of the work, and a row of bars follows how much the tab's shell
+// wrote in each of the last seconds: a session that hangs draws a flat
+// line. The window says only a count for each piece of output (main.js);
+// no text of the tab comes here.
+//
 // The cast: a person gives a tab a role in the tab menu, from a fixed list.
 // A card of that tab then carries the role's colour, shape and name, and it
 // also shows on the Stage of every other tab with a role, so a tab of the
@@ -78,6 +84,12 @@
   var INTRO_MS = 5000;
   // How long after a key or a click the Stage stays aside for the person.
   var ASIDE_MS = 8000;
+  // The bars of the pulse, one for each look at the clock, and the heights
+  // a bar can have above its rest.
+  var BEATS = 24;
+  var LEVELS = 8;
+  // The most that one look counts.
+  var MAX_HEARD = 1000000;
 
   var onAir = false;
   // The person's choice for this run of the window: the Stage, or the tab.
@@ -96,9 +108,17 @@
     var layer = el("div", "stage");
     layer.setAttribute("aria-hidden", "true");
     var frame = el("div", "stage-frame");
+    var head = el("div", "stage-head");
     var state = el("div", "stage-state");
+    var clock = el("div", "stage-clock");
+    var pulse = el("div", "stage-pulse");
+    var beats = [];
+    for (var i = 0; i < BEATS; i++) beats.push(pulse.appendChild(el("div", "stage-beat")));
+    head.appendChild(state);
+    head.appendChild(clock);
+    head.appendChild(pulse);
     layer.appendChild(frame);
-    layer.appendChild(state);
+    layer.appendChild(head);
     var rail = el("div", "stage-rail");
     var word = el("div", "stage-word");
     var cells = el("div", "stage-cells");
@@ -130,6 +150,12 @@
       state: null,
       keyAt: 0,
       holdUntil: 0,
+      clockEl: clock,
+      beatEls: beats,
+      heard: 0,
+      levels: [],
+      workSince: 0,
+      workFor: 0,
     };
     all.push(tab);
   }
@@ -152,6 +178,10 @@
     s.state = null;
     s.keyAt = 0;
     s.holdUntil = 0;
+    s.heard = 0;
+    s.levels = [];
+    s.workSince = 0;
+    s.workFor = 0;
   }
 
   // The end of a long text. A cut never leaves half of a character.
@@ -378,6 +408,69 @@
       layer.classList.toggle("s-" + name, s.state === name);
     });
     if (s.state !== null) s.stateEl.textContent = STATES[s.state];
+    s.clockEl.textContent = clockOf(s, Date.now());
+  }
+
+  // ---- The pulse.
+
+  // The word changes. The clock of the work starts when the word turns to
+  // Working, and it runs on through a question to the person: work that
+  // goes on after an answer is the same work. Done keeps how long it took.
+  function turn(s, next) {
+    if (next === s.state) return;
+    var now = Date.now();
+    var going = s.workSince > 0 && (s.state === "working" || s.state === "human");
+    if (next === "working" && !going) s.workSince = now;
+    if (next === "done") s.workFor = going ? now - s.workSince : 0;
+    if (next === "done" || next === "waiting") s.workSince = 0;
+    s.state = next;
+  }
+
+  // The time of the work as minutes and seconds: it shows while the word is
+  // Working, and Done shows how long the work took.
+  function clockOf(s, now) {
+    var ms = -1;
+    if (s.state === "working") ms = now - s.workSince;
+    if (s.state === "done" && s.workFor > 0) ms = s.workFor;
+    if (!(ms >= 0)) return "";
+    var all = Math.floor(ms / 1000);
+    var sec = all % 60;
+    return Math.min(Math.floor(all / 60), 999) + ":" + (sec < 10 ? "0" : "") + sec;
+  }
+
+  // The window says how much a tab's shell wrote (main.js). Only the count
+  // is taken, and off air not even that.
+  function heard(tab, n) {
+    if (!onAir || !tab || !tab.stage || !(n > 0)) return;
+    tab.stage.heard = Math.min(tab.stage.heard + n, MAX_HEARD);
+  }
+
+  // The height of a bar for a count: none for nothing, and one step more
+  // for about three times as much.
+  function levelOf(n) {
+    if (!(n > 0)) return 0;
+    return Math.min(LEVELS, 1 + Math.floor(Math.log2(n) / 1.5));
+  }
+
+  // One look at the clock: each tab's count becomes its newest bar.
+  function beat() {
+    if (!onAir) return;
+    all.forEach(function (tab) {
+      var s = tab.stage;
+      s.levels.push(levelOf(s.heard));
+      s.heard = 0;
+      while (s.levels.length > BEATS) s.levels.shift();
+    });
+  }
+
+  // The newest bar is the last one. A bar's height is a class of a fixed
+  // list, never a number in a style.
+  function paintPulse(s) {
+    var rest = BEATS - s.levels.length;
+    s.beatEls.forEach(function (node, i) {
+      var level = i < rest ? 0 : s.levels[i - rest];
+      for (var l = 1; l <= LEVELS; l++) node.classList.toggle("b" + l, level === l);
+    });
   }
 
   // ---- The person at the tab.
@@ -411,7 +504,7 @@
     var s = tab.stage;
     if (p.event === "frame") {
       if (!Object.prototype.hasOwnProperty.call(STATES, p.state)) return;
-      s.state = p.state;
+      turn(s, p.state);
       paint(tab);
       return;
     }
@@ -448,6 +541,7 @@
     s.layer.classList.toggle("idle", Date.now() - s.last >= STAND_BY_MS);
     paintRail(s);
     paintFrame(s);
+    paintPulse(s);
     var now = Date.now();
     var newest = s.cards.length - 1;
     s.cards.forEach(function (c, i) {
@@ -488,7 +582,14 @@
     return wanted ? "The Stage is on." : "The Stage is off. The tab shows as it is.";
   }
 
-  setInterval(paintAll, LOOK_MS);
+  // One look at the clock: the pulse takes its counts, then every Stage is
+  // drawn.
+  function look() {
+    beat();
+    paintAll();
+  }
+
+  setInterval(look, LOOK_MS);
   window.addEventListener("resize", paintAll);
 
   window.Stage = {
@@ -501,6 +602,7 @@
     roleName: roleName,
     cast: cast,
     person: person,
+    heard: heard,
     // For a check of the page.
     state: function () {
       return { onAir: onAir, wanted: wanted, tabs: all.length };

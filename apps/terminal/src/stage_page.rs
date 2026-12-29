@@ -67,8 +67,10 @@ fn a_card_is_text_and_never_markup() {
     let js = packed(STAGE);
     // The places that set words: the fixed word, the two clears, a card,
     // on the rail a word of the fixed table and the count, the word of the
-    // state frame from its table, and a role's name from its table.
-    assert_eq!(js.matches(".textContent=").count(), 8);
+    // state frame from its table, the clock of the work (digits that the
+    // script makes from two times), and a role's name from its table.
+    assert_eq!(js.matches(".textContent=").count(), 9);
+    assert!(js.contains("s.clockEl.textContent=clockOf(s,Date.now());"));
     assert!(js.contains("c.nameEl.textContent=named?ROLES[role]:\"\";"));
     assert!(js.contains("if(s.state!==null)s.stateEl.textContent=STATES[s.state];"));
     assert!(js.contains("s.cellsEl.textContent=\"\";"));
@@ -101,7 +103,7 @@ fn off_air_nothing_is_kept_or_drawn() {
         js.contains("functionmode(on){onAir=on===true;if(!onAir)all.forEach(forget);paintAll();}")
     );
     assert!(js.contains(
-        "functionforget(tab){vars=tab.stage;s.cards=[];s.cardsEl.textContent=\"\";s.last=0;s.seen=false;s.cells=[];s.cellsEl.textContent=\"\";s.more=0;s.moreFailed=false;s.state=null;s.keyAt=0;s.holdUntil=0;}"
+        "functionforget(tab){vars=tab.stage;s.cards=[];s.cardsEl.textContent=\"\";s.last=0;s.seen=false;s.cells=[];s.cellsEl.textContent=\"\";s.more=0;s.moreFailed=false;s.state=null;s.keyAt=0;s.holdUntil=0;s.heard=0;s.levels=[];s.workSince=0;s.workFor=0;}"
     ));
     // The page tells the Stage of each change of the mode, once.
     let main = page();
@@ -256,7 +258,7 @@ fn the_stage_keeps_the_rules_of_a_stream() {
     assert!(css.contains("width:56px;height:5px;"));
     // With reduced motion a card only fades, and nothing pulses.
     assert!(css.contains(
-        "@media(prefers-reduced-motion:reduce){.stage-card{animation-name:stage-fade;}.stage-card.live::after{animation:none;}.stage.s-human.stage-state{animation:none;}.stage-name{transition:none;}.stage-card.intro.stage-name{font-size:26px;}}"
+        "@media(prefers-reduced-motion:reduce){.stage-card{animation-name:stage-fade;}.stage-card.live::after{animation:none;}.stage.s-human.stage-state{animation:none;}.stage-name{transition:none;}.stage-card.intro.stage-name{font-size:26px;}.stage.s-working.stage-pulse{display:none;}}"
     ));
     assert!(css.contains("@keyframesstage-fade{from{opacity:0;}}"));
 }
@@ -295,9 +297,9 @@ fn the_rail_draws_a_kind_from_a_fixed_table_and_nothing_else_of_a_call() {
     // The one class that comes from an event is that fixed kind.
     assert!(js.contains("varkind=kindOf(p);varnode=el(\"div\",\"stage-cellk-\"+kind);"));
     assert_eq!(js.matches("p.kind").count(), 2);
-    // Seventeen elements are made, and one class of them holds a kind.
-    assert_eq!(js.matches("el(\"div\",").count(), 17);
-    assert_eq!(js.matches("el(\"div\",\"stage").count(), 17);
+    // Twenty-one elements are made, and one class of them holds a kind.
+    assert_eq!(js.matches("el(\"div\",").count(), 21);
+    assert_eq!(js.matches("el(\"div\",\"stage").count(), 21);
     // No command, no path, no name of a tool: the script reads these fields
     // of an event and no other.
     assert_eq!(
@@ -364,7 +366,7 @@ fn the_frame_s_word_is_from_a_fixed_table_and_rust_chooses_it() {
     ));
     // A state that is not an own key of the table changes nothing.
     assert!(js.contains(
-        "if(p.event===\"frame\"){if(!Object.prototype.hasOwnProperty.call(STATES,p.state))return;s.state=p.state;paint(tab);return;}"
+        "if(p.event===\"frame\"){if(!Object.prototype.hasOwnProperty.call(STATES,p.state))return;turn(s,p.state);paint(tab);return;}"
     ));
     assert_eq!(js.matches("p.state").count(), 2);
     // The word and the class come from the table, never from the event.
@@ -403,11 +405,84 @@ fn the_frame_brings_no_stage_up_and_goes_with_the_mode() {
     assert!(js.contains(
         "functioncard(tab,p){if(!onAir||!tab||!tab.stage||!p)return;vars=tab.stage;if(p.event===\"frame\"){"
     ));
-    assert!(js.contains("s.more=0;s.moreFailed=false;s.state=null;s.keyAt=0;s.holdUntil=0;}"));
+    assert!(js.contains("s.more=0;s.moreFailed=false;s.state=null;s.keyAt=0;s.holdUntil=0;s.heard=0;s.levels=[];s.workSince=0;s.workFor=0;}"));
     // With no Stage up the frame's parts are not seen: they are in the layer.
     assert!(js.contains(
-        "varframe=el(\"div\",\"stage-frame\");varstate=el(\"div\",\"stage-state\");layer.appendChild(frame);layer.appendChild(state);"
+        "varframe=el(\"div\",\"stage-frame\");varhead=el(\"div\",\"stage-head\");varstate=el(\"div\",\"stage-state\");varclock=el(\"div\",\"stage-clock\");varpulse=el(\"div\",\"stage-pulse\");varbeats=[];for(vari=0;i<BEATS;i++)beats.push(pulse.appendChild(el(\"div\",\"stage-beat\")));head.appendChild(state);head.appendChild(clock);head.appendChild(pulse);layer.appendChild(frame);layer.appendChild(head);"
     ));
+}
+
+/// The pulse shows that the work goes on: beside the frame's word a clock of
+/// the work, and a row of bars that follows how much the tab's shell wrote in
+/// each of the last seconds, so a session that hangs draws a flat line. The
+/// window gives the Stage a count and nothing of the text.
+#[test]
+fn the_pulse_takes_a_count_of_the_tab_s_output_and_the_clock_times_the_work() {
+    let js = packed(STAGE);
+    let main = page();
+    // One place tells the Stage of output, and it passes a length.
+    assert_eq!(main.matches("Stage.heard(").count(), 1);
+    assert!(main.contains("window.Stage.heard(tab,p.data.length);"));
+    // Off air nothing is counted, and a count has a top.
+    assert!(js.contains(
+        "functionheard(tab,n){if(!onAir||!tab||!tab.stage||!(n>0))return;tab.stage.heard=Math.min(tab.stage.heard+n,MAX_HEARD);}"
+    ));
+    // Three writers of the count: the window's word, the look and the forget.
+    assert_eq!(js.matches(".heard=").count(), 3);
+    // Each look at the clock turns the count into the newest bar, and the
+    // row holds a fixed number of them.
+    assert!(js.contains("varBEATS=24;varLEVELS=8;"));
+    assert!(js.contains(
+        "functionbeat(){if(!onAir)return;all.forEach(function(tab){vars=tab.stage;s.levels.push(levelOf(s.heard));s.heard=0;while(s.levels.length>BEATS)s.levels.shift();});}"
+    ));
+    assert!(js.contains("functionlook(){beat();paintAll();}setInterval(look,LOOK_MS);"));
+    assert!(js.contains("varLOOK_MS=1000;"));
+    assert!(js.contains(
+        "functionlevelOf(n){if(!(n>0))return0;returnMath.min(LEVELS,1+Math.floor(Math.log2(n)/1.5));}"
+    ));
+    // A bar's height is a class of a fixed list, never a number in a style.
+    assert!(js.contains(
+        "varlevel=i<rest?0:s.levels[i-rest];for(varl=1;l<=LEVELS;l++)node.classList.toggle(\"b\"+l,level===l);"
+    ));
+    assert!(!js.contains(".style") && !js.contains("setProperty") && !js.contains("cssText"));
+    // The clock starts when the word turns to Working, and it runs on
+    // through a question to the person; Done keeps how long the work took.
+    assert!(js.contains(
+        "functionturn(s,next){if(next===s.state)return;varnow=Date.now();vargoing=s.workSince>0&&(s.state===\"working\"||s.state===\"human\");if(next===\"working\"&&!going)s.workSince=now;if(next===\"done\")s.workFor=going?now-s.workSince:0;if(next===\"done\"||next===\"waiting\")s.workSince=0;s.state=next;}"
+    ));
+    assert!(js.contains(
+        "varms=-1;if(s.state===\"working\")ms=now-s.workSince;if(s.state===\"done\"&&s.workFor>0)ms=s.workFor;if(!(ms>=0))return\"\";"
+    ));
+    assert!(js.contains("returnMath.min(Math.floor(all/60),999)+\":\"+(sec<10?\"0\":\"\")+sec;"));
+    // Two writers of the state: the turn and the forget.
+    assert_eq!(
+        js.matches("s.state=").count() - js.matches("s.state==").count(),
+        2
+    );
+
+    let css = packed(CSS);
+    assert!(css.contains(".stage-head{flex:00auto;display:flex;align-items:center;gap:18px;}"));
+    assert!(css.contains("font-size:34px;font-weight:700;letter-spacing:0.04em;font-variant-numeric:tabular-nums;color:var(--state);transition:color900msease;}"));
+    assert!(css.contains(".stage-clock:empty{display:none;}"));
+    // The bars show only while the word is Working, in the frame's colour.
+    assert!(css.contains(".stage.s-working.stage-pulse{display:flex;}"));
+    assert_eq!(css.matches(".stage-pulse{display:flex;}").count(), 1);
+    assert!(css.contains(
+        ".stage-beat{flex:110;min-width:3px;height:4px;border-radius:2px;background:var(--state);transition:height900msease;}"
+    ));
+    // One class for each height, and the highest fills the row.
+    assert_eq!(css.matches(".stage-beat.b").count(), 8);
+    for level in 1..=8 {
+        assert!(
+            css.contains(&format!(".stage-beat.b{level}{{height:")),
+            "{level}"
+        );
+    }
+    assert!(css.contains("height:46px;margin-bottom:14px;"));
+    assert!(css.contains(".stage-beat.b8{height:46px;}"));
+    // Aside the bars go with the cards. Under reduced motion there are none.
+    assert!(css.contains(".stage.aside.stage-pulse{opacity:0;}"));
+    assert!(css.contains(".stage.s-working.stage-pulse{display:none;}}"));
 }
 
 /// The person comes first. A key or a click in a tab puts the cards and the
@@ -457,7 +532,7 @@ fn the_stage_steps_aside_for_the_person_and_comes_back_with_news() {
     assert!(css.contains(
         ".stage.aside.stage-cards,.stage.aside.stage-rail,.stage.aside.stage-idle{opacity:0;}"
     ));
-    assert_eq!(css.matches(".stage.aside").count(), 4);
+    assert_eq!(css.matches(".stage.aside").count(), 5);
     assert!(css.contains(
         "transition:opacity600msease,background-color600msease,visibility0slinear600ms;}"
     ));

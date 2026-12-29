@@ -1344,8 +1344,11 @@
   on("pty-output", function (event) {
     var p = event.payload;
     var tab = byId(p.id);
-    if (tab) tab.term.write(p.data);
-    else pending.push(p);
+    if (tab) {
+      tab.term.write(p.data);
+      // The Stage's pulse counts how much came, and takes none of it.
+      window.Stage.heard(tab, p.data.length);
+    } else pending.push(p);
   });
 
   // A card of the Stage (stage.js). Rust checked the tab's token and masked
