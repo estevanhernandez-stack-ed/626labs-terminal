@@ -7,6 +7,7 @@
 //! - A tab gets its Stage with its first card. With no card for 5 minutes it
 //!   says "Stand by".
 //! - One key turns the Stage off and on. It goes to no shell.
+//! - The person comes first: a key or a click in a tab puts the cards aside.
 //! - For a stream: no text under 26px, no line under 3px, no change faster
 //!   than 600ms, and only a fade with reduced motion.
 //!
@@ -99,7 +100,7 @@ fn off_air_nothing_is_kept_or_drawn() {
         js.contains("functionmode(on){onAir=on===true;if(!onAir)all.forEach(forget);paintAll();}")
     );
     assert!(js.contains(
-        "functionforget(tab){vars=tab.stage;s.cards=[];s.cardsEl.textContent=\"\";s.last=0;s.seen=false;s.cells=[];s.cellsEl.textContent=\"\";s.more=0;s.moreFailed=false;s.state=null;}"
+        "functionforget(tab){vars=tab.stage;s.cards=[];s.cardsEl.textContent=\"\";s.last=0;s.seen=false;s.cells=[];s.cellsEl.textContent=\"\";s.more=0;s.moreFailed=false;s.state=null;s.keyAt=0;s.holdUntil=0;}"
     ));
     // The page tells the Stage of each change of the mode, once.
     let main = page();
@@ -184,6 +185,14 @@ fn the_layer_takes_no_click_and_a_card_is_opaque() {
     let css = packed(CSS);
     assert!(css.contains(".stage{position:absolute;inset:0;z-index:20;pointer-events:none;"));
     assert!(css.contains("#term.pane.term-host{position:relative;}"));
+    // The ground of the Stage is opaque: the tab's text is hidden while the
+    // Stage is up.
+    assert!(css.contains("--veil:#091023;background-color:var(--veil);"));
+    let ground = stage_rules()
+        .into_iter()
+        .find(|rule| rule.starts_with(".stage {"))
+        .unwrap();
+    assert!(!ground.contains("rgba(") && !ground.contains("transparent"));
     // The tab's text never shows through a card's words.
     assert!(css.contains("--card:#101f33;background:var(--card);"));
     assert!(css.contains("--card:#152a40;"));
@@ -393,11 +402,73 @@ fn the_frame_brings_no_stage_up_and_goes_with_the_mode() {
     assert!(js.contains(
         "functioncard(tab,p){if(!onAir||!tab||!tab.stage||!p)return;vars=tab.stage;if(p.event===\"frame\"){"
     ));
-    assert!(js.contains("s.more=0;s.moreFailed=false;s.state=null;}"));
+    assert!(js.contains("s.more=0;s.moreFailed=false;s.state=null;s.keyAt=0;s.holdUntil=0;}"));
     // With no Stage up the frame's parts are not seen: they are in the layer.
     assert!(js.contains(
         "varframe=el(\"div\",\"stage-frame\");varstate=el(\"div\",\"stage-state\");layer.appendChild(frame);layer.appendChild(state);"
     ));
+}
+
+/// The person comes first. A key or a click in a tab puts the cards and the
+/// rail aside, and so does a tab that needs a person: the tab shows as it
+/// is, under the frame and its word. The Stage comes back with news of an
+/// agent, after a plain Enter or 8 s with no key.
+#[test]
+fn the_stage_steps_aside_for_the_person_and_comes_back_with_news() {
+    let js = packed(STAGE);
+    assert!(js.contains("varASIDE_MS=8000;"));
+    assert!(js.contains(
+        "functionisAside(s,now){if(s.state===\"human\")returntrue;if(s.keyAt===0)returnfalse;returnnow<s.holdUntil||s.last<=s.keyAt;}"
+    ));
+    assert!(js.contains(
+        "functionperson(tab,e){if(!onAir||!tab||!tab.stage)return;vars=tab.stage;varnow=Date.now();varsent=!!e&&e.key===\"Enter\"&&!e.shiftKey&&!e.altKey&&!e.ctrlKey&&!e.metaKey;s.keyAt=now;s.holdUntil=sent?now:now+ASIDE_MS;s.layer.classList.add(\"aside\");}"
+    ));
+    // The rule is asked at each paint, behind the one gate for the Stage.
+    assert!(js.contains("if(!up)return;s.layer.classList.toggle(\"aside\",isAside(s,Date.now()));"));
+    assert_eq!(js.matches("isAside(").count(), 2);
+    // Aside forgets nothing: the two times have two writers, a key and the
+    // end of the mode.
+    assert_eq!(
+        js.matches(".keyAt=").count() - js.matches(".keyAt==").count(),
+        2
+    );
+    assert_eq!(js.matches(".holdUntil=").count(), 2);
+    assert!(js.contains("person:person,"));
+
+    // The page says a key that the shell gets, a click in the tab and a
+    // paste. Not the data that goes to the shell: that also carries the
+    // terminal's own replies, which are not the person.
+    let main = page();
+    assert_eq!(main.matches("window.Stage.person(").count(), 4);
+    assert_eq!(main.matches("window.Stage.person(tab,null);").count(), 3);
+    assert!(main.contains("window.Stage.person(tab,key.domEvent);});"));
+    assert!(main.contains(
+        "host.addEventListener(\"mousedown\",function(){touch(tab);attention(tab,\"touched\");window.Stage.person(tab,null);});"
+    ));
+    assert!(main.contains(
+        "term.onData(function(data){touch(tab);if(tab.id!==null&&!tab.exited){invoke(\"pty_write\",{id:tab.id,data:data});}});"
+    ));
+
+    // Aside the ground, the cards and the rail fade out, and the frame and
+    // its word stay.
+    let css = packed(CSS);
+    assert!(css.contains(".stage.aside{background-color:transparent;}"));
+    assert!(css.contains(
+        ".stage.aside.stage-cards,.stage.aside.stage-rail,.stage.aside.stage-idle{opacity:0;}"
+    ));
+    assert_eq!(css.matches(".stage.aside").count(), 4);
+    assert!(css.contains(
+        "transition:opacity600msease,background-color600msease,visibility0slinear600ms;}"
+    ));
+    assert!(css.contains(
+        ".stage.up{visibility:visible;opacity:1;transition:opacity600msease,background-color600msease;}"
+    ));
+    for rule in stage_rules() {
+        let part = rule.split('{').next().unwrap().trim();
+        if part == ".stage-cards" || part == ".stage-rail" || part == ".stage-idle" {
+            assert!(rule.contains("transition: opacity 600ms ease;"), "{rule}");
+        }
+    }
 }
 
 /// The bell of the tab in front counts for the frame: the window counts

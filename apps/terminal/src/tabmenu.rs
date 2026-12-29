@@ -79,7 +79,7 @@ mod tests {
     fn every_paste_sends_the_paste_key() {
         let js = packed(include_str!("../ui/main.js"));
         assert!(js.contains(
-            "functionpasteKey(tab){attention(tab,\"touched\");touch(tab);if(tab.id!==null&&!tab.exited){invoke(\"pty_paste_key\",{id:tab.id});}}"
+            "functionpasteKey(tab){attention(tab,\"touched\");touch(tab);window.Stage.person(tab,null);if(tab.id!==null&&!tab.exited){invoke(\"pty_paste_key\",{id:tab.id});}}"
         ));
         assert_eq!(js.matches("pty_paste_key").count(), 1);
         assert_eq!(js.matches("pasteKey(tab)").count(), 4);
