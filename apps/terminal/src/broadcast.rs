@@ -3,5 +3,7 @@
 //! id, a secret or an account name does not reach the screen.
 //!
 //! - `mask` is the pure function over one piece of text.
+//! - `stream` is the filter over a tab's output, chunk by chunk.
 
 pub mod mask;
+pub mod stream;
