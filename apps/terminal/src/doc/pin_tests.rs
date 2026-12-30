@@ -600,12 +600,12 @@ fn a_quote_reaches_the_shell_through_rust_only() {
     // as typed in, or refuses under a waiting bar), and then the bytes go to
     // the shell. Two places write what the window
     // asks for: the keys, and this. Resume writes its fixed line with
-    // `send_line`.
+    // `send_line`, and so does a tab of the last run (`reopen.rs`).
     let rust = packed(include_str!("../main.rs"));
     assert!(rust.contains(
         "fndoc_quote(sessions:State<'_,Sessions>,approvals:State<'_,approval::Approvals>,id:u32,folder:Option<String>,bracketed:bool,quotes:Vec<quote::Quote>,)->Result<quote::Form,String>{letmade=quote::build(folder.as_deref(),&quotes,bracketed).map_err(|r|r.message().to_owned())?;letfree=approvals.0.lock().map_err(|_|\"approvalsareunavailable\")?.may_type(id);if!free{returnErr(approval::TYPING_HELD.to_owned());}sessions.write(id,made.text.as_bytes()).map_err(|_|\"Thattabhasnoshell.\".to_owned())?;Ok(made.form)}"
     ));
     assert_eq!(rust.matches("sessions.write(").count(), 2);
-    assert_eq!(rust.matches("send_line(").count(), 1);
+    assert_eq!(rust.matches("send_line(").count(), 2);
     assert_eq!(rust.matches("quote::build(").count(), 1);
 }

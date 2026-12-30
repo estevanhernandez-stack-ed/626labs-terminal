@@ -613,11 +613,27 @@ fn tab_resume(
     started
 }
 
+/// Drops a closed session from the list.
+#[tauri::command]
+fn tab_forget(
+    sessions: State<'_, Sessions>,
+    resumes: State<'_, resume::Resumes>,
+    id: String,
+) -> bool {
+    resumes
+        .with(|s| {
+            let gone = s.forget(&id, &|t| sessions.is_open(t));
+            (gone, gone)
+        })
+        .unwrap_or(false)
+}
+
 /// Brings back one tab of the last run. The page gives the tab's place in
 /// the list, and Rust has the rest: the record is given out once, its folder
 /// is checked as for `--dir`, and a shell that this machine has no more is
-/// the first one. Only the first window's page gets a tab. Nothing is
-/// written into the shell. See `reopen.rs`.
+/// the first one. Only the first window's page gets a tab. One line can be
+/// written into the shell, and no other: Resume's fixed text with the id of
+/// the session that reported to the Stage from this tab. See `reopen.rs`.
 #[tauri::command]
 fn tab_reopen(
     app: tauri::AppHandle,
@@ -633,9 +649,8 @@ fn tab_reopen(
     }
     let tab = kept.claim(index).ok_or(reopen::GONE)?;
     let folder = folder::check_folder(&tab.folder).map_err(|_| reopen::GONE.to_owned())?;
-    let shell = tab
-        .shell
-        .filter(|id| pty::shell_infos().iter().any(|s| s.id == id));
+    let shells = pty::shell_infos();
+    let shell = tab.shell.filter(|id| shells.iter().any(|s| s.id == id));
     let spawned = sessions
         .spawn(
             app.clone(),
@@ -648,7 +663,53 @@ fn tab_reopen(
         )
         .map_err(|_| reopen::GONE.to_owned())?;
     kept.opened(spawned.id, &spawned.folder, shell.as_deref());
+    // A tab with a role whose Claude session reported to the Stage: the
+    // session comes back with it. The shell is the one the tab starts with.
+    let starts = shell.as_deref().or(shells.first().map(|s| s.id));
+    let session = tab.session.as_deref();
+    if let Some(line) = reopen::line(tab.role.as_deref(), session, starts) {
+        // The tab keeps the id for the next start only when the line went.
+        if agent_link::send_line(&sessions, spawned.id, &line).is_ok() {
+            kept.reported(spawned.id, session.unwrap_or_default());
+        }
+    }
     Ok(spawned)
+}
+
+/// Writes the list of the first window's tabs when it changed: for the
+/// strip that the page reports, or with none for the strip of its last
+/// report (`reopen.rs`).
+fn keep_tabs(app: &tauri::AppHandle, report: Option<(&[reopen::Row], Option<u32>)>) {
+    let Some(profile) = reopen::profile() else {
+        return;
+    };
+    let sessions = app.state::<Sessions>();
+    let held = app.state::<windows::Windows>();
+    let kept = app.state::<reopen::Reopen>();
+    let first = [front::MAIN.to_owned()];
+    let open = |id: u32| sessions.is_open(id);
+    let mine = |id: u32| held.of(id, &first).is_some();
+    match report {
+        Some((rows, front)) => reopen::keep(&profile, &kept, rows, front, &open, &mine),
+        None => reopen::keep_again(&profile, &kept, &open, &mine),
+    }
+}
+
+/// The Claude sessions that reported to the Stage, from drops whose token
+/// was their tab's (`stage_inbox.rs`). Each id is noted for its tab, and a
+/// new one writes the list again. Never in a smoke run.
+pub(crate) fn note_sessions(app: &tauri::AppHandle, sessions: &[(u32, String)]) {
+    if sessions.is_empty() || reopen::off() {
+        return;
+    }
+    let kept = app.state::<reopen::Reopen>();
+    let mut news = false;
+    for (tab, session) in sessions {
+        news |= kept.reported(*tab, session);
+    }
+    if news {
+        keep_tabs(app, None);
+    }
 }
 
 /// The strip of the first window, kept for the next start. The page gives
@@ -656,44 +717,11 @@ fn tab_reopen(
 /// shell of each tab come from Rust's own note of it. The file is written
 /// only when the list changed. See `reopen.rs`.
 #[tauri::command]
-fn tab_list(
-    window: tauri::WebviewWindow,
-    sessions: State<'_, Sessions>,
-    held: State<'_, windows::Windows>,
-    kept: State<'_, reopen::Reopen>,
-    rows: Vec<reopen::Row>,
-    front: Option<u32>,
-) {
+fn tab_list(window: tauri::WebviewWindow, rows: Vec<reopen::Row>, front: Option<u32>) {
     if window.label() != front::MAIN || reopen::off() {
         return;
     }
-    let Some(profile) = reopen::profile() else {
-        return;
-    };
-    let first = [front::MAIN.to_owned()];
-    reopen::keep(
-        &profile,
-        &kept,
-        &rows,
-        front,
-        &|id| sessions.is_open(id),
-        &|id| held.of(id, &first).is_some(),
-    );
-}
-
-/// Drops a closed session from the list.
-#[tauri::command]
-fn tab_forget(
-    sessions: State<'_, Sessions>,
-    resumes: State<'_, resume::Resumes>,
-    id: String,
-) -> bool {
-    resumes
-        .with(|s| {
-            let gone = s.forget(&id, &|t| sessions.is_open(t));
-            (gone, gone)
-        })
-        .unwrap_or(false)
+    keep_tabs(window.app_handle(), Some((&rows, front)));
 }
 
 /// The progress in a report that the program in a tab wrote (OSC 9;4). The

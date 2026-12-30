@@ -9,6 +9,8 @@
 //! {"v":1,"tabs":[{"folder":"C:\\work\\show","shell":"pwsh","role":"host"}],"front":0}
 //! ```
 //!
+//! A tab with a role can also hold `session`: see "The one line" below.
+//!
 //! What a tab's record holds, and who says it:
 //!
 //! - `folder` and `shell` are what Rust started the tab with. The page
@@ -33,10 +35,37 @@
 //! The file is not written again until every record of the last run was
 //! asked for, so a start that is cut off in the middle keeps the old list.
 //!
-//! What does not come back: the text of a tab, the program that ran in it,
-//! the Markdown panel, and the tabs of a side window. The folder is the one
-//! the tab started in, not the one its shell was in at the end. Nothing is
-//! written into a shell here.
+//! What does not come back: the text of a tab, the Markdown panel, and the
+//! tabs of a side window. The folder is the one the tab started in, not the
+//! one its shell was in at the end.
+//!
+//! # The one line
+//!
+//! A Claude session in a tab reports to the Stage through the hook
+//! (`stage_hook.rs`), and each drop holds the session's id, in the shape
+//! that `claude` takes. The inbox gives the id here only from a drop whose
+//! token is its tab's (`stage_inbox.rs`). The id is kept for a tab that has
+//! a role, and for no other tab.
+//!
+//! When such a tab comes back, Rust writes one line into its shell: the
+//! fixed text of Resume with that id, `claude --resume <uuid>`
+//! (`resume::resume_command`), with no permission mode. This is the fourth
+//! place where the Terminal writes a command into a shell, after an
+//! approved run, a timed run and Resume, and the first with no click, so
+//! the rule is narrow:
+//!
+//! - the text is fixed, and its one free part is an id of 36 characters,
+//!   lowercase hex and hyphens, checked when the file is read and again
+//!   when the line is made;
+//! - only a tab that Rust itself just opened from a record, once;
+//! - only a record with a role and a session, and only a shell that Resume
+//!   opens (PowerShell on Windows; zsh or bash on Unix);
+//! - nothing from the Lab, the page or the pipe reaches it: the page sends
+//!   a place in the list, and gets neither the id nor the line.
+//!
+//! The hook writes only on air, so off air no id is learned. A tab that got
+//! the line keeps its id for the next start. The person stops it by closing
+//! the tab or by taking its role away.
 
 use crate::broadcast::cast::ROLES;
 use crate::broadcast::stage_dir;
@@ -71,6 +100,10 @@ pub struct Tab {
     pub shell: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+    /// The id of the Claude session that reported to the Stage from this
+    /// tab. Only a tab with a role has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -116,6 +149,26 @@ fn tab_ok(tab: &Tab) -> bool {
         && !tab.folder.chars().any(char::is_control)
         && tab.shell.as_deref().is_none_or(shell_ok)
         && tab.role.as_deref().is_none_or(role_ok)
+        && tab
+            .session
+            .as_deref()
+            .is_none_or(|s| tab.role.is_some() && crate::resume::session_id_ok(s))
+}
+
+/// The shells that the line is written into: the ones that Resume opens.
+#[cfg(windows)]
+const LINE_SHELLS: [&str; 2] = ["pwsh", "powershell"];
+#[cfg(unix)]
+const LINE_SHELLS: [&str; 2] = ["zsh", "bash"];
+
+/// The one line for a tab that came back, or none. `role` and `session` are
+/// the record's, and `shell` is the id of the shell that the tab starts
+/// with. The text is Resume's, with no permission mode.
+pub fn line(role: Option<&str>, session: Option<&str>, shell: Option<&str>) -> Option<String> {
+    if !role.is_some_and(role_ok) || !shell.is_some_and(|s| LINE_SHELLS.contains(&s)) {
+        return None;
+    }
+    crate::resume::resume_command(session?, None)
 }
 
 /// The file's bytes, read: the tabs and the place of the one in front. One
@@ -171,11 +224,20 @@ pub fn save(profile: &Path, bytes: &[u8]) -> std::io::Result<()> {
     stage_dir::put(&path_in(profile), &temp, bytes)
 }
 
+/// Rust's note of one open tab: what it started with, and the Claude
+/// session that reported from it.
+struct Note {
+    folder: String,
+    shell: Option<String>,
+    session: Option<String>,
+}
+
 #[derive(Default)]
 struct Inner {
-    /// What each tab of this run started with: its folder and its shell.
-    /// Only a tab that the person opened is here.
-    open: HashMap<u32, (String, Option<String>)>,
+    /// The note of each tab of this run whose shell a page asked for.
+    open: HashMap<u32, Note>,
+    /// The strip of the page's last report.
+    strip: Option<(Vec<Row>, Option<u32>)>,
     /// The tabs of the last run. Each is given out once.
     last: Vec<Option<Tab>>,
     /// The roles of the last run's tabs, for the page, and the one in front.
@@ -230,9 +292,40 @@ impl Reopen {
     /// A tab that the person opened: what it started with.
     pub fn opened(&self, id: u32, folder: &str, shell: Option<&str>) {
         self.with(|i| {
-            i.open
-                .insert(id, (folder.to_owned(), shell.map(str::to_owned)));
+            i.open.insert(
+                id,
+                Note {
+                    folder: folder.to_owned(),
+                    shell: shell.map(str::to_owned),
+                    session: None,
+                },
+            );
         });
+    }
+
+    /// A Claude session reported to the Stage from a tab, or a tab got the
+    /// line for its session. True when it is news: the tab has a note, the
+    /// id has the shape that `claude` takes, and it is not the id of before.
+    pub fn reported(&self, tab: u32, session: &str) -> bool {
+        if !crate::resume::session_id_ok(session) {
+            return false;
+        }
+        self.with(|i| match i.open.get_mut(&tab) {
+            Some(note) if note.session.as_deref() != Some(session) => {
+                note.session = Some(session.to_owned());
+                true
+            }
+            _ => false,
+        })
+        .unwrap_or(false)
+    }
+
+    /// [`Reopen::list`] for the strip of the page's last report: for a
+    /// change that the page does not see, a session's id. None before the
+    /// first report.
+    pub fn again(&self, open: &dyn Fn(u32) -> bool, mine: &dyn Fn(u32) -> bool) -> Option<Vec<u8>> {
+        let (rows, front) = self.with(|i| i.strip.clone()).flatten()?;
+        self.list(&rows, front, open, mine)
     }
 
     /// The bytes to write for the strip that the page reports, or none when
@@ -249,6 +342,7 @@ impl Reopen {
         mine: &dyn Fn(u32) -> bool,
     ) -> Option<Vec<u8>> {
         self.with(|i| {
+            i.strip = Some((rows.iter().take(MAX_ROWS).cloned().collect(), front));
             if Self::owes(i) {
                 return None;
             }
@@ -262,14 +356,21 @@ impl Reopen {
                 if tabs.len() == MAX_TABS || seen.contains(&row.id) || !mine(row.id) {
                     continue;
                 }
-                let Some((folder, shell)) = i.open.get(&row.id) else {
+                let Some(note) = i.open.get_mut(&row.id) else {
                     continue;
                 };
                 seen.push(row.id);
+                let role = row.role.clone().filter(|r| role_ok(r));
+                // A session is kept for a tab with a role only: a tab whose
+                // role was taken away has none from here on.
+                if role.is_none() {
+                    note.session = None;
+                }
                 let tab = Tab {
-                    folder: folder.clone(),
-                    shell: shell.clone().filter(|s| shell_ok(s)),
-                    role: row.role.clone().filter(|r| role_ok(r)),
+                    folder: note.folder.clone(),
+                    shell: note.shell.clone().filter(|s| shell_ok(s)),
+                    session: note.session.clone(),
+                    role,
                 };
                 if !tab_ok(&tab) {
                     continue;
@@ -306,9 +407,23 @@ pub fn keep(
     open: &dyn Fn(u32) -> bool,
     mine: &dyn Fn(u32) -> bool,
 ) {
+    write(profile, kept, || kept.list(rows, front, open, mine));
+}
+
+/// [`keep`] for the strip of the page's last report (`Reopen::again`).
+pub fn keep_again(
+    profile: &Path,
+    kept: &Reopen,
+    open: &dyn Fn(u32) -> bool,
+    mine: &dyn Fn(u32) -> bool,
+) {
+    write(profile, kept, || kept.again(open, mine));
+}
+
+fn write(profile: &Path, kept: &Reopen, list: impl FnOnce() -> Option<Vec<u8>>) {
     static WRITING: Mutex<()> = Mutex::new(());
     let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(bytes) = kept.list(rows, front, open, mine) {
+    if let Some(bytes) = list() {
         if save(profile, &bytes).is_err() {
             kept.not_written();
         }
@@ -352,6 +467,7 @@ mod tests {
             folder: folder.to_owned(),
             shell: shell.map(str::to_owned),
             role: role.map(str::to_owned),
+            session: None,
         }
     }
 
@@ -365,6 +481,14 @@ mod tests {
     /// Text with no white space, as the other pin tests read it.
     fn packed(text: &str) -> String {
         text.split_whitespace().collect()
+    }
+
+    /// [`packed`] with no comment lines.
+    fn code(text: &str) -> String {
+        text.lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .flat_map(str::split_whitespace)
+            .collect()
     }
 
     /// A new empty folder of this test, in the system's temp folder.
@@ -638,10 +762,10 @@ mod tests {
     }
 
     #[test]
-    fn rust_opens_a_kept_tab_from_its_own_record_and_writes_nothing_into_it() {
-        let main = packed(include_str!("main.rs"));
+    fn rust_opens_a_kept_tab_from_its_own_record_and_writes_one_fixed_line_at_most() {
+        let main = code(include_str!("main.rs"));
         let at = |needle: &str| main.find(needle).unwrap_or_else(|| panic!("{needle}"));
-        let body = &main[at("fntab_reopen(")..at("fntab_list(")];
+        let body = &main[at("fntab_reopen(")..at("fnkeep_tabs(")];
         // Only the first window's page, and each record once.
         assert!(body.contains(
             "ifwindow.label()!=front::MAIN{returnErr(reopen::GONE.to_owned());}lettab=kept.claim(index).ok_or(reopen::GONE)?;letfolder=folder::check_folder(&tab.folder).map_err(|_|reopen::GONE.to_owned())?;"
@@ -651,12 +775,31 @@ mod tests {
             .contains("index:usize,cols:Option<u16>,rows:Option<u16>,)->Result<Spawned,String>{"));
         // A shell of this machine's list, or the first one; no argument.
         assert!(body.contains(
-            "letshell=tab.shell.filter(|id|pty::shell_infos().iter().any(|s|s.id==id));letspawned=sessions.spawn(app.clone(),Some(window.label()),Some(folder.to_string_lossy().into_owned()),shell.clone(),&[],cols.unwrap_or(80),rows.unwrap_or(24),).map_err(|_|reopen::GONE.to_owned())?;"
+            "letshells=pty::shell_infos();letshell=tab.shell.filter(|id|shells.iter().any(|s|s.id==id));letspawned=sessions.spawn(app.clone(),Some(window.label()),Some(folder.to_string_lossy().into_owned()),shell.clone(),&[],cols.unwrap_or(80),rows.unwrap_or(24),).map_err(|_|reopen::GONE.to_owned())?;"
         ));
-        // Nothing is written into the shell, and no error text of the
+        // One line can be written into the shell, after the shell's note:
+        // the one that `line` made of the record's own role and session,
+        // for the shell that the tab starts with. The id stays with the
+        // tab only when the line went.
+        let end = &body[body.find("kept.opened(").unwrap()..];
+        assert_eq!(
+            end,
+            "kept.opened(spawned.id,&spawned.folder,shell.as_deref());\
+             letstarts=shell.as_deref().or(shells.first().map(|s|s.id));\
+             letsession=tab.session.as_deref();\
+             ifletSome(line)=reopen::line(tab.role.as_deref(),session,starts){\
+             ifagent_link::send_line(&sessions,spawned.id,&line).is_ok(){\
+             kept.reported(spawned.id,session.unwrap_or_default());}}Ok(spawned)}"
+        );
+        assert_eq!(main.matches("reopen::line(").count(), 1);
+        // No other write, no text made here, and no error text of the
         // system goes to the page.
-        for word in ["send_line", ".write(", "agent_link", "to_string())"] {
+        for word in [".write(", "format!", "to_string())", "resume::"] {
             assert!(!body.contains(word), "{word}");
+        }
+        // The command has no argument that could carry text from the page.
+        for word in ["String,", "&str", "Value"] {
+            assert!(!body[..body.find("{").unwrap()].contains(word), "{word}");
         }
         // The note of a tab is made where its shell starts for a page.
         let note = "kept.opened(spawned.id,&spawned.folder,shell.as_deref());";
@@ -666,10 +809,18 @@ mod tests {
         assert_eq!(spawn.matches(note).count(), 1);
         // The report: from the first window only, never in a smoke run,
         // and the page's part is numbers and roles.
-        let list = &main[at("fntab_list(")..at("fntab_forget(")];
-        assert!(list.contains("rows:Vec<reopen::Row>,front:Option<u32>,){ifwindow.label()!=front::MAIN||reopen::off(){return;}"));
+        let list = &main[at("fntab_list(")..at("fntab_progress(")];
         assert!(list.contains(
-            "reopen::keep(&profile,&kept,&rows,front,&|id|sessions.is_open(id),&|id|held.of(id,&first).is_some(),);"
+            "fntab_list(window:tauri::WebviewWindow,rows:Vec<reopen::Row>,front:Option<u32>){\
+             ifwindow.label()!=front::MAIN||reopen::off(){return;}\
+             keep_tabs(window.app_handle(),Some((&rows,front)));}"
+        ));
+        let keep = &main[at("fnkeep_tabs(")..at("fnnote_sessions(")];
+        assert!(keep.contains(
+            "letfirst=[front::MAIN.to_owned()];letopen=|id:u32|sessions.is_open(id);\
+             letmine=|id:u32|held.of(id,&first).is_some();matchreport{\
+             Some((rows,front))=>reopen::keep(&profile,&kept,rows,front,&open,&mine),\
+             None=>reopen::keep_again(&profile,&kept,&open,&mine),}"
         ));
         // The start: the plan goes with the launch, to the first window's
         // page only, and the file is read once, before any window.
@@ -683,10 +834,249 @@ mod tests {
         );
         assert_eq!(main.matches(".manage(reopen::at_start())").count(), 1);
         assert!(main.contains("tab_resume,tab_reopen,tab_list,tab_forget,"));
-        // The Lab's side of the program does not reach any of it.
-        for other in [include_str!("agent_link.rs"), include_str!("connected.rs")] {
-            assert!(!other.contains("reopen"));
+        // The Lab's side of the program does not reach any of it. The one
+        // word of it in agent_link.rs is in the note on who writes a line.
+        let link = include_str!("agent_link.rs");
+        let link = link.split("mod tests {").next().unwrap();
+        assert_eq!(link.matches("reopen").count(), 1);
+        assert!(link.contains("/// `tab_resume` and `tab_reopen` in main.rs"));
+        assert!(!include_str!("connected.rs").contains("reopen"));
+    }
+
+    const ID: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    const ID2: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+
+    #[test]
+    fn the_file_holds_a_session_for_a_tab_with_a_role_only() {
+        let mut host = tab("C:\\work\\show", Some("pwsh"), Some("host"));
+        host.session = Some(ID.to_owned());
+        let out = bytes(std::slice::from_ref(&host), Some(0));
+        assert_eq!(
+            String::from_utf8(out.clone()).unwrap(),
+            format!(
+                r#"{{"v":1,"tabs":[{{"folder":"C:\\work\\show","shell":"pwsh","role":"host","session":"{ID}"}}],"front":0}}{}"#,
+                "\n"
+            )
+        );
+        assert_eq!(parse(&out), Some((vec![host.clone()], Some(0))));
+        // A tab with no session has no such name in the file.
+        let plain = bytes(&[tab("C:\\work", None, Some("host"))], None);
+        assert!(!String::from_utf8(plain).unwrap().contains("session"));
+        // A session with no role, or one that is not an id of `claude`,
+        // makes the whole file wrong: nothing of it is used.
+        let with = |role: Option<&str>, session: &str| {
+            let mut t = tab("C:\\work", Some("pwsh"), role);
+            t.session = Some(session.to_owned());
+            parse(&bytes(&[t], None))
+        };
+        assert!(with(Some("host"), ID).is_some());
+        assert_eq!(with(None, ID), None);
+        for bad in [
+            "",
+            "0F8FAD5B-D9CB-469F-A165-70867728950E",
+            "0f8fad5b-d9cb-469f-a165-70867728950",
+            "0f8fad5b-d9cb-469f-a165-70867728950e0",
+            "0f8fad5b-d9cb-469f-a165-70867728950e; calc",
+            "0f8fad5b d9cb 469f a165 70867728950e",
+            "--dangerously-skip-permissions-000000",
+            "$(calc)-d9cb-469f-a165-70867728950e",
+        ] {
+            assert_eq!(with(Some("host"), bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn the_one_line_is_the_fixed_text_of_resume_with_a_checked_id() {
+        let shell = LINE_SHELLS[0];
+        let made = line(Some("host"), Some(ID), Some(shell));
+        assert_eq!(made, Some(format!("claude --resume {ID}")));
+        assert_eq!(made, crate::resume::resume_command(ID, None));
+        for role in crate::broadcast::cast::ROLES {
+            assert!(line(Some(role), Some(ID), Some(shell)).is_some(), "{role}");
+        }
+        for shell in LINE_SHELLS {
+            assert!(
+                line(Some("host"), Some(ID), Some(shell)).is_some(),
+                "{shell}"
+            );
+        }
+        // No role, no session, another shell or no shell known: no line.
+        assert_eq!(line(None, Some(ID), Some(shell)), None);
+        assert_eq!(line(Some("guest"), Some(ID), Some(shell)), None);
+        assert_eq!(line(Some("host"), None, Some(shell)), None);
+        assert_eq!(line(Some("host"), Some(ID), None), None);
+        for other in ["cmd", "fish", "", "pwsh.exe"] {
+            assert_eq!(line(Some("host"), Some(ID), Some(other)), None, "{other}");
+        }
+        // An id of another shape gives no line, whatever it holds.
+        for bad in [
+            "",
+            "latest",
+            "0f8fad5b-d9cb-469f-a165-70867728950e; calc",
+            "0f8fad5b-d9cb-469f-a165-70867728950e --dangerously-skip-permissions",
+            "0F8FAD5B-D9CB-469F-A165-70867728950E",
+            "0f8fad5b-d9cb-469f-a165-7086772895\r\n",
+        ] {
+            assert_eq!(line(Some("host"), Some(bad), Some(shell)), None, "{bad}");
+        }
+        // Every line it can make is that text and 36 characters of an id.
+        let made = made.unwrap();
+        assert_eq!(made.len(), "claude --resume ".len() + 36);
+        assert!(made
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b' ' || b == b'-'));
+        // The text comes from Resume's function, in one place.
+        let here = packed(include_str!("reopen.rs"));
+        let code = here.split("modtests{").next().unwrap();
+        assert_eq!(code.matches("resume_command(").count(), 1);
+        assert!(code.contains(
+            "pubfnline(role:Option<&str>,session:Option<&str>,shell:Option<&str>)->Option<String>{\
+             if!role.is_some_and(role_ok)||!shell.is_some_and(|s|LINE_SHELLS.contains(&s)){returnNone;}\
+             crate::resume::resume_command(session?,None)}"
+        ));
+        assert!(!code.contains("format!(\"claude") && !code.contains("--continue\""));
+    }
+
+    #[test]
+    fn a_session_is_noted_for_an_open_tab_and_kept_while_the_tab_has_a_role() {
+        let kept = Reopen::default();
+        kept.start(None);
+        let all = |_: u32| true;
+        // A tab with no note, and an id of another shape: no news.
+        assert!(!kept.reported(1, ID));
+        kept.opened(1, "C:\\work\\show", Some("pwsh"));
+        kept.opened(2, "C:\\work", Some("pwsh"));
+        assert!(!kept.reported(1, "latest"));
+        assert!(!kept.reported(1, ""));
+        // News once, then the same id is no news, and a new id is.
+        assert!(kept.reported(1, ID));
+        assert!(!kept.reported(1, ID));
+        assert!(kept.reported(2, ID2));
+        let rows = [row(1, Some("host")), row(2, None)];
+        let out = kept.list(&rows, Some(1), &all, &all).unwrap();
+        let (tabs, _) = parse(&out).unwrap();
+        assert_eq!(tabs[0].session.as_deref(), Some(ID));
+        // The tab with no role has no session in the file.
+        assert_eq!(tabs[1].session, None);
+        assert_eq!(
+            String::from_utf8(out).unwrap().matches("session").count(),
+            1
+        );
+        // A later session of the same tab replaces the first.
+        assert!(kept.reported(1, ID2));
+        let out = kept.list(&rows, Some(1), &all, &all).unwrap();
+        assert_eq!(parse(&out).unwrap().0[0].session.as_deref(), Some(ID2));
+        // The role taken away: the session goes, and does not come back
+        // with the role.
+        let none = [row(1, None), row(2, None)];
+        let out = kept.list(&none, Some(1), &all, &all).unwrap();
+        assert!(!String::from_utf8(out).unwrap().contains("session"));
+        let out = kept.list(&rows, Some(1), &all, &all).unwrap();
+        assert!(!String::from_utf8(out).unwrap().contains("session"));
+        // A role that is no role name is no role.
+        assert!(kept.reported(1, ID));
+        let odd = [row(1, Some("guest")), row(2, None)];
+        let out = String::from_utf8(kept.list(&odd, Some(1), &all, &all).unwrap()).unwrap();
+        assert!(!out.contains("session") && !out.contains("guest") && !out.contains("role"));
+        assert!(!kept.reported(3, ID));
+    }
+
+    #[test]
+    fn a_new_session_writes_the_list_of_the_last_report_again() {
+        let kept = Reopen::default();
+        kept.start(None);
+        let all = |_: u32| true;
+        kept.opened(1, "C:\\work\\show", Some("pwsh"));
+        // Before the page's first report there is no strip to write.
+        assert!(kept.reported(1, ID));
+        assert!(kept.again(&all, &all).is_none());
+        let first = kept
+            .list(&[row(1, Some("host"))], Some(1), &all, &all)
+            .unwrap();
+        assert!(String::from_utf8(first).unwrap().contains(ID));
+        // No change: nothing to write.
+        assert!(kept.again(&all, &all).is_none());
+        // A new session: the same strip again, with the new id.
+        assert!(kept.reported(1, ID2));
+        let out = kept.again(&all, &all).unwrap();
+        let (tabs, front) = parse(&out).unwrap();
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].role.as_deref(), Some("host"));
+        assert_eq!(tabs[0].session.as_deref(), Some(ID2));
+        assert_eq!(front, Some(0));
+        assert!(kept.again(&all, &all).is_none());
+        // While a tab of the last run was not asked for, nothing is
+        // written, by this way too.
+        let waits = Reopen::default();
+        waits.start(Some((vec![tab("C:\\old", None, None)], None)));
+        waits.opened(5, "C:\\work", Some("pwsh"));
+        assert!(waits
+            .list(&[row(5, Some("host"))], Some(5), &all, &all)
+            .is_none());
+        assert!(waits.reported(5, ID));
+        assert!(waits.again(&all, &all).is_none());
+        // On disk: one file, written again for the new id.
+        let profile = temp("again");
+        let disk = Reopen::default();
+        disk.start(None);
+        disk.opened(1, "C:\\work\\show", Some("pwsh"));
+        keep(
+            &profile,
+            &disk,
+            &[row(1, Some("host"))],
+            Some(1),
+            &all,
+            &all,
+        );
+        assert!(disk.reported(1, ID));
+        keep_again(&profile, &disk, &all, &all);
+        let (tabs, _) = read(&profile).unwrap();
+        assert_eq!(tabs[0].session.as_deref(), Some(ID));
+        let _ = std::fs::remove_dir_all(&profile);
+    }
+
+    #[test]
+    fn a_kept_tab_gives_its_session_to_rust_and_not_to_the_page() {
+        let mut host = tab("C:\\work\\show", Some("pwsh"), Some("host"));
+        host.session = Some(ID.to_owned());
+        let kept = Reopen::default();
+        kept.start(Some((vec![host], Some(0))));
+        // The page gets the role, and nothing else of the record.
+        let (plan, front) = kept.plan();
+        assert_eq!(
+            serde_json::to_string(&(plan, front)).unwrap(),
+            r#"[[{"role":"host"}],0]"#
+        );
+        let here = packed(include_str!("reopen.rs"));
+        assert!(here.contains("pubstructSeen{pubrole:Option<String>,}"));
+        // Rust gets the session with the record, once.
+        assert_eq!(kept.claim(0).unwrap().session.as_deref(), Some(ID));
+        assert!(kept.claim(0).is_none());
+        // The page's files hold no word of it.
+        for page in [
+            include_str!("../ui/main.js"),
+            include_str!("../ui/stage.js"),
+        ] {
+            for word in ["--resume", "session:", "sessionId", "session_id"] {
+                assert!(!page.contains(word), "{word}");
+            }
+        }
+        // The sessions reach the notes from the inbox's own pass only, and
+        // never in a smoke run.
+        let main = packed(include_str!("main.rs"));
+        assert!(main.contains(
+            "pub(crate)fnnote_sessions(app:&tauri::AppHandle,sessions:&[(u32,String)]){\
+             ifsessions.is_empty()||reopen::off(){return;}\
+             letkept=app.state::<reopen::Reopen>();letmutnews=false;\
+             for(tab,session)insessions{news|=kept.reported(*tab,session);}\
+             ifnews{keep_tabs(app,None);}}"
+        ));
+        assert_eq!(main.matches("note_sessions(").count(), 1);
+        assert_eq!(main.matches(".reported(").count(), 2);
+        let inbox = packed(include_str!("stage_inbox.rs"));
+        let inbox = inbox.split("modtests{").next().unwrap();
+        assert_eq!(inbox.matches("note_sessions(").count(), 1);
+        assert!(inbox.contains("crate::note_sessions(&app,&done.sessions);"));
     }
 
     #[test]

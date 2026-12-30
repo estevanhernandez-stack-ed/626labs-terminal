@@ -4,7 +4,8 @@
 //! A drop is read only while broadcast mode is on. Each file is deleted before
 //! its bytes are parsed. Nothing in it is trusted: every value is checked
 //! again, the token must be its tab's, and the text passes the mask again. A
-//! card holds no token.
+//! card holds no token and no session id: the id of a drop's session goes to
+//! `reopen.rs` and to no page.
 //!
 //! The logic is in functions with their clocks passed in. [`start`] is the
 //! thread around them.
@@ -56,6 +57,8 @@ pub struct Card {
 pub struct Pass {
     pub cards: Vec<Card>,
     pub failed: bool,
+    /// The sessions that reported: a tab and its session's id, each once.
+    pub sessions: Vec<(u32, String)>,
 }
 
 /// A card's text with no Markdown marks: no `**`, `__` or backtick, a heading
@@ -112,17 +115,20 @@ fn card_text(text: &str, aliases: &Aliases, mask: &impl Fn(&str, &Aliases) -> St
 }
 
 /// The card of one drop file's bytes, or none: not a drop, another version, a
-/// wrong token, or a value the hook does not write.
+/// wrong token, or a value the hook does not write. With the card comes the
+/// id of the drop's session, when it has the shape that `claude` takes. The
+/// id is not part of the card.
 fn card_of(
     bytes: &[u8],
     check: &impl Fn(u32, &str) -> bool,
     aliases: &Aliases,
     mask: &impl Fn(&str, &Aliases) -> String,
-) -> Option<Card> {
+) -> Option<(Card, Option<String>)> {
     let drop: stage_hook::Drop = serde_json::from_slice(bytes).ok()?;
     if drop.v != 1 || !check(drop.tab, &drop.token) {
         return None;
     }
+    let session = drop.session.filter(|id| crate::resume::session_id_ok(id));
     let day = |ms: Option<u64>| ms.map(|ms| ms.min(MAX_DURATION_MS));
     let event = match drop.event {
         Event::Message {
@@ -165,10 +171,11 @@ fn card_of(
         },
         Event::Stop => Event::Stop,
     };
-    Some(Card {
+    let card = Card {
         tab: drop.tab,
         event,
-    })
+    };
+    Some((card, session))
 }
 
 /// The time in a drop's name, `<tab>-<unix ms>-<more>`. None for a name of
@@ -282,7 +289,15 @@ pub fn pass(
         let Some(bytes) = bytes else {
             continue;
         };
-        done.cards.extend(card_of(&bytes, &check, aliases, &mask));
+        let Some((card, session)) = card_of(&bytes, &check, aliases, &mask) else {
+            continue;
+        };
+        if let Some(session) = session.map(|id| (card.tab, id)) {
+            if !done.sessions.contains(&session) {
+                done.sessions.push(session);
+            }
+        }
+        done.cards.push(card);
     }
     done
 }
@@ -467,8 +482,8 @@ impl Inbox {
             done
         }))
         .unwrap_or_else(|_| Pass {
-            cards: Vec::new(),
             failed: true,
+            ..Pass::default()
         })
     }
 
@@ -504,6 +519,8 @@ pub fn start(app: tauri::AppHandle) {
         if done.failed {
             say();
         }
+        // The session of a tab, for that tab's next start (`reopen.rs`).
+        crate::note_sessions(&app, &done.sessions);
         let inbox = app.state::<Inbox>();
         let mut shown = inbox.limited(done.cards, at);
         let on = app.state::<Broadcast>().is_on();
@@ -1247,6 +1264,79 @@ mod tests {
     }
 
     #[test]
+    fn a_drops_session_goes_with_its_tab_and_never_into_a_card() {
+        const SESSION: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+        let (profile, inbox) = made("session");
+        let tokens = Tokens::default();
+        let token = tokens.issue(7);
+        let other = tokens.issue(8);
+        let with = |session: &str, rest: &str| {
+            format!(r#"{{"v":1,"tab":7,"token":"{token}","session":"{session}",{rest}}}"#)
+        };
+        let stop = r#""event":"stop""#;
+        // Two drops of one session, and one with no id.
+        put(
+            &inbox,
+            1,
+            &with(SESSION, &message_rest(0, false, "Hello.\n")),
+        );
+        put(&inbox, 2, &with(SESSION, stop));
+        put(&inbox, 3, &hand(&token, stop));
+        // Not taken: a token of another tab, a wrong token, another
+        // version, an id of another shape, and an event that is none.
+        put(&inbox, 4, &with(SESSION, stop).replace(&token, &other));
+        put(&inbox, 5, &with(SESSION, stop).replace(&token, "0000"));
+        put(
+            &inbox,
+            6,
+            &with(SESSION, stop).replace(r#""v":1"#, r#""v":2"#),
+        );
+        put(
+            &inbox,
+            7,
+            &with("7C9E6679-7425-40DE-944B-E07FC1F90AE7", stop),
+        );
+        put(&inbox, 8, &with("latest; calc", stop));
+        put(&inbox, 9, &with(SESSION, r#""event":"nothing""#));
+        let done = pass(
+            &inbox,
+            SystemTime::now(),
+            |tab, token| tokens.check(tab, token),
+            &Aliases::none(),
+            masked,
+        );
+        assert!(!done.failed);
+        // The session once, with the tab whose token the drop had.
+        assert_eq!(done.sessions, vec![(7, SESSION.to_owned())]);
+        // The cards: the three good drops and the two whose id had another
+        // shape. No card holds an id.
+        assert_eq!(done.cards.len(), 5);
+        for card in &done.cards {
+            let sent = shown(card);
+            assert!(
+                !sent.contains("session") && !sent.contains(SESSION),
+                "{sent}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&profile);
+        // The id leaves `card_of` beside the card, and the pass gives it to
+        // `Pass.sessions` and to nothing else.
+        let here = here();
+        assert!(
+            here.contains("letsession=drop.session.filter(|id|crate::resume::session_id_ok(id));")
+        );
+        assert!(here.contains("letcard=Card{tab:drop.tab,event,};Some((card,session))}"));
+        assert!(here.contains(
+            "letSome((card,session))=card_of(&bytes,&check,aliases,&mask)else{continue;};\
+             ifletSome(session)=session.map(|id|(card.tab,id)){\
+             if!done.sessions.contains(&session){done.sessions.push(session);}}\
+             done.cards.push(card);"
+        ));
+        assert_eq!(here.matches("done.sessions").count(), 3);
+        assert_eq!(here.matches("drop.session").count(), 1);
+    }
+
+    #[test]
     fn a_file_is_taken_off_the_disk_before_it_is_parsed() {
         let here = here();
         assert!(here.contains(
@@ -1287,7 +1377,7 @@ mod tests {
         let hook = code(include_str!("stage_hook.rs"));
         let events =
             &hook[hook.find("pubenumEvent{").unwrap()..hook.find("pubstructDrop{").unwrap()];
-        assert!(!events.contains("token"));
+        assert!(!events.contains("token") && !events.contains("session"));
     }
 
     #[test]

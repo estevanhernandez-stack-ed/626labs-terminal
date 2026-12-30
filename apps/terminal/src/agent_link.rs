@@ -277,9 +277,9 @@ fn open_tab(app: &AppHandle, id: &str, folder: &std::path::Path) -> Result<u32, 
 
 /// Where an approved command is written to a shell: the command and a
 /// carriage return, in one write. Callers pass only what `on_run_approved`
-/// or `on_timed_run` produced. The one other writer of a command is
-/// `tab_resume` in main.rs, which writes fixed text and a checked id with
-/// `send_line`.
+/// or `on_timed_run` produced. The two other writers of a command are
+/// `tab_resume` and `tab_reopen` in main.rs, which write the same fixed text
+/// and a checked id with `send_line`.
 fn run_in_tab(app: &AppHandle, tab: u32, command: &str) {
     if send_line(&app.state::<Sessions>(), tab, command).is_err() {
         notice(app, "An approved command could not be sent to its tab.");
@@ -512,9 +512,11 @@ mod tests {
         ] {
             assert!(main.contains(write), "{write}");
         }
-        // Resume's line, which is fixed text.
-        assert_eq!(main.matches("send_line(").count(), 1);
+        // Resume's line, which is fixed text, and the same line for a tab
+        // of the last run (`reopen.rs`).
+        assert_eq!(main.matches("send_line(").count(), 2);
         assert!(main.contains("agent_link::send_line(&sessions,spawned.id,&command)"));
+        assert!(main.contains("agent_link::send_line(&sessions,spawned.id,&line)"));
     }
 
     /// The approved line is written as it is, so each of the person's two
