@@ -8,6 +8,10 @@
 //! only its kind. Nothing from stdin is part of a path. It always exits 0 and
 //! prints nothing, so Claude Code goes on as before; any failure means no
 //! drop.
+//!
+//! A drop also holds the session's id, when it has the shape that `claude`
+//! takes. It is for the tab's own next start (`reopen.rs`), and no card
+//! holds it.
 
 use crate::broadcast::mask::{mask_text, Aliases};
 use crate::broadcast::{file, stage_dir};
@@ -44,6 +48,7 @@ struct Input {
     tool_name: Option<String>,
     tool_use_id: Option<String>,
     duration_ms: Option<f64>,
+    session_id: Option<String>,
 }
 
 /// What a tool does: the only words a drop holds for a tool.
@@ -114,6 +119,9 @@ pub struct Drop {
     pub v: u8,
     pub tab: u32,
     pub token: String,
+    /// The id of the Claude session, in the shape that `claude` takes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
     #[serde(flatten)]
     pub event: Event,
 }
@@ -171,6 +179,9 @@ pub fn drop_for(input: &[u8], tab: u32, token: &str, aliases: &Aliases) -> Optio
     let input: Input = serde_json::from_slice(input).ok()?;
     let kind = input.tool_name.as_deref().map_or(ToolKind::Other, kind_of);
     let tool_use_id = tool_id(input.tool_use_id);
+    let session = input
+        .session_id
+        .filter(|id| crate::resume::session_id_ok(id));
     let duration_ms = input
         .duration_ms
         .filter(|d| *d >= 0.0)
@@ -200,6 +211,7 @@ pub fn drop_for(input: &[u8], tab: u32, token: &str, aliases: &Aliases) -> Optio
         v: 1,
         tab,
         token: token.to_owned(),
+        session,
         event,
     })
 }
@@ -370,6 +382,53 @@ mod tests {
             Event::Message { text, .. } => text,
             other => panic!("{other:?}"),
         }
+    }
+
+    /// A Stop input whose session has this id.
+    fn stop_of(session: serde_json::Value) -> Vec<u8> {
+        input("Stop", serde_json::json!({ "session_id": session }))
+    }
+
+    #[test]
+    fn a_drop_holds_the_sessions_id_only_in_the_shape_that_claude_takes() {
+        const SESSION: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+        // The id stands after the token, before the event.
+        assert_eq!(
+            json(&stop_of(SESSION.into())),
+            want(&format!(r#""session":"{SESSION}","event":"stop""#))
+        );
+        // Every event that gives a drop holds it.
+        let more = serde_json::json!({ "session_id": SESSION, "message_id": ID, "index": 0, "delta": "Hi.\n" });
+        let drop = drop_for(
+            &input("MessageDisplay", more),
+            7,
+            &token(),
+            &Aliases::none(),
+        );
+        assert_eq!(drop.unwrap().session.as_deref(), Some(SESSION));
+        // Any other value: the drop is as before, with no id.
+        for bad in [
+            serde_json::json!("made-up-session"),
+            serde_json::json!(""),
+            serde_json::json!("7C9E6679-7425-40DE-944B-E07FC1F90AE7"),
+            serde_json::json!("7c9e6679-7425-40de-944b-e07fc1f90ae7; calc"),
+            serde_json::json!("7c9e6679-7425-40de-944b-e07fc1f90ae"),
+            serde_json::json!("..\\..\\7425-40de-944b-e07fc1f90ae7xx"),
+            serde_json::Value::Null,
+        ] {
+            assert_eq!(
+                json(&stop_of(bad.clone())),
+                want(r#""event":"stop""#),
+                "{bad}"
+            );
+        }
+        // An id that is no text is no input of the hook: no drop.
+        assert_eq!(json(&stop_of(serde_json::json!(7))), None);
+        // The id is no part of a drop's name or folder.
+        let hook = code(include_str!("stage_hook.rs"));
+        assert_eq!(hook.matches("session").count(), 6);
+        assert_eq!(hook.matches("drop.session").count(), 0);
+        assert!(hook.contains("pubtoken:String,#[serde(default,skip_serializing_if=\"Option::is_none\")]pubsession:Option<String>,#[serde(flatten)]pubevent:Event,}"));
     }
 
     #[test]
@@ -808,19 +867,24 @@ mod tests {
     fn the_hook_reads_no_other_field_of_its_input() {
         let hook = code(include_str!("stage_hook.rs"));
         assert!(hook.contains(
-            "#[derive(Deserialize)]structInput{hook_event_name:Option<String>,message_id:Option<String>,index:Option<u32>,r#final:Option<bool>,delta:Option<String>,tool_name:Option<String>,tool_use_id:Option<String>,duration_ms:Option<f64>,}"
+            "#[derive(Deserialize)]structInput{hook_event_name:Option<String>,message_id:Option<String>,index:Option<u32>,r#final:Option<bool>,delta:Option<String>,tool_name:Option<String>,tool_use_id:Option<String>,duration_ms:Option<f64>,session_id:Option<String>,}"
         ));
         for no in [
             "tool_input",
             "tool_response",
             "cwd",
             "transcript_path",
-            "session_id",
             "turn_id",
             "error:",
         ] {
             assert!(!hook.contains(no), "{no}");
         }
+        // The session's id is read in one place, and only an id of the
+        // shape that `claude` takes goes on (`reopen.rs`).
+        let id = ["session", "_id"].concat();
+        assert_eq!(hook.matches(&id).count(), 3);
+        assert!(hook
+            .contains("letsession=input.session_id.filter(|id|crate::resume::session_id_ok(id));"));
         // The input is parsed into that struct and in no other way.
         assert_eq!(hook.matches("from_slice").count(), 1);
         assert!(hook.contains("letinput:Input=serde_json::from_slice(input).ok()?;"));
