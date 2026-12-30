@@ -108,8 +108,8 @@ mod tests {
             "{label:\"Newwindow\",key:window.Keys.hint(\"window\"),enabled:true,run:newWindow,}",
             "{label:\"Movetonewwindow\",key:\"\",enabled:mayMove(tab),run:function(){moveOut(tab);},}",
             // The second menu: the list's roles, then the way back to none.
-            "varitems=window.Stage.roles().map(function(role){return{label:role.name,key:tab.role===role.id?\"On\":\"\",enabled:true,run:function(){showNotice(window.Stage.cast(tab,role.id));},};});",
-            "items.push({label:\"Norole\",key:tab.role?\"\":\"On\",enabled:true,run:function(){showNotice(window.Stage.cast(tab,null));},});",
+            "varitems=window.Stage.roles().map(function(role){return{label:role.name,key:tab.role===role.id?\"On\":\"\",enabled:true,run:function(){showNotice(window.Stage.cast(tab,role.id));keepTabs();},};});",
+            "items.push({label:\"Norole\",key:tab.role?\"\":\"On\",enabled:true,run:function(){showNotice(window.Stage.cast(tab,null));keepTabs();},});",
         ] {
             assert!(js.contains(item), "{item}");
         }
@@ -122,10 +122,12 @@ mod tests {
         assert_eq!(js.matches("label:").count(), 11);
         assert_eq!(js.matches("label:\"Moveto\"+t.title,").count(), 1);
         // A role is set by the role menu, with a value of the list or null,
-        // and for a tab that moved here with the role it had: the Stage
-        // takes a value of its list or none.
-        assert_eq!(js.matches("window.Stage.cast(").count(), 3);
+        // for a tab that moved here with the role it had, and for a tab of
+        // the last run with the role that Rust kept for it (`reopen.rs`):
+        // the Stage takes a value of its list or none.
+        assert_eq!(js.matches("window.Stage.cast(").count(), 4);
         assert!(js.contains("if(carry.role)window.Stage.cast(tab,carry.role);"));
+        assert!(js.contains("if(back!==null&&opts.role)window.Stage.cast(tab,opts.role);"));
         let stage = include_str!("../ui/stage.js")
             .split_whitespace()
             .collect::<String>();

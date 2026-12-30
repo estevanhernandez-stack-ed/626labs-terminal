@@ -44,6 +44,7 @@ mod pty;
 #[cfg(test)]
 mod quiet;
 mod quote;
+mod reopen;
 mod resume;
 mod shell_report;
 #[cfg(test)]
@@ -76,12 +77,25 @@ use serde::Serialize;
 use tauri::{Emitter, Manager, RunEvent, State};
 
 /// What a launch asked for: a checked folder, a Markdown file for the
-/// panel, or a message.
+/// panel, or a message. For the first window's page it also holds the tabs
+/// of the last run: a role for each, and the one that was in front
+/// (`reopen.rs`).
 #[derive(Clone, Serialize, Default)]
 struct Startup {
     folder: Option<String>,
     doc: Option<doc::Asked>,
     message: Option<String>,
+    tabs: Vec<reopen::Seen>,
+    front: Option<usize>,
+}
+
+/// The launch with the tabs of the last run. The page gets no folder of
+/// them: it asks for each tab by its place in the list (`tab_reopen`).
+fn with_kept_tabs(mut launch: Startup, kept: &reopen::Reopen) -> Startup {
+    let (tabs, front) = kept.plan();
+    launch.tabs = tabs;
+    launch.front = front;
+    launch
 }
 
 #[derive(Clone, Serialize)]
@@ -169,7 +183,7 @@ impl UiGate {
         Some(Startup {
             folder: Some(folder),
             doc,
-            message: None,
+            ..Startup::default()
         })
     }
 }
@@ -252,12 +266,12 @@ fn startup_from(args: &[String], cwd: Option<&str>) -> Startup {
         Ok(doc) => Startup {
             folder,
             doc,
-            message: None,
+            ..Startup::default()
         },
         Err(r) => Startup {
             folder,
-            doc: None,
             message: Some(r.message().to_owned()),
+            ..Startup::default()
         },
     }
 }
@@ -318,11 +332,12 @@ fn startup_info(
     window: tauri::WebviewWindow,
     held: State<'_, windows::Windows>,
     startup: State<'_, Startup>,
+    kept: State<'_, reopen::Reopen>,
 ) -> Startup {
     if !held.takes_launch(window.label()) {
         return Startup::default();
     }
-    startup.inner().clone()
+    with_kept_tabs(startup.inner().clone(), &kept)
 }
 
 /// On macOS an app that was started by an open has no `--dir`: the event
@@ -334,15 +349,18 @@ fn startup_info(
     held: State<'_, windows::Windows>,
     startup: State<'_, Startup>,
     gate: State<'_, UiGate>,
+    kept: State<'_, reopen::Reopen>,
 ) -> Startup {
     if !held.takes_launch(window.label()) {
         return Startup::default();
     }
-    let launch = startup.inner().clone();
+    let launch = with_kept_tabs(startup.inner().clone(), &kept);
     if launch.folder.is_some() || launch.doc.is_some() || launch.message.is_some() {
         return launch;
     }
-    gate.take_first_open().unwrap_or(launch)
+    gate.take_first_open()
+        .map(|first| with_kept_tabs(first, &kept))
+        .unwrap_or(launch)
 }
 
 /// Opens a Markdown file for the panel. `base` is the tab's folder, for a
@@ -595,6 +613,74 @@ fn tab_resume(
     started
 }
 
+/// Brings back one tab of the last run. The page gives the tab's place in
+/// the list, and Rust has the rest: the record is given out once, its folder
+/// is checked as for `--dir`, and a shell that this machine has no more is
+/// the first one. Only the first window's page gets a tab. Nothing is
+/// written into the shell. See `reopen.rs`.
+#[tauri::command]
+fn tab_reopen(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    sessions: State<'_, Sessions>,
+    kept: State<'_, reopen::Reopen>,
+    index: usize,
+    cols: Option<u16>,
+    rows: Option<u16>,
+) -> Result<Spawned, String> {
+    if window.label() != front::MAIN {
+        return Err(reopen::GONE.to_owned());
+    }
+    let tab = kept.claim(index).ok_or(reopen::GONE)?;
+    let folder = folder::check_folder(&tab.folder).map_err(|_| reopen::GONE.to_owned())?;
+    let shell = tab
+        .shell
+        .filter(|id| pty::shell_infos().iter().any(|s| s.id == id));
+    let spawned = sessions
+        .spawn(
+            app.clone(),
+            Some(window.label()),
+            Some(folder.to_string_lossy().into_owned()),
+            shell.clone(),
+            &[],
+            cols.unwrap_or(80),
+            rows.unwrap_or(24),
+        )
+        .map_err(|_| reopen::GONE.to_owned())?;
+    kept.opened(spawned.id, &spawned.folder, shell.as_deref());
+    Ok(spawned)
+}
+
+/// The strip of the first window, kept for the next start. The page gives
+/// the numbers of its tabs, in order, with their roles; the folder and the
+/// shell of each tab come from Rust's own note of it. The file is written
+/// only when the list changed. See `reopen.rs`.
+#[tauri::command]
+fn tab_list(
+    window: tauri::WebviewWindow,
+    sessions: State<'_, Sessions>,
+    held: State<'_, windows::Windows>,
+    kept: State<'_, reopen::Reopen>,
+    rows: Vec<reopen::Row>,
+    front: Option<u32>,
+) {
+    if window.label() != front::MAIN || reopen::off() {
+        return;
+    }
+    let Some(profile) = reopen::profile() else {
+        return;
+    };
+    let first = [front::MAIN.to_owned()];
+    reopen::keep(
+        &profile,
+        &kept,
+        &rows,
+        front,
+        &|id| sessions.is_open(id),
+        &|id| held.of(id, &first).is_some(),
+    );
+}
+
 /// Drops a closed session from the list.
 #[tauri::command]
 fn tab_forget(
@@ -717,15 +803,19 @@ fn pty_spawn(
     rows: Option<u16>,
 ) -> Result<Spawned, String> {
     // The tab is in the window whose page asked.
-    sessions.spawn(
+    let spawned = sessions.spawn(
         app.clone(),
         Some(window.label()),
         folder,
-        shell,
+        shell.clone(),
         &[],
         cols.unwrap_or(80),
         rows.unwrap_or(24),
-    )
+    )?;
+    // What it started with, for the next start (`reopen.rs`).
+    let kept = app.state::<reopen::Reopen>();
+    kept.opened(spawned.id, &spawned.folder, shell.as_deref());
+    Ok(spawned)
 }
 
 #[tauri::command]
@@ -1074,6 +1164,7 @@ fn main() {
         .manage(edit::Closings::default())
         .manage(windows::Windows::default())
         .manage(place::Kept::default())
+        .manage(reopen::at_start())
         .manage(stage_inbox::Inbox::default())
         .manage(if connected::here() {
             resume::Resumes::open()
@@ -1186,6 +1277,8 @@ fn main() {
             tab_title,
             resumable,
             tab_resume,
+            tab_reopen,
+            tab_list,
             tab_forget,
             tab_attention,
             tab_progress,
