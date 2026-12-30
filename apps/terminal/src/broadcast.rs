@@ -7,6 +7,7 @@
 //! - `file` is `broadcast.json`: the stored switch and the aliases.
 //! - `cast` is the names of the Stage's roles, from the same file.
 //! - `standby` is the person's Stand by for the Stage, from the same file.
+//! - `theme` is the Stage's look for a show, from the same file.
 //! - `pack` is the person's pictures for the Stage, in a folder beside it.
 //! - `tally` is `stage\state.json`: what the tab in front does, on air.
 //! - `stage_dir` is the `stage` folder, for the tally file and the stage hook.
@@ -30,6 +31,7 @@ pub mod stage_dir;
 pub mod standby;
 pub mod stream;
 pub mod tally;
+pub mod theme;
 
 use mask::Aliases;
 use serde::Serialize;
@@ -53,6 +55,8 @@ pub struct View {
     pub pictures: Vec<String>,
     /// Stand by as the person set it for the Stage.
     pub standby: standby::Standby,
+    /// The Stage's look as the person set it: checked colours and sizes.
+    pub theme: theme::Look,
 }
 
 #[derive(Default)]
@@ -66,6 +70,9 @@ struct Inner {
     standby: RwLock<standby::Standby>,
     /// The file has a `standby` that could not be used.
     standby_bad: AtomicBool,
+    theme: RwLock<theme::Look>,
+    /// The file has a `theme` that could not be used.
+    theme_bad: AtomicBool,
 }
 
 /// The switch and the alias list, shared by the window and every reader.
@@ -149,6 +156,30 @@ impl Broadcast {
 
     /// The names of the picture pack, as the folder gave them at the last
     /// load or toggle.
+    /// The Stage's look as the person set it (`theme.rs`).
+    pub fn theme(&self) -> theme::Look {
+        match self.inner.theme.read() {
+            Ok(t) => t.clone(),
+            Err(p) => p.into_inner().clone(),
+        }
+    }
+
+    /// Takes the look of a file that was read. A `theme` of a wrong shape,
+    /// or one that is hard to read, sets nothing and is remembered, so the
+    /// window can say so.
+    fn set_theme(&self, loaded: &file::Loaded) {
+        let read = match loaded {
+            file::Loaded::Good { fields, .. } => theme::read(fields),
+            _ => Some(theme::Look::default()),
+        };
+        self.inner.theme_bad.store(read.is_none(), Ordering::SeqCst);
+        let new = read.unwrap_or_default();
+        match self.inner.theme.write() {
+            Ok(mut t) => *t = new,
+            Err(p) => *p.into_inner() = new,
+        }
+    }
+
     pub fn pictures(&self) -> Vec<String> {
         match self.inner.pictures.read() {
             Ok(p) => p.clone(),
@@ -181,6 +212,7 @@ impl Broadcast {
         self.set_aliases(Aliases::new(loaded.aliases()));
         self.set_cast(&loaded);
         self.set_standby(&loaded);
+        self.set_theme(&loaded);
         self.set_pictures(profile);
         self.set_on(loaded.on());
     }
@@ -194,6 +226,7 @@ impl Broadcast {
             self.set_aliases(Aliases::new(loaded.aliases()));
             self.set_cast(&loaded);
             self.set_standby(&loaded);
+            self.set_theme(&loaded);
         }
         // The pack is its own folder: a broken file does not hide it.
         self.set_pictures(profile);
@@ -206,16 +239,19 @@ impl Broadcast {
         // names that could not be used, and then Stand by.
         let unnamed = on && self.inner.cast_bad.load(Ordering::SeqCst);
         let unset = on && self.inner.standby_bad.load(Ordering::SeqCst);
+        let unthemed = on && self.inner.theme_bad.load(Ordering::SeqCst);
         View {
             on,
             notice: saved
                 .err()
                 .map(|e| e.message().to_owned())
                 .or_else(|| unnamed.then(|| cast::NOT_USED.to_owned()))
-                .or_else(|| unset.then(|| standby::NOT_USED.to_owned())),
+                .or_else(|| unset.then(|| standby::NOT_USED.to_owned()))
+                .or_else(|| unthemed.then(|| theme::NOT_USED.to_owned())),
             cast: self.cast(),
             pictures: self.pictures(),
             standby: self.standby(),
+            theme: self.theme(),
         }
     }
 
@@ -226,6 +262,7 @@ impl Broadcast {
             cast: self.cast(),
             pictures: self.pictures(),
             standby: self.standby(),
+            theme: self.theme(),
         }
     }
 
@@ -520,6 +557,7 @@ mod tests {
                 cast: cast::Cast::default(),
                 pictures: Vec::new(),
                 standby: standby::Standby::default(),
+                theme: theme::Look::default(),
             }
         );
         // A new window reads it back.
@@ -678,6 +716,105 @@ mod tests {
         put(r#"{"on": true, "standby": {"picture": "title-card"}}"#);
         let v = serde_json::to_value(mode.switch(Some(&profile), true)).unwrap();
         assert_eq!(v["standby"], serde_json::json!({"picture": "title-card"}));
+        let _ = std::fs::remove_dir_all(&profile);
+    }
+
+    #[test]
+    fn the_look_of_the_stage_comes_from_the_person_s_file() {
+        let profile =
+            std::env::temp_dir().join(format!("626-broadcast-theme-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&profile);
+        let folder = file::path_in(&profile);
+        std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+        let put = |text: &str| std::fs::write(&folder, text.as_bytes()).unwrap();
+        let some = |text: &str| Some(text.to_owned());
+        let own = theme::Look::default();
+        put(
+            r##"{"on": false, "aliases": [{"name": "secretname"}], "theme": {"accent": "#FFB000", "workText": 24}}"##,
+        );
+        let mode = Broadcast::default();
+        mode.load(Some(&profile));
+        // A window reads it at its start, on air or not.
+        assert_eq!(mode.view().theme.accent, some("#ffb000"));
+        assert_eq!(mode.view().theme.work_text, Some(24));
+        assert_eq!(mode.view().theme.ground, None);
+        assert_eq!(mode.view().notice, None);
+        // The file is read again at a toggle, and the toggle keeps `theme`.
+        put(r##"{"on": false, "theme": {"ground": "#14101c"}}"##);
+        let v = mode.switch(Some(&profile), true);
+        assert_eq!(v.theme.ground, some("#14101c"));
+        assert_eq!(v.theme.accent, None);
+        assert_eq!(v.theme.work_text, None);
+        assert_eq!(v.notice, None);
+        let kept: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&folder).unwrap()).unwrap();
+        assert_eq!(kept["theme"]["ground"], "#14101c");
+        assert_eq!(kept["on"], true);
+        // A theme that is hard to read: nothing of it is used, and the
+        // window says so when the mode goes on, not when it goes off. The
+        // aliases still count.
+        put(
+            r##"{"on": true, "aliases": [{"name": "secretname"}], "theme": {"accent": "#ffb000", "text": "#223344"}}"##,
+        );
+        let off = mode.switch(Some(&profile), false);
+        assert_eq!(off.theme, own);
+        assert_eq!(off.notice, None);
+        let on = mode.switch(Some(&profile), true);
+        assert_eq!(on.theme, own);
+        assert_eq!(on.notice.as_deref(), Some(theme::NOT_USED));
+        assert!(!mode.display("ask secretname now").contains("secretname"));
+        assert_eq!(mode.view().notice, None);
+        // One notice: the cast's comes first, then Stand by's, then this.
+        put(
+            r##"{"on": true, "cast": {"host": ["<b>"]}, "standby": {"words": "<b>"}, "theme": 7}"##,
+        );
+        assert_eq!(
+            mode.switch(Some(&profile), true).notice.as_deref(),
+            Some(cast::NOT_USED)
+        );
+        put(r##"{"on": true, "standby": {"words": "<b>"}, "theme": 7}"##);
+        assert_eq!(
+            mode.switch(Some(&profile), true).notice.as_deref(),
+            Some(standby::NOT_USED)
+        );
+        // A wrong theme does not cost the person the names or Stand by, and
+        // a wrong cast does not cost the look.
+        put(
+            r##"{"on": true, "cast": {"host": ["Howie"]}, "standby": {"words": "Back soon"}, "theme": {"font": "x"}}"##,
+        );
+        let v = mode.switch(Some(&profile), true);
+        assert_eq!(v.cast.host, vec!["Howie".to_owned()]);
+        assert_eq!(v.standby.words, some("Back soon"));
+        assert_eq!(v.theme, own);
+        assert_eq!(v.notice.as_deref(), Some(theme::NOT_USED));
+        put(r##"{"on": true, "cast": {"host": ["<b>"]}, "theme": {"workText": 28}}"##);
+        let v = mode.switch(Some(&profile), true);
+        assert_eq!(v.theme.work_text, Some(28));
+        assert_eq!(v.notice.as_deref(), Some(cast::NOT_USED));
+        // A broken file at a toggle keeps the look of the last good read.
+        put("{ broken");
+        let v = mode.switch(Some(&profile), true);
+        assert_eq!(v.theme.work_text, Some(28));
+        assert_eq!(v.notice.as_deref(), Some(file::NotSaved::Broken.message()));
+        // A start with a broken or missing file sets nothing, and no file
+        // is not a wrong entry.
+        let fresh = Broadcast::default();
+        fresh.load(Some(&profile));
+        assert_eq!(fresh.view().theme, own);
+        std::fs::remove_file(&folder).unwrap();
+        let none = Broadcast::default();
+        none.load(Some(&profile));
+        assert_eq!(none.switch(Some(&profile), true).notice, None);
+        // The page gets the look under one name, with only what is set.
+        put(r##"{"on": true, "theme": {"workText": 20}}"##);
+        let v = serde_json::to_value(mode.switch(Some(&profile), true)).unwrap();
+        assert_eq!(
+            v["theme"],
+            serde_json::json!({"workText": 20, "workCell": 24, "workPulse": 28})
+        );
+        put(r##"{"on": true}"##);
+        let v = serde_json::to_value(mode.switch(Some(&profile), true)).unwrap();
+        assert_eq!(v["theme"], serde_json::json!({}));
         let _ = std::fs::remove_dir_all(&profile);
     }
 

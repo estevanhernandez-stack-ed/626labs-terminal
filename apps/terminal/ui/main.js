@@ -953,11 +953,54 @@
     return invoke("stage_picture", { name: name });
   }
 
+  // The Stage's look for a show (theme.rs). Rust read it from the person's
+  // file, checked that it can be read on a stream and made every colour.
+  // The page sets the variables that the Stage's rules read, by their fixed
+  // names, and takes off the ones that a look does not have: those keep
+  // the Stage's own value.
+  var THEME = {
+    ground: "--st-ground",
+    card: "--st-card",
+    cardNow: "--st-card-now",
+    line: "--st-line",
+    lineNow: "--st-line-now",
+    text: "--st-text",
+    also: "--st-also",
+    mid: "--st-mid",
+    soft: "--st-soft",
+    accent: "--st-accent",
+    accent2: "--st-accent-2",
+    voice2: "--st-voice-2",
+    on: "--st-on",
+  };
+  var THEME_PX = {
+    workText: "--st-work-text",
+    workCell: "--st-work-cell",
+    workPulse: "--st-work-pulse",
+  };
+  function stageTheme(look) {
+    var root = document.documentElement;
+    Object.keys(THEME).forEach(function (key) {
+      var value = look ? look[key] : null;
+      if (typeof value === "string" && /^#[0-9a-f]{6}$/.test(value)) root.style.setProperty(THEME[key], value);
+      else root.style.removeProperty(THEME[key]);
+    });
+    Object.keys(THEME_PX).forEach(function (key) {
+      var n = look ? look[key] : null;
+      if (typeof n === "number" && n >= 20 && n <= 40 && Math.floor(n) === n) root.style.setProperty(THEME_PX[key], n + "px");
+      else root.style.removeProperty(THEME_PX[key]);
+    });
+  }
+
   function showBroadcast(view) {
     var was = broadcast.on;
     broadcast.on = view.on === true;
     document.body.classList.toggle("broadcast", broadcast.on);
     if (view.notice) showNotice(view.notice);
+    // The look changes only while the Stage is down: at the start and when
+    // the mode goes on, before the Stage comes up. So no colour changes at
+    // once on a stream.
+    if (!was) stageTheme(view.theme);
     // Stand by as the person set it, and the names of the Stage's roles:
     // both from the person's file.
     window.Stage.standby(view.standby);
