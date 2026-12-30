@@ -342,10 +342,12 @@ impl Reopen {
         mine: &dyn Fn(u32) -> bool,
     ) -> Option<Vec<u8>> {
         self.with(|i| {
-            i.strip = Some((rows.iter().take(MAX_ROWS).cloned().collect(), front));
             if Self::owes(i) {
                 return None;
             }
+            // Kept only from here on: a strip of the start, with some tabs
+            // of the last run still to come, is never written again.
+            i.strip = Some((rows.iter().take(MAX_ROWS).cloned().collect(), front));
             // A tab whose shell is gone has no note from here on. A tab in
             // another window keeps its note: it can come back.
             i.open.retain(|id, _| open(*id));
