@@ -54,7 +54,7 @@ fn every_window_is_built_from_a_plan_that_passed_here() {
     let front = packed(FRONT);
     // The first window.
     assert!(front.contains(
-        ".ok_or(tauri::Error::WindowNotFound)?.clone();crate::frame::apply(&mutconfig);letbuilder=tauri::WebviewWindowBuilder::from_config(app.handle(),&config)?;"
+        ".ok_or(tauri::Error::WindowNotFound)?.clone();crate::frame::apply(&mutconfig);crate::place::load(app.handle());letwanted=crate::place::set(app.handle(),&mutconfig);letbuilder=tauri::WebviewWindowBuilder::from_config(app.handle(),&config)?;"
     ));
     // Every other window: the one plan that `build_at` builds.
     assert!(front.contains(

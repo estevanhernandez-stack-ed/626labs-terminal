@@ -46,7 +46,8 @@ fn on_air(app: &AppHandle) -> bool {
 
 /// Opens the window at start. `tauri.conf.json` describes it and has
 /// `create: false`, so this is the only place that makes it. On air, on
-/// Windows, it is shown without being made active.
+/// Windows, it is shown without being made active. It opens where the
+/// first window was in the last run, at that size (`place.rs`).
 pub fn open_main(app: &tauri::App) -> tauri::Result<()> {
     let mut config = app
         .config()
@@ -57,17 +58,21 @@ pub fn open_main(app: &tauri::App) -> tauri::Result<()> {
         .ok_or(tauri::Error::WindowNotFound)?
         .clone();
     crate::frame::apply(&mut config);
+    crate::place::load(app.handle());
+    let wanted = crate::place::set(app.handle(), &mut config);
     let builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?;
     #[cfg(windows)]
     let builder = builder.focused(config.focus && may_take(on_air(app.handle())));
-    builder.build()?;
+    let window = builder.build()?;
+    crate::place::settle(&window, wanted);
     Ok(())
 }
 
 /// Opens one more window, for the person's own key or menu item. It is a
 /// side window, with its own label, title and window class. With no first
 /// window open (the person closed it), it is the first window again, so a
-/// capture that is bound to it has its window back.
+/// capture that is bound to it has its window back, at the place and size
+/// that the first window had.
 ///
 /// Not from a command that runs on the main thread: making a window there
 /// hangs on Windows.
@@ -107,6 +112,8 @@ fn plan(app: &AppHandle, moved: bool) -> Result<tauri::utils::config::WindowConf
         config.label = windows::side_label(n);
         config.title = windows::side_title(n);
         config.window_classname = Some(windows::SIDE_CLASS.to_owned());
+    } else {
+        let _ = crate::place::set(app, &mut config);
     }
     Ok(config)
 }

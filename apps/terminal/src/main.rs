@@ -38,6 +38,7 @@ mod paste;
 mod paths;
 mod pick;
 mod pictures;
+mod place;
 mod progress;
 mod pty;
 #[cfg(test)]
@@ -1070,6 +1071,7 @@ fn main() {
         .manage(UiGate::default())
         .manage(edit::Closings::default())
         .manage(windows::Windows::default())
+        .manage(place::Kept::default())
         .manage(stage_inbox::Inbox::default())
         .manage(if connected::here() {
             resume::Resumes::open()
@@ -1210,9 +1212,13 @@ fn main() {
                 let app = window.app_handle();
                 app.state::<windows::Windows>().used(window.label());
             }
+            // The first window's place is kept for the next start.
+            tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => place::watch(window),
             // The window's own tabs end with it. Another window's tabs go
-            // on, and the app ends with its last window.
+            // on, and the app ends with its last window. The first window's
+            // last place is written.
             tauri::WindowEvent::Destroyed => {
+                place::gone(window);
                 let app = window.app_handle();
                 let tabs = app.state::<windows::Windows>().gone(window.label());
                 for tab in tabs {
