@@ -13,7 +13,12 @@
 // plate for each speaker of the cast (the face of the pack, or the role's
 // shape, and the name), and at the bottom one row of the last card.
 //
-// The work rail is the row at the top: each tool call of the agent is one
+// The work row is the one slim row at the top: the state's word, the clock
+// and the pulse, then the work rail beside them, or under them where the
+// window has no width for one row. Its sizes are variables of the layer in
+// the sheet, so a theme sets them in one place.
+//
+// On the work rail each tool call of the agent is one
 // small cell, a shape for its kind. No command, no path and no tool name
 // comes here: Rust sends one of six kinds (stage_hook.rs). A cell dims when
 // its call ends, and a failed call turns magenta. Rust also holds the pace:
@@ -196,7 +201,9 @@
     head.appendChild(clock);
     head.appendChild(pulse);
     layer.appendChild(frame);
-    layer.appendChild(head);
+    var work = el("div", "stage-work");
+    work.appendChild(head);
+    layer.appendChild(work);
     var rail = el("div", "stage-rail");
     var word = el("div", "stage-word");
     var cells = el("div", "stage-cells");
@@ -204,7 +211,7 @@
     rail.appendChild(word);
     rail.appendChild(cells);
     rail.appendChild(more);
-    layer.appendChild(rail);
+    work.appendChild(rail);
     // The Stage's picture: two canvases that take turns.
     var box = el("div", "stage-shot");
     var shots = [el("canvas", "stage-shot-pic"), el("canvas", "stage-shot-pic")];

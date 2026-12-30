@@ -243,11 +243,17 @@ fn the_stage_keeps_the_rules_of_a_stream() {
             let name = name.trim();
             // No text under 20px. It was 26px up to 0.20.0: the owner found
             // that large on the stream and asked for more text on the Stage.
-            if name == "font-size" {
+            // The text of the work row takes its size from a variable of
+            // the layer, so that variable is a size too.
+            if name == "font-size" || name == "--work-text" {
                 sizes += 1;
                 text.extend(numbers_before(value, "px"));
                 assert!(
                     numbers_before(value, "px").iter().all(|n| *n >= 20),
+                    "{part}"
+                );
+                assert!(
+                    !numbers_before(value, "px").is_empty() || value.trim() == "var(--work-text)",
                     "{part}"
                 );
             }
@@ -272,16 +278,16 @@ fn the_stage_keeps_the_rules_of_a_stream() {
         sizes >= 3 && times >= 6 && lines >= 2,
         "{sizes} {times} {lines}"
     );
-    // The sizes of the Stage's text, in the order of the sheet: an older
-    // card, the newest card, the other speaker's card, a name, a figure's
-    // words and value and its one, two or three large counts, a new
-    // speaker's name, Stand by, its title, its words when they are long or
-    // under a title, the words under its picture and a name on a plate, the
-    // state's word, the clock, the rail's word and count, and a new
-    // speaker's name with reduced motion.
+    // The sizes of the Stage's text, in the order of the sheet: the text of
+    // the work row (the state's word, the clock, the rail's word and
+    // count), an older card, the newest card, the other speaker's card, a
+    // name, a figure's words and value and its one, two or three large
+    // counts, a new speaker's name, Stand by, its title, its words when they
+    // are long or under a title, the words under its picture and a name on
+    // a plate, and a new speaker's name with reduced motion.
     assert_eq!(
         text,
-        [20, 24, 20, 20, 20, 20, 72, 56, 44, 26, 48, 40, 30, 26, 26, 26, 26, 22, 20, 20]
+        [20, 20, 24, 20, 20, 20, 20, 72, 56, 44, 26, 48, 40, 30, 26, 26, 20]
     );
     // A card's room follows its text.
     let css = packed(CSS);
@@ -341,8 +347,8 @@ fn the_rail_draws_a_kind_from_a_fixed_table_and_nothing_else_of_a_call() {
     // by's: its title, its words, the plates' row, a plate's three, and
     // for its picture the layer, the line and the words. A plate's class
     // ends in a role of the fixed table.
-    assert_eq!(js.matches("el(\"div\",").count(), 38);
-    assert_eq!(js.matches("el(\"div\",\"stage").count(), 38);
+    assert_eq!(js.matches("el(\"div\",").count(), 39);
+    assert_eq!(js.matches("el(\"div\",\"stage").count(), 39);
     // No command, no path, no name of a tool: the script reads these fields
     // of an event and no other.
     assert_eq!(
@@ -451,7 +457,7 @@ fn the_frame_brings_no_stage_up_and_goes_with_the_mode() {
     assert!(js.contains("s.more=0;s.moreFailed=false;s.state=null;s.keyAt=0;s.holdUntil=0;s.heard=0;s.levels=[];s.workSince=0;s.workFor=0;s.platesEl.textContent=\"\";s.plateKey=\"\";if(s.shot!==null)shot(s,null,null);unstill(s);}"));
     // With no Stage up the frame's parts are not seen: they are in the layer.
     assert!(js.contains(
-        "varframe=el(\"div\",\"stage-frame\");varhead=el(\"div\",\"stage-head\");varstate=el(\"div\",\"stage-state\");varclock=el(\"div\",\"stage-clock\");varpulse=el(\"div\",\"stage-pulse\");varbeats=[];for(vari=0;i<BEATS;i++)beats.push(pulse.appendChild(el(\"div\",\"stage-beat\")));head.appendChild(state);head.appendChild(clock);head.appendChild(pulse);layer.appendChild(frame);layer.appendChild(head);"
+        "varframe=el(\"div\",\"stage-frame\");varhead=el(\"div\",\"stage-head\");varstate=el(\"div\",\"stage-state\");varclock=el(\"div\",\"stage-clock\");varpulse=el(\"div\",\"stage-pulse\");varbeats=[];for(vari=0;i<BEATS;i++)beats.push(pulse.appendChild(el(\"div\",\"stage-beat\")));head.appendChild(state);head.appendChild(clock);head.appendChild(pulse);layer.appendChild(frame);varwork=el(\"div\",\"stage-work\");work.appendChild(head);layer.appendChild(work);"
     ));
 }
 
@@ -504,14 +510,16 @@ fn the_pulse_takes_a_count_of_the_tab_s_output_and_the_clock_times_the_work() {
     );
 
     let css = packed(CSS);
-    assert!(css.contains(".stage-head{flex:00auto;display:flex;align-items:center;gap:18px;}"));
-    assert!(css.contains("font-size:26px;font-weight:700;letter-spacing:0.04em;font-variant-numeric:tabular-nums;color:var(--state);transition:color900msease;}"));
+    assert!(css.contains(
+        ".stage-head{flex:11auto;min-width:0;display:flex;align-items:center;gap:14px;}"
+    ));
+    assert!(css.contains("font-size:var(--work-text);font-weight:700;letter-spacing:0.04em;font-variant-numeric:tabular-nums;color:var(--state);transition:color900msease;}"));
     assert!(css.contains(".stage-clock:empty{display:none;}"));
     // The bars show only while the word is Working, in the frame's colour.
     assert!(css.contains(".stage.s-working.stage-pulse{display:flex;}"));
     assert_eq!(css.matches(".stage-pulse{display:flex;}").count(), 1);
     assert!(css.contains(
-        ".stage-beat{flex:110;min-width:3px;height:4px;border-radius:2px;background:var(--state);transition:height900msease;}"
+        ".stage-beat{flex:110;min-width:3px;height:3px;border-radius:2px;background:var(--state);transition:height900msease;}"
     ));
     // One class for each height, and the highest fills the row.
     assert_eq!(css.matches(".stage-beat.b").count(), 8);
@@ -521,8 +529,20 @@ fn the_pulse_takes_a_count_of_the_tab_s_output_and_the_clock_times_the_work() {
             "{level}"
         );
     }
-    assert!(css.contains("height:46px;margin-bottom:14px;"));
-    assert!(css.contains(".stage-beat.b8{height:46px;}"));
+    assert!(css.contains("height:var(--work-pulse);margin-bottom:12px;"));
+    assert!(css.contains(".stage-beat.b8{height:var(--work-pulse);}"));
+    // A lower step is a share of the row over the 3px of a bar at rest, so
+    // no bar is thinner than a line may be.
+    for (level, share) in [(1, "0.125"), (4, "0.5"), (7, "0.875")] {
+        assert!(css.contains(&format!(
+            ".stage-beat.b{level}{{height:calc(3px+(var(--work-pulse)-3px)*{share});}}"
+        )));
+    }
+    // A row with no room for all the bars cuts the oldest: the newest is
+    // the last one.
+    assert!(css.contains(
+        "overflow:hidden;display:none;align-items:flex-end;justify-content:flex-end;gap:4px;"
+    ));
     // Aside the bars go with the cards. Under reduced motion there are none.
     assert!(css.contains(".stage.aside.stage-pulse{opacity:0;}"));
     assert!(css.contains(".stage.s-working.stage-pulse{display:none;}}"));
@@ -1399,4 +1419,81 @@ fn stand_by_is_what_the_person_set_and_a_host_gives_only_its_words() {
         css.contains(".stage.titled.stage-plates.n1,.stage.titled.stage-plates.n2{--plate:132px;}")
     );
     assert!(js.contains("varLONG_WORDS=18;"));
+}
+
+/// The work row is one slim row: the state's word, the clock and the pulse,
+/// then the rail. It was two rows that took 140 of the Stage's 476 pixels on
+/// a stream, and the owner asked for it smaller, or for a look that a theme
+/// can set. So it is both: one row, and its three sizes are variables of
+/// the layer.
+#[test]
+fn the_work_row_is_one_slim_row_with_sizes_that_a_theme_can_set() {
+    let css = packed(CSS);
+    let js = packed(STAGE);
+    // One place holds the sizes, and it is the layer.
+    assert!(css.contains(
+        "padding:24px28px28px18px;--work-text:20px;--work-cell:24px;--work-pulse:28px;--veil:#091023;"
+    ));
+    for name in ["--work-text:", "--work-cell:", "--work-pulse:"] {
+        assert_eq!(css.matches(name).count(), 1, "{name}");
+    }
+    // Every text of the row takes the one size: the state's word, the
+    // clock, the rail's word and the count.
+    assert_eq!(css.matches("font-size:var(--work-text);").count(), 4);
+    for rule in stage_rules() {
+        let rule = packed(rule);
+        let of_the_row = [
+            ".stage-state{",
+            ".stage-clock{",
+            ".stage-word{",
+            ".stage-more{",
+        ]
+        .iter()
+        .any(|start| rule.starts_with(start));
+        assert_eq!(
+            of_the_row,
+            rule.contains("font-size:var(--work-text);"),
+            "{rule}"
+        );
+    }
+    // A cell and the bars take theirs.
+    assert!(css.contains(".stage-cell{flex:00auto;width:var(--work-cell);height:var(--work-cell);"));
+    assert!(css.contains(".stage-cell.k-other{height:calc(var(--work-cell)/3);border-radius:4px;}"));
+    assert_eq!(css.matches("var(--work-cell)").count(), 3);
+    assert_eq!(css.matches("var(--work-pulse)").count(), 9);
+    // The row: the head takes the width that is left, and the rail goes
+    // under it where there is no room. Nothing of it has a height of its
+    // own, so the row is as high as its text.
+    assert!(css.contains(
+        ".stage-work{flex:00auto;display:flex;flex-wrap:wrap;align-items:center;column-gap:18px;}"
+    ));
+    assert!(css.contains(
+        ".stage-rail{flex:01auto;min-width:0;display:none;align-items:center;gap:12px;margin-bottom:12px;color:var(--cyan);transition:opacity600msease;}"
+    ));
+    assert!(css.contains(".stage-word{flex:01auto;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;"));
+    assert!(css.contains(".stage-pulse{flex:110;width:0;min-width:0;max-width:520px;"));
+    for rule in stage_rules() {
+        let rule = packed(rule);
+        if rule.starts_with(".stage-work{")
+            || rule.starts_with(".stage-rail{")
+            || rule.starts_with(".stage-head{")
+        {
+            assert!(
+                !rule.contains("height:") && !rule.contains("border"),
+                "{rule}"
+            );
+        }
+    }
+    // The page puts the head and the rail in the row, and neither in the
+    // layer.
+    assert!(js.contains(
+        "layer.appendChild(frame);varwork=el(\"div\",\"stage-work\");work.appendChild(head);layer.appendChild(work);"
+    ));
+    assert!(js.contains("rail.appendChild(more);work.appendChild(rail);"));
+    assert_eq!(js.matches("layer.appendChild(head)").count(), 0);
+    assert_eq!(js.matches("layer.appendChild(rail)").count(), 0);
+    assert_eq!(js.matches("stage-work").count(), 1);
+    // The rail still goes aside with the cards and is not there at Stand by.
+    assert!(css.contains(".stage.idle.stage-rail{display:none;}"));
+    assert!(css.contains(".stage-rail.has{display:flex;}"));
 }
