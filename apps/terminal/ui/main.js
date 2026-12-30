@@ -43,7 +43,8 @@
     var paint = function (where, name) {
       if (tab.closed || seq !== tab.folderSeq) return;
       tab.folderShown = where;
-      if (tab.titleSeq === 0) {
+      tab.folderName = name;
+      if (tab.titleSeq === 0 && !tab.nameShown) {
         tab.titleEl.textContent = name;
         tab.tabEl.title = where;
         // A tab with a mark says it in its tooltip too.
@@ -75,16 +76,87 @@
     if (t.working === true && tab.mark !== null && !tab.heldDoc) attention(tab, "working");
   }
 
+  // The name that the person gave the tab stays over the program's title
+  // and over the folder. Rust cuts it to one plain line (`given` in
+  // title.rs) and masks what shows while broadcast mode is on. An empty
+  // name takes the name off. `keep` writes the list of tabs again.
+  function nameTab(tab, raw, keep) {
+    var seq = (tab.nameSeq = (tab.nameSeq || 0) + 1);
+    invoke("tab_name", { raw: String(raw) }).then(
+      function (n) {
+        if (tab.closed || seq !== tab.nameSeq) return;
+        tab.name = n.name;
+        tab.nameShown = n.shown;
+        drawTab(tab);
+        if (keep) keepTabs();
+      },
+      function () {}
+    );
+  }
+
+  // The person names the tab: a field in the tab, in the place of its
+  // name. Enter or a click elsewhere takes the name, Escape leaves the tab
+  // as it was, and an empty field takes the name off. A name that
+  // broadcast mode masks is not put in the field: the field starts empty,
+  // and left empty it changes nothing.
+  function renameTab(tab) {
+    if (tab.closed || tab.nameEl) return;
+    var before = tab.name && tab.nameShown === tab.name ? tab.name : "";
+    var field = document.createElement("input");
+    field.type = "text";
+    field.className = "tab-name";
+    field.maxLength = 40;
+    field.spellcheck = false;
+    field.value = before;
+    field.setAttribute("aria-label", "Tab name");
+    tab.nameEl = field;
+    tab.titleEl.hidden = true;
+    tab.tabEl.insertBefore(field, tab.titleEl);
+    var end = function (take) {
+      if (tab.nameEl !== field) return;
+      tab.nameEl = null;
+      if (field.parentNode) field.parentNode.removeChild(field);
+      tab.titleEl.hidden = false;
+      if (take && field.value !== before) nameTab(tab, field.value, true);
+      if (active === tab && !tab.closed && !(tab.bar && tab.bar.pending)) tab.term.focus();
+    };
+    field.addEventListener("keydown", function (e) {
+      if (e.key === "Enter") end(true);
+      else if (e.key === "Escape") end(false);
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    field.addEventListener("blur", function () {
+      end(true);
+    });
+    // A press in the field is not a grip of the tab, and not a click on it.
+    ["pointerdown", "mousedown", "click", "dblclick"].forEach(function (name) {
+      field.addEventListener(name, function (e) {
+        e.stopPropagation();
+      });
+    });
+    // No menu in the field: not the tab's, and not the web view's.
+    field.addEventListener("contextmenu", function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    field.focus();
+    field.select();
+  }
+
   // The tab's name, its state and its tooltip. A mark shows in place of
   // "working", in words and in shape too, not only as a colour: a tab that
   // asks has a filled dot and bold text, a tab that is done has a ring.
   function drawTab(tab) {
     var t = tab.view;
     var kind = tab.mark ? tab.mark.kind : null;
-    var name = t ? t.text : tab.titleEl.textContent;
+    var own = tab.nameShown || null;
+    var name = own || (t ? t.text : tab.folderName === undefined ? tab.titleEl.textContent : tab.folderName);
     var folder = tab.folderShown === undefined ? tab.folder : tab.folderShown;
     var where = t && t.named ? t.text + " \u00b7 " + folder : folder;
-    if (t) tab.titleEl.textContent = t.text;
+    if (own) where = own + " \u00b7 " + where;
+    tab.titleEl.textContent = name;
     tab.tabEl.classList.toggle("asks", kind === "asks");
     tab.tabEl.classList.toggle("done", kind === "done");
     tab.tabEl.classList.toggle("working", kind === null && !!t && t.working === true);
@@ -367,7 +439,7 @@
   function keepTabs() {
     var rows = [];
     tabs.forEach(function (t) {
-      if (t.id !== null && !t.closed) rows.push({ id: t.id, role: t.role || null });
+      if (t.id !== null && !t.closed) rows.push({ id: t.id, role: t.role || null, name: t.name || null });
     });
     if (!rows.length) return;
     invoke("tab_list", { rows: rows, front: active && active.id !== null ? active.id : null });
@@ -379,7 +451,7 @@
   function comeBack(list, front) {
     if (!Array.isArray(list) || !list.length) return null;
     var made = list.map(function (kept, i) {
-      return newTab(null, { reopen: i, role: kept ? kept.role : null });
+      return newTab(null, { reopen: i, role: kept ? kept.role : null, name: kept ? kept.name : null });
     });
     var tab = made[typeof front === "number" && made[front] ? front : 0];
     activate(tab);
@@ -729,6 +801,14 @@
           },
         },
         {
+          label: tab.name ? "Rename tab: " + (tab.nameShown || tab.name) : "Name this tab",
+          key: "",
+          enabled: true,
+          run: function () {
+            renameTab(tab);
+          },
+        },
+        {
           label: "New window",
           key: window.Keys.hint("window"),
           enabled: true,
@@ -889,6 +969,11 @@
   function settle(tab, carry) {
     // The person moved it: it never closes by itself.
     touch(tab);
+    // Rust checked the name (`fits`); it says again how the name shows.
+    if (carry.name) {
+      tab.name = String(carry.name);
+      nameTab(tab, tab.name, false);
+    }
     if (carry.role) window.Stage.cast(tab, carry.role);
     keepTabs();
     window.TabCarry.draw(tab, carry, function () {
@@ -982,6 +1067,7 @@
       fontFor(tab);
       if (tab.folder !== undefined) shownFolder(tab);
       if (tab.rawTitle !== undefined) retitle(tab);
+      if (tab.name) nameTab(tab, tab.name, false);
       window.DocPanel.refresh(tab);
     });
   }
@@ -1155,6 +1241,15 @@
     });
     tabEl.addEventListener("click", function () {
       activate(tab);
+    });
+    // A double click on the tab names it, and a right click opens its menu.
+    tabEl.addEventListener("dblclick", function (e) {
+      if (e.target && e.target.closest && e.target.closest("button")) return;
+      renameTab(tab);
+    });
+    tabEl.addEventListener("contextmenu", function (e) {
+      e.preventDefault();
+      tabMenu(tab, e.clientX, e.clientY);
     });
     // Dragged out of the strip, the tab moves to a new window where it is
     // let go (tear.js reads the drag).
@@ -1345,9 +1440,14 @@
 
     var shell = shellPick.value || null;
     // A tab of the last run asks by its place in the list: Rust has its
-    // folder and its shell (reopen.rs). Its role is the one it had.
+    // folder and its shell (reopen.rs). Its role is the one it had, and so
+    // is the name that the person gave it: Rust read both from the file.
     var back = opts && typeof opts.reopen === "number" ? opts.reopen : null;
     if (back !== null && opts.role) window.Stage.cast(tab, opts.role);
+    if (back !== null && opts.name) {
+      tab.name = String(opts.name);
+      nameTab(tab, tab.name, false);
+    }
     var started =
       back !== null
         ? invoke("tab_reopen", { index: back, cols: term.cols, rows: term.rows })

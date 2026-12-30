@@ -128,6 +128,10 @@ pub struct Carry {
     pub role: Option<String>,
     /// The file in the tab's Markdown panel.
     pub doc: Option<String>,
+    /// The name that the person gave the tab, in the form of
+    /// `title::given`.
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 impl Carry {
@@ -150,6 +154,7 @@ impl Carry {
             && short(&self.role, 32)
             && role_ok
             && short(&self.doc, 2048)
+            && self.name.as_deref().is_none_or(crate::title::given_ok)
     }
 }
 
@@ -868,6 +873,7 @@ mod tests {
             title: Some("build".into()),
             role: Some("host".into()),
             doc: None,
+            name: None,
         }
     }
 
@@ -1224,6 +1230,13 @@ mod tests {
         assert!(!with(&|c| c.role = Some("a".repeat(33))));
         assert!(with(&|c| c.doc = Some("C:\\work\\notes.md".into())));
         assert!(!with(&|c| c.doc = Some("x".repeat(2049))));
+        // The person's name for the tab, only in the form that Rust makes.
+        assert!(with(&|c| c.name = Some("My build".into())));
+        assert!(with(&|c| c.name = Some("n".repeat(40))));
+        assert!(!with(&|c| c.name = Some("n".repeat(41))));
+        for bad in ["", " Build", "Build ", "a  b", "a\nb", "a\u{202E}b"] {
+            assert!(!with(&|c| c.name = Some(bad.into())), "{bad:?}");
+        }
         // The page's names, and nothing more than these parts.
         let json = serde_json::to_value(carry()).unwrap();
         let mut keys: Vec<&str> = json
@@ -1235,7 +1248,7 @@ mod tests {
         keys.sort_unstable();
         assert_eq!(
             keys,
-            ["cols", "doc", "folder", "role", "rows", "screen", "title"]
+            ["cols", "doc", "folder", "name", "role", "rows", "screen", "title"]
         );
         assert_eq!(
             serde_json::from_value::<Carry>(json.clone()).unwrap(),
