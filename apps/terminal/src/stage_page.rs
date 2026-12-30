@@ -71,9 +71,13 @@ fn a_card_is_text_and_never_markup() {
     // state frame from its table, the clock of the work (digits that the
     // script makes from two times), and a role's name from its table. A
     // figure adds four: its box, emptied before it is drawn and after its
-    // fade, and a row's words and value. Stand by adds three: its plates,
-    // emptied before they are drawn and off air, and a plate's name.
-    assert_eq!(js.matches(".textContent=").count(), 16);
+    // fade, and a row's words and value. Stand by adds four: its plates,
+    // emptied before they are drawn and off air, a plate's name, and the
+    // one place that sets its title and its words (`say`).
+    assert_eq!(js.matches(".textContent=").count(), 17);
+    assert!(
+        js.contains("functionsay(node,text){if(node.textContent!==text)node.textContent=text;}")
+    );
     assert!(js.contains("s.clockEl.textContent=clockOf(s,Date.now());"));
     assert!(js.contains("c.nameEl.textContent=named?nameOf(role,c.voice):\"\";"));
     assert!(js.contains("if(s.state!==null)s.stateEl.textContent=STATES[s.state];"));
@@ -112,7 +116,7 @@ fn off_air_nothing_is_kept_or_drawn() {
     assert!(js.contains("varwanted=true;"));
     assert_eq!(js.matches("wanted=").count(), 3);
     assert!(js.contains(
-        "functionforget(tab){vars=tab.stage;s.cards=[];s.cardsEl.textContent=\"\";s.last=0;s.seen=false;s.cells=[];s.cellsEl.textContent=\"\";s.more=0;s.moreFailed=false;s.state=null;s.keyAt=0;s.holdUntil=0;s.heard=0;s.levels=[];s.workSince=0;s.workFor=0;s.platesEl.textContent=\"\";s.plateKey=\"\";if(s.shot!==null)shot(s,null,null);}"
+        "functionforget(tab){vars=tab.stage;s.cards=[];s.cardsEl.textContent=\"\";s.last=0;s.seen=false;s.cells=[];s.cellsEl.textContent=\"\";s.more=0;s.moreFailed=false;s.state=null;s.keyAt=0;s.holdUntil=0;s.heard=0;s.levels=[];s.workSince=0;s.workFor=0;s.platesEl.textContent=\"\";s.plateKey=\"\";if(s.shot!==null)shot(s,null,null);unstill(s);}"
     ));
     // The page tells the Stage of each change of the mode, once.
     let main = page();
@@ -271,12 +275,13 @@ fn the_stage_keeps_the_rules_of_a_stream() {
     // The sizes of the Stage's text, in the order of the sheet: an older
     // card, the newest card, the other speaker's card, a name, a figure's
     // words and value and its one, two or three large counts, a new
-    // speaker's name, Stand by and a name on a plate, the state's word, the
-    // clock, the rail's word and count, and a new speaker's name with
-    // reduced motion.
+    // speaker's name, Stand by, its title, its words when they are long or
+    // under a title, the words under its picture and a name on a plate, the
+    // state's word, the clock, the rail's word and count, and a new
+    // speaker's name with reduced motion.
     assert_eq!(
         text,
-        [20, 24, 20, 20, 20, 20, 72, 56, 44, 26, 48, 26, 26, 26, 22, 20, 20]
+        [20, 24, 20, 20, 20, 20, 72, 56, 44, 26, 48, 40, 30, 26, 26, 26, 26, 22, 20, 20]
     );
     // A card's room follows its text.
     let css = packed(CSS);
@@ -330,13 +335,14 @@ fn the_rail_draws_a_kind_from_a_fixed_table_and_nothing_else_of_a_call() {
     // The one class that comes from an event is that fixed kind.
     assert!(js.contains("varkind=kindOf(p);varnode=el(\"div\",\"stage-cellk-\"+kind);"));
     assert_eq!(js.matches("p.kind").count(), 2);
-    // Thirty-four elements are made, and one class of them holds a kind.
+    // Thirty-eight elements are made, and one class of them holds a kind.
     // Seven are a figure's: its two boxes, and a row's five. A bar's class
-    // ends in a step that the script counts, of 0 to 20. Five are Stand
-    // by's: its words, the plates' row, and a plate's three. A plate's
-    // class ends in a role of the fixed table.
-    assert_eq!(js.matches("el(\"div\",").count(), 34);
-    assert_eq!(js.matches("el(\"div\",\"stage").count(), 34);
+    // ends in a step that the script counts, of 0 to 20. Nine are Stand
+    // by's: its title, its words, the plates' row, a plate's three, and
+    // for its picture the layer, the line and the words. A plate's class
+    // ends in a role of the fixed table.
+    assert_eq!(js.matches("el(\"div\",").count(), 38);
+    assert_eq!(js.matches("el(\"div\",\"stage").count(), 38);
     // No command, no path, no name of a tool: the script reads these fields
     // of an event and no other.
     assert_eq!(
@@ -442,7 +448,7 @@ fn the_frame_brings_no_stage_up_and_goes_with_the_mode() {
     assert!(js.contains(
         "functioncard(tab,p){if(!onAir||!tab||!tab.stage||!p)return;vars=tab.stage;if(p.event===\"frame\"){"
     ));
-    assert!(js.contains("s.more=0;s.moreFailed=false;s.state=null;s.keyAt=0;s.holdUntil=0;s.heard=0;s.levels=[];s.workSince=0;s.workFor=0;s.platesEl.textContent=\"\";s.plateKey=\"\";if(s.shot!==null)shot(s,null,null);}"));
+    assert!(js.contains("s.more=0;s.moreFailed=false;s.state=null;s.keyAt=0;s.holdUntil=0;s.heard=0;s.levels=[];s.workSince=0;s.workFor=0;s.platesEl.textContent=\"\";s.plateKey=\"\";if(s.shot!==null)shot(s,null,null);unstill(s);}"));
     // With no Stage up the frame's parts are not seen: they are in the layer.
     assert!(js.contains(
         "varframe=el(\"div\",\"stage-frame\");varhead=el(\"div\",\"stage-head\");varstate=el(\"div\",\"stage-state\");varclock=el(\"div\",\"stage-clock\");varpulse=el(\"div\",\"stage-pulse\");varbeats=[];for(vari=0;i<BEATS;i++)beats.push(pulse.appendChild(el(\"div\",\"stage-beat\")));head.appendChild(state);head.appendChild(clock);head.appendChild(pulse);layer.appendChild(frame);layer.appendChild(head);"
@@ -592,7 +598,9 @@ fn the_stage_steps_aside_for_the_person_and_comes_back_with_news() {
     assert!(css.contains(
         ".stage.aside.stage-cards,.stage.aside.stage-rail,.stage.aside.stage-idle{opacity:0;}"
     ));
-    assert_eq!(css.matches(".stage.aside").count(), 6);
+    // Stand by's picture lies over all of it, so it goes too.
+    assert!(css.contains(".stage.aside.stage-still{opacity:0;}"));
+    assert_eq!(css.matches(".stage.aside").count(), 7);
     assert!(css.contains(
         "transition:opacity600msease,background-color600msease,visibility0slinear600ms;}"
     ));
@@ -689,7 +697,7 @@ fn a_name_on_a_card_is_one_that_the_person_wrote() {
     assert_eq!(main.matches("window.Stage.names(").count(), 1);
     let mode = packed(include_str!("broadcast.rs"));
     assert!(mode.contains("pubstructView{pubon:bool,pubnotice:Option<String>,"));
-    assert!(mode.contains("pubcast:cast::Cast,") && mode.contains("pubpictures:Vec<String>,}"));
+    assert!(mode.contains("pubcast:cast::Cast,") && mode.contains("pubpictures:Vec<String>,"));
     // The word on a card, in the menu and in the notice: the person's
     // name, or the role's own word.
     assert!(js.contains(
@@ -761,7 +769,7 @@ fn a_picture_of_the_pack_is_drawn_from_checked_bytes_and_has_no_address() {
     // The pack comes with a change of the mode, before the Stage hears of
     // it. It draws nothing, so going off air asks for no picture.
     assert!(js.contains(
-        "all.forEach(function(tab){tab.stage.cards.forEach(function(c){paintFace(c,null);});if(tab.stage.shot!==null)shot(tab.stage,null,null);tab.stage.plateKey=null;});}"
+        "all.forEach(function(tab){tab.stage.cards.forEach(function(c){paintFace(c,null);});if(tab.stage.shot!==null)shot(tab.stage,null,null);tab.stage.plateKey=null;unstill(tab.stage);tab.stage.still=null;});}"
     ));
     assert_eq!(js.matches("pack(").count(), 1);
     assert!(js.contains("pack:pack,"));
@@ -823,9 +831,10 @@ fn a_picture_of_the_pack_is_drawn_from_checked_bytes_and_has_no_address() {
     ));
     assert!(js.contains("returnhave&&have!==\"wait\"&&have!==\"none\"?have:null;}"));
     assert!(js.contains("varsmall=shrunk(bitmap);bitmap.close();"));
-    // Five canvases are made: two for a Stage's picture, one for a card's
-    // face, one for a read picture, one for a face on a plate of Stand by.
-    assert_eq!(js.matches("el(\"canvas\",").count(), 5);
+    // Six canvases are made: two for a Stage's picture, one for a card's
+    // face, one for a read picture, one for a face on a plate of Stand by,
+    // and one for Stand by's own picture.
+    assert_eq!(js.matches("el(\"canvas\",").count(), 6);
     assert_eq!(js.matches("createElement(").count(), 1);
     // The page's own file has no picture element, and the policy has no
     // source for a picture.
@@ -857,9 +866,10 @@ fn a_host_s_line_shows_a_picture_and_a_face_stands_for_a_shape() {
         "varwords=roleOf(card.from)===SHOWS?shown(card,more):more;card.text=tail(joined(card.text,words));"
     ));
     // A line that shows a picture or a figure is not text. The card keeps
-    // the last one, and never both.
+    // the last one, and never both. A line that gives Stand by its words
+    // is no text either, and it changes no picture.
     assert!(js.contains(
-        "functionshown(card,more){returnmore.split(\"\\n\").filter(function(line){varname=pictureOf(line);vardrawn=name===null?figureOf(line):null;if(name===null&&drawn===null)returntrue;card.picture=name;card.figure=drawn;returnfalse;}).join(\"\\n\");}"
+        "functionshown(card,more){returnmore.split(\"\\n\").filter(function(line){varsaid=saidOf(line);if(said!==null){card.standby=said;returnfalse;}varname=pictureOf(line);vardrawn=name===null?figureOf(line):null;if(name===null&&drawn===null)returntrue;card.picture=name;card.figure=drawn;returnfalse;}).join(\"\\n\");}"
     ));
     assert_eq!(js.matches(".picture=").count(), 1);
     assert_eq!(js.matches("pictureOf(").count(), 2);
@@ -1022,10 +1032,10 @@ fn a_host_s_line_draws_a_chart_counts_or_a_meter_from_its_own_numbers() {
 #[test]
 fn stand_by_shows_the_cast_s_plates_and_one_row_of_the_last_card() {
     let js = packed(STAGE);
-    // The layer: the words, then the plates, and the cards after them, so
-    // the last card's row is at the bottom.
+    // The layer: the title, the words, then the plates, and the cards
+    // after them, so the last card's row is at the bottom.
     assert!(js.contains(
-        "varidle=el(\"div\",\"stage-idle\");varidleWord=el(\"div\",\"stage-idle-word\");idleWord.textContent=\"Standby\";varplates=el(\"div\",\"stage-plates\");idle.appendChild(idleWord);idle.appendChild(plates);layer.appendChild(idle);layer.appendChild(cards);"
+        "varidle=el(\"div\",\"stage-idle\");varidleTitle=el(\"div\",\"stage-idle-title\");varidleWord=el(\"div\",\"stage-idle-word\");idleWord.textContent=\"Standby\";varplates=el(\"div\",\"stage-plates\");idle.appendChild(idleTitle);idle.appendChild(idleWord);idle.appendChild(plates);layer.appendChild(idle);layer.appendChild(cards);"
     ));
     // The speakers: the tab's own first, each role and voice once, four at
     // most. A tab with no role has none, and a role that is not of the
@@ -1115,7 +1125,7 @@ fn stand_by_shows_the_cast_s_plates_and_one_row_of_the_last_card() {
     assert!(css.contains("@keyframesstage-sweep{to{background-position:200%0;}}"));
     assert!(css.contains("animation:stage-sweep9000mslinearinfinite;}"));
     assert!(css.contains(
-        "@media(prefers-reduced-motion:reduce){.stage-plate.faced.stage-plate-mark{animation:none;}.stage-idle-word::after{animation:none;}}"
+        "@media(prefers-reduced-motion:reduce){.stage-plate.faced.stage-plate-mark{animation:none;}.stage-idle-word::after{animation:none;}.stage-still-bar{animation:none;}}"
     ));
     // A plate's size is a variable of the row, and no number in the script.
     assert!(css.contains("max-width:100%;--plate:168px;}"));
@@ -1272,4 +1282,121 @@ fn an_older_card_is_one_row_with_its_name_and_one_line_of_its_text() {
     for rule in stage_rules() {
         assert!(!rule.contains("max-height"), "{rule}");
     }
+}
+
+/// Stand by is the person's for a show: a title, words and a picture of the
+/// pack, from `broadcast.json`. A Host gives only the words, for one Stand
+/// by, with a line of its own. The words pass one check on both sides, and
+/// the picture is drawn as every picture of the pack is.
+#[test]
+fn stand_by_is_what_the_person_set_and_a_host_gives_only_its_words() {
+    use crate::broadcast::standby;
+    let js = packed(STAGE);
+    // The page checks each entry again, with the limits and the marks of
+    // the file's reader.
+    assert!(js.contains(&format!("varMARKS=\"{}\";", standby::MARKS)));
+    assert!(js.contains(&format!("varMAX_TITLE={};", standby::MAX_TITLE)));
+    assert!(js.contains(&format!("varMAX_WORDS={};", standby::MAX_WORDS)));
+    assert!(js.contains(
+        "functionstandby(view){varv=view!==null&&typeofview===\"object\"?view:{};varname=v.picture;standBy={title:wordsOk(v.title,MAX_TITLE)?v.title:null,words:wordsOk(v.words,MAX_WORDS)?v.words:null,picture:typeofname===\"string\"&&PICTURE.test(name)?name:null,};}"
+    ));
+    assert!(js.contains("varstandBy={title:null,words:null,picture:null};"));
+    assert_eq!(js.matches("standBy=").count(), 2);
+    assert!(js.contains("standby:standby,"));
+    // Letters, digits, single spaces and the marks: a letter or a digit
+    // first, no space last. The spaces count, so these are not packed.
+    assert!(STAGE.contains(
+        r#"if (typeof text !== "string" || text.length < 1 || text.length > most) return false;"#
+    ));
+    assert!(STAGE.contains(
+        r#"if (!/^[A-Za-z0-9]/.test(text) || text.slice(-1) === " " || text.indexOf("  ") !== -1) return false;"#
+    ));
+    assert!(STAGE.contains(
+        r#"if (!/[A-Za-z0-9 ]/.test(text.charAt(i)) && MARKS.indexOf(text.charAt(i)) === -1) return false;"#
+    ));
+    assert!(js.contains("for(vari=0;i<text.length;i++){if("));
+    assert_eq!(js.matches("wordsOk(").count(), 4);
+    // The page's view has the entry under one name, and the page hands it
+    // over with the names and the pack.
+    let main = page();
+    assert!(main.contains(
+        "window.Stage.standby(view.standby);window.Stage.names(view.cast);window.Stage.pack(view.pictures,stagePicture);"
+    ));
+    assert_eq!(main.matches("window.Stage.standby(").count(), 1);
+    let mode = packed(include_str!("broadcast.rs"));
+    assert!(mode.contains("pubpictures:Vec<String>,///StandbyasthepersonsetitfortheStage.pubstandby:standby::Standby,}"));
+    assert_eq!(mode.matches("standby:self.standby(),").count(), 2);
+
+    // A Host's line: alone on its line, of a tab with the Host's role (the
+    // one gate of `write`), and its words pass the same check. A line that
+    // does not pass stays text.
+    assert!(STAGE.contains(r#"var SAYS = /^\s*\[standby:\s*([^\[\]]{1,80})\]\s*$/i;"#));
+    assert!(js.contains(
+        "functionsaidOf(line){varm=SAYS.exec(line);varsaid=m?m[1].trim():\"\";returnwordsOk(said,MAX_WORDS)?said:null;}"
+    ));
+    assert_eq!(js.matches("saidOf(").count(), 2);
+    assert_eq!(js.matches("SAYS").count(), 2);
+    assert!(js.contains("standby:null,"));
+    assert_eq!(js.matches(".standby=").count(), 1);
+    // The words are for one Stand by: those of the Stage's newest message,
+    // over its cards of two voices. A newer message ends them.
+    assert!(js.contains(
+        "functionsaidFor(s){varnewest=s.cards[s.cards.length-1];for(vari=s.cards.length-1;i>=0;i--){varc=s.cards[i];if(c.from!==newest.from||c.id!==newest.id)break;if(c.standby!==null)returnc.standby;}returnnull;}"
+    ));
+    assert_eq!(js.matches("saidFor(").count(), 2);
+
+    // What Stand by shows. The picture is the one that the file names, or
+    // the pack's own "standby", and only a name of the pack is asked for.
+    // A Host's words win over the file's, and with a picture and no words
+    // there are none. The title and the picture are the person's alone.
+    assert!(js.contains("varOWN=\"standby\";"));
+    assert!(js.contains(
+        "functionpaintIdle(s,idle){varname=standBy.picture!==null?standBy.picture:OWN;if(!Object.prototype.hasOwnProperty.call(packed,name))name=null;varsource=name!==null?picture(name):null;if(!idle||source===null)unstill(s);if(!idle)return;varsaid=saidFor(s);if(said===null)said=standBy.words;say(s.idleTitleEl,standBy.title!==null?standBy.title:\"\");say(s.idleWordEl,said!==null?said:\"Standby\");say(s.stillWordsEl,said!==null?said:\"\");s.idleWordEl.classList.toggle(\"wordy\",said!==null&&said.length>LONG_WORDS);s.layer.classList.toggle(\"titled\",standBy.title!==null);if(source===null)return;if(s.still!==name)copy(source,s.stillPicEl,0);s.still=name;s.stillEl.classList.add(\"on\");}"
+    ));
+    assert!(js.contains("paintShot(s,idle,now);if(idle)paintPlates(tab);paintIdle(s,idle);"));
+    // The fixed words have a space, so this pin is not packed.
+    assert!(STAGE.contains(r#"say(s.idleWordEl, said !== null ? said : "Stand by");"#));
+    assert_eq!(js.matches("paintIdle(").count(), 2);
+    assert_eq!(js.matches("say(").count(), 4);
+    assert_eq!(js.matches("standBy.title").count(), 3);
+    assert_eq!(js.matches("standBy.picture").count(), 2);
+    // The picture's layer: over the cards, with a line that moves and the
+    // words.
+    assert!(js.contains(
+        "varstill=el(\"div\",\"stage-still\");varstillPic=el(\"canvas\",\"stage-still-pic\");varstillWords=el(\"div\",\"stage-still-words\");still.appendChild(stillPic);still.appendChild(el(\"div\",\"stage-still-bar\"));still.appendChild(stillWords);layer.appendChild(still);host.appendChild(layer);"
+    ));
+    // The picture goes with a fade, and then its canvas lets its pixels go:
+    // when Stand by ends, with a new pack, and off air.
+    assert!(js.contains(
+        "functionunstill(s){if(!s.stillEl.classList.contains(\"on\"))return;s.stillEl.classList.remove(\"on\");setTimeout(function(){if(s.stillEl.classList.contains(\"on\"))return;s.stillPicEl.width=0;s.still=null;},SHOT_MS+100);}"
+    ));
+    assert_eq!(js.matches("unstill(").count(), 4);
+    assert!(js.contains("varSHOT_MS=900;"));
+
+    let css = packed(CSS);
+    // The picture is whole, over all of the Stage, on the Stage's own
+    // ground. It comes and goes in 900 ms, as the Stage's other picture.
+    assert!(css.contains(
+        ".stage-still{position:absolute;inset:0;display:flex;flex-direction:column;background-color:var(--veil);opacity:0;transition:opacity900msease;}"
+    ));
+    assert!(css.contains(".stage-still.on{opacity:1;}"));
+    assert!(css.contains(".stage-still-pic{flex:110;min-height:0;width:100%;object-fit:contain;}"));
+    assert!(css.contains(".stage-shot-pic{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0;transition:opacity900msease;}"));
+    // A still picture must not look like a frozen window: the line under
+    // it moves, with no change of brightness, and not with reduced motion.
+    assert!(css.contains(
+        ".stage-still-bar{flex:00auto;height:5px;background:linear-gradient(90deg,var(--cyan),var(--magenta),var(--cyan));background-size:200%100%;animation:stage-sweep9000mslinearinfinite;}"
+    ));
+    assert!(css.contains(".stage-still-bar{animation:none;}}"));
+    assert!(css.contains(".stage-still-words:empty{display:none;}"));
+    assert!(css.contains(".stage-idle-title:empty{display:none;}"));
+    // Under a title, and for long words, the words and the plates are
+    // smaller, so the three fit the Stage.
+    assert!(css.contains(
+        ".stage.titled.stage-idle-word,.stage-idle-word.wordy{font-size:30px;line-height:1.2;text-align:center;}"
+    ));
+    assert!(
+        css.contains(".stage.titled.stage-plates.n1,.stage.titled.stage-plates.n2{--plate:132px;}")
+    );
+    assert!(js.contains("varLONG_WORDS=18;"));
 }

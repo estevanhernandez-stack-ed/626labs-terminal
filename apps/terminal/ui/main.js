@@ -925,7 +925,9 @@
     broadcast.on = view.on === true;
     document.body.classList.toggle("broadcast", broadcast.on);
     if (view.notice) showNotice(view.notice);
-    // The names of the Stage's roles, from the person's file.
+    // Stand by as the person set it, and the names of the Stage's roles:
+    // both from the person's file.
+    window.Stage.standby(view.standby);
     window.Stage.names(view.cast);
     window.Stage.pack(view.pictures, stagePicture);
     if (was === broadcast.on) return;

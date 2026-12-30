@@ -99,6 +99,24 @@
   // a line of a tab with this role counts.
   var SHOW = /^\s*\[picture:\s*([A-Za-z0-9][A-Za-z0-9 -]{0,31})\]\s*$/i;
   var SHOWS = "host";
+  // Stand by, as the person set it in broadcast.json (broadcast/standby.rs):
+  // the show's title, the words in place of "Stand by", and the name of a
+  // picture of the pack that the Stage shows whole. With no name in the
+  // file, the pack's picture with the name of OWN is that picture. The
+  // title and the words are letters, digits, single spaces and MARKS: no
+  // markup, no path and no dot of an address.
+  var MARKS = "'&,!?:-";
+  var MAX_TITLE = 40;
+  var MAX_WORDS = 60;
+  var OWN = "standby";
+  var standBy = { title: null, words: null, picture: null };
+  // A line that gives the words of the next Stand by: "[standby: Back
+  // soon]", alone on its line. Only a line of a tab with the role of SHOWS
+  // counts, and its words pass the same check. The words are the tab's
+  // masked text.
+  var SAYS = /^\s*\[standby:\s*([^\[\]]{1,80})\]\s*$/i;
+  // Words longer than this are drawn smaller.
+  var LONG_WORDS = 18;
   // A figure: a chart, counts or a meter that the Stage draws from a Host's
   // own numbers. The mark is alone on its line, as a picture's:
   //   [chart: Eggs 120, Coins 45, Gems 9]     2 to 5 bars
@@ -198,16 +216,28 @@
     box.appendChild(figures[1]);
     layer.appendChild(box);
     var cards = el("div", "stage-cards");
-    // Stand by: the fixed words, then the plates of the cast. The cards come
-    // after it, so the last card's row is at the bottom.
+    // Stand by: the show's title if the person gave one, the words, then
+    // the plates of the cast. The cards come after it, so the last card's
+    // row is at the bottom.
     var idle = el("div", "stage-idle");
+    var idleTitle = el("div", "stage-idle-title");
     var idleWord = el("div", "stage-idle-word");
     idleWord.textContent = "Stand by";
     var plates = el("div", "stage-plates");
+    idle.appendChild(idleTitle);
     idle.appendChild(idleWord);
     idle.appendChild(plates);
     layer.appendChild(idle);
     layer.appendChild(cards);
+    // Stand by's picture, over all of the Stage: the person's picture
+    // whole, a line that moves, and the words if there are some.
+    var still = el("div", "stage-still");
+    var stillPic = el("canvas", "stage-still-pic");
+    var stillWords = el("div", "stage-still-words");
+    still.appendChild(stillPic);
+    still.appendChild(el("div", "stage-still-bar"));
+    still.appendChild(stillWords);
+    layer.appendChild(still);
     host.appendChild(layer);
     tab.stage = {
       layer: layer,
@@ -244,6 +274,14 @@
       // The plates of Stand by, and what they were drawn from.
       platesEl: plates,
       plateKey: "",
+      // Stand by's title and words, and its picture: the name that is
+      // drawn on the canvas, or null.
+      idleTitleEl: idleTitle,
+      idleWordEl: idleWord,
+      stillEl: still,
+      stillPicEl: stillPic,
+      stillWordsEl: stillWords,
+      still: null,
     };
     all.push(tab);
   }
@@ -273,6 +311,7 @@
     s.platesEl.textContent = "";
     s.plateKey = "";
     if (s.shot !== null) shot(s, null, null);
+    unstill(s);
   }
 
   // The end of a long text. A cut never leaves half of a character.
@@ -434,6 +473,8 @@
       picture: null,
       // The figure that a line of the card asked for, or null.
       figure: null,
+      // The words that a line of the card gave Stand by, or null.
+      standby: null,
       face: null,
       faceEl: face,
       // Another speaker than the card before: its name shows large for a time.
@@ -632,6 +673,8 @@
       });
       if (tab.stage.shot !== null) shot(tab.stage, null, null);
       tab.stage.plateKey = null;
+      unstill(tab.stage);
+      tab.stage.still = null;
     });
   }
 
@@ -648,12 +691,35 @@
     return m ? packName(m[1]) : null;
   }
 
-  // Takes the lines that show a picture or a figure out of a batch. The
-  // card keeps the last one: a picture's name or a figure, never both.
+  // True for a title or for words of Stand by: `most` characters at most.
+  function wordsOk(text, most) {
+    if (typeof text !== "string" || text.length < 1 || text.length > most) return false;
+    if (!/^[A-Za-z0-9]/.test(text) || text.slice(-1) === " " || text.indexOf("  ") !== -1) return false;
+    for (var i = 0; i < text.length; i++) {
+      if (!/[A-Za-z0-9 ]/.test(text.charAt(i)) && MARKS.indexOf(text.charAt(i)) === -1) return false;
+    }
+    return true;
+  }
+
+  // The words that a line gives Stand by, or null: the line is plain text.
+  function saidOf(line) {
+    var m = SAYS.exec(line);
+    var said = m ? m[1].trim() : "";
+    return wordsOk(said, MAX_WORDS) ? said : null;
+  }
+
+  // Takes the lines that show a picture or a figure, or give Stand by its
+  // words, out of a batch. The card keeps the last one: a picture's name or
+  // a figure, never both, and the last words.
   function shown(card, more) {
     return more
       .split("\n")
       .filter(function (line) {
+        var said = saidOf(line);
+        if (said !== null) {
+          card.standby = said;
+          return false;
+        }
         var name = pictureOf(line);
         var drawn = name === null ? figureOf(line) : null;
         if (name === null && drawn === null) return true;
@@ -819,6 +885,73 @@
     });
     // Three or four plates are smaller.
     for (var n = 1; n <= MAX_PLATES; n++) s.platesEl.classList.toggle("n" + n, list.length === n);
+  }
+
+  // Takes Stand by as the person set it (main.js, with the broadcast view).
+  // Each entry is checked here again. Nothing is drawn here.
+  function standby(view) {
+    var v = view !== null && typeof view === "object" ? view : {};
+    var name = v.picture;
+    standBy = {
+      title: wordsOk(v.title, MAX_TITLE) ? v.title : null,
+      words: wordsOk(v.words, MAX_WORDS) ? v.words : null,
+      picture: typeof name === "string" && PICTURE.test(name) ? name : null,
+    };
+  }
+
+  // Sets an element's words when they are other words.
+  function say(node, text) {
+    if (node.textContent !== text) node.textContent = text;
+  }
+
+  // Stand by's picture goes: it fades out, and then its canvas lets its
+  // pixels go.
+  function unstill(s) {
+    if (!s.stillEl.classList.contains("on")) return;
+    s.stillEl.classList.remove("on");
+    setTimeout(function () {
+      if (s.stillEl.classList.contains("on")) return;
+      s.stillPicEl.width = 0;
+      s.still = null;
+    }, SHOT_MS + 100);
+  }
+
+  // The words that a Host gave the next Stand by: those of the newest card
+  // that has some, among the cards of the Stage's newest message. A message
+  // with two voices is more than one card. A newer message ends the words.
+  function saidFor(s) {
+    var newest = s.cards[s.cards.length - 1];
+    for (var i = s.cards.length - 1; i >= 0; i--) {
+      var c = s.cards[i];
+      if (c.from !== newest.from || c.id !== newest.id) break;
+      if (c.standby !== null) return c.standby;
+    }
+    return null;
+  }
+
+  // Stand by as the person set it. The title and the words are the
+  // person's, and a Host's words for this Stand by win. The picture is one
+  // of the pack. It is asked for while the Stage is up, so it is read
+  // before Stand by, and it fades in and out over the words and the plates.
+  // A picture that is not read yet, or that was refused, shows nothing: the
+  // words and the plates stay.
+  function paintIdle(s, idle) {
+    var name = standBy.picture !== null ? standBy.picture : OWN;
+    if (!Object.prototype.hasOwnProperty.call(packed, name)) name = null;
+    var source = name !== null ? picture(name) : null;
+    if (!idle || source === null) unstill(s);
+    if (!idle) return;
+    var said = saidFor(s);
+    if (said === null) said = standBy.words;
+    say(s.idleTitleEl, standBy.title !== null ? standBy.title : "");
+    say(s.idleWordEl, said !== null ? said : "Stand by");
+    say(s.stillWordsEl, said !== null ? said : "");
+    s.idleWordEl.classList.toggle("wordy", said !== null && said.length > LONG_WORDS);
+    s.layer.classList.toggle("titled", standBy.title !== null);
+    if (source === null) return;
+    if (s.still !== name) copy(source, s.stillPicEl, 0);
+    s.still = name;
+    s.stillEl.classList.add("on");
   }
 
   // A read picture, ready to draw, or null: not read yet, or refused. The
@@ -1116,6 +1249,7 @@
     var idle = s.layer.classList.contains("idle");
     paintShot(s, idle, now);
     if (idle) paintPlates(tab);
+    paintIdle(s, idle);
     var newest = s.cards.length - 1;
     s.cards.forEach(function (c, i) {
       // The role is the speaker's own, as it is now. A role that is not in
@@ -1230,6 +1364,7 @@
     roleName: roleName,
     names: names,
     pack: pack,
+    standby: standby,
     cast: cast,
     person: person,
     typed: typed,
