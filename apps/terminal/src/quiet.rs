@@ -69,9 +69,14 @@ fn each_way_to_a_new_tab_says_who_asked() {
     assert!(js.contains("varfirst=r[4]?arrive(r[4]):newTab(info.folder||null);"));
     // A tab that the person moved to this window (`move_page.rs`).
     assert!(js.contains("returnnewTab(carry.folder||null,{adopt:moved.tab,"));
+    // The tabs of the last run are the person's, as the first tab is, and
+    // so is the one tab that stands in when none of them could come back
+    // (`reopen.rs`).
+    assert!(js.contains("returnnewTab(null,{reopen:i,role:kept?kept.role:null});"));
+    assert!(js.contains("if(tabs.length===1)newTab(null);"));
     // The smoke run's own, and the function itself.
     assert!(js.contains("returnnewTab(folder||null,opts);"));
-    assert_eq!(js.matches("newTab(").count(), 9);
+    assert_eq!(js.matches("newTab(").count(), 11);
 }
 
 #[test]

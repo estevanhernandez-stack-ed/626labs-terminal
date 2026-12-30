@@ -350,11 +350,40 @@
     // container, never on a button, so a stray Enter cannot approve.
     if (tab.bar && tab.bar.pending) tab.bar.el.focus();
     else tab.term.focus();
+    keepTabs();
     if (tab.heldDoc) {
       var held = tab.heldDoc;
       tab.heldDoc = null;
       window.DocPanel.open(tab, held, null);
     }
+  }
+
+  // The strip, for the next start (reopen.rs): the numbers of the tabs in
+  // their order, each tab's role, and the tab in front. Rust has its own
+  // note of each tab's folder and shell, takes a report only from the
+  // first window, and writes its file only when the list changed. An empty
+  // strip is the window on its way out, and says nothing: the tabs of a
+  // window that the person closed come back too.
+  function keepTabs() {
+    var rows = [];
+    tabs.forEach(function (t) {
+      if (t.id !== null && !t.closed) rows.push({ id: t.id, role: t.role || null });
+    });
+    if (!rows.length) return;
+    invoke("tab_list", { rows: rows, front: active && active.id !== null ? active.id : null });
+  }
+
+  // The tabs of the last run. Rust gave a role for each and keeps the rest:
+  // each tab asks for its shell by its place in the list (`reopen` in
+  // newTab). Gives the tab in front, or null when no tab was kept.
+  function comeBack(list, front) {
+    if (!Array.isArray(list) || !list.length) return null;
+    var made = list.map(function (kept, i) {
+      return newTab(null, { reopen: i, role: kept ? kept.role : null });
+    });
+    var tab = made[typeof front === "number" && made[front] ? front : 0];
+    activate(tab);
+    return tab;
   }
 
   // A tab with unsaved text in its editor asks first (edit.js).
@@ -390,6 +419,7 @@
       return;
     }
     if (active === tab) activate(tabs[Math.min(idx, tabs.length - 1)]);
+    else keepTabs();
   }
 
   // ---- Auto-close of a tab whose request ended without running.
@@ -631,6 +661,7 @@
         enabled: true,
         run: function () {
           showNotice(window.Stage.cast(tab, role.id));
+          keepTabs();
         },
       };
     });
@@ -640,6 +671,7 @@
       enabled: true,
       run: function () {
         showNotice(window.Stage.cast(tab, null));
+        keepTabs();
       },
     });
     window.TabMenu.open(x, y, items, function () {
@@ -858,6 +890,7 @@
     // The person moved it: it never closes by itself.
     touch(tab);
     if (carry.role) window.Stage.cast(tab, carry.role);
+    keepTabs();
     window.TabCarry.draw(tab, carry, function () {
       if (tab.closed) return;
       // The title is not in the screen's text: the program set it before.
@@ -1311,12 +1344,20 @@
     }
 
     var shell = shellPick.value || null;
-    invoke("pty_spawn", {
-      folder: folder,
-      shell: shell,
-      cols: term.cols,
-      rows: term.rows,
-    }).then(
+    // A tab of the last run asks by its place in the list: Rust has its
+    // folder and its shell (reopen.rs). Its role is the one it had.
+    var back = opts && typeof opts.reopen === "number" ? opts.reopen : null;
+    if (back !== null && opts.role) window.Stage.cast(tab, opts.role);
+    var started =
+      back !== null
+        ? invoke("tab_reopen", { index: back, cols: term.cols, rows: term.rows })
+        : invoke("pty_spawn", {
+            folder: folder,
+            shell: shell,
+            cols: term.cols,
+            rows: term.rows,
+          });
+    started.then(
       function (res) {
         if (tab.closed) {
           invoke("pty_kill", { id: res.id });
@@ -1337,8 +1378,17 @@
         });
         refit(tab);
         if (active === tab && !(tab.bar && tab.bar.pending)) term.focus();
+        keepTabs();
       },
       function (err) {
+        if (back !== null) {
+          // Its folder is gone, or its shell did not start: no tab, and
+          // fixed words say so. The window keeps at least one tab.
+          if (tabs.length === 1) newTab(null);
+          endTab(tab);
+          showNotice("A tab of the last run could not come back.");
+          return;
+        }
         titleEl.textContent = "error";
         // The error's own text can hold a path: on air it goes through the
         // mask, and with no answer only the fixed words show.
@@ -2000,6 +2050,14 @@
       populateShells(r[0]);
       var info = r[1];
       if (info.message) showNotice(info.message);
+      // The tabs of the last run come back first (reopen.rs). With them a
+      // plain start opens no new tab: only a launch that names a folder or
+      // a file gets one more, in front.
+      var back = r[4] ? null : comeBack(info.tabs, info.front);
+      if (back && !info.folder && !info.doc) {
+        firstTabMade();
+        return;
+      }
       var first = r[4] ? arrive(r[4]) : newTab(info.folder || null);
       if (info.doc) window.DocPanel.open(first, info.doc.path, null);
       firstTabMade();

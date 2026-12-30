@@ -1669,9 +1669,9 @@ mod tests {
         assert_eq!(
             main.matches("sessions.spawn(app.clone(),Some(window.label()),")
                 .count(),
-            2
+            3
         );
-        assert_eq!(main.matches("sessions.spawn(").count(), 2);
+        assert_eq!(main.matches("sessions.spawn(").count(), 3);
         // A tab for the Agent's request is in the window used last. That
         // window is read once, before anything starts: with no window
         // whose page listens nothing opens, so no shell runs in a tab that

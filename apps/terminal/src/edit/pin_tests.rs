@@ -326,8 +326,10 @@ fn a_tab_and_the_window_ask_before_they_close_on_unsaved_text() {
     assert!(main.contains(
         "functioncloseTab(tab){if(tab.closed)return;if(!window.DocPanel.unsaved(tab)){endTab(tab);return;}activate(tab);window.DocPanel.leave(tab,function(){endTab(tab);});}"
     ));
-    // And one more for a tab that moved to another window (`move_page.rs`).
-    assert_eq!(main.matches("endTab(").count(), 4);
+    // And one more for a tab that moved to another window (`move_page.rs`),
+    // and one for a tab of the last run that could not come back
+    // (`reopen.rs`): it has no shell and no panel yet.
+    assert_eq!(main.matches("endTab(").count(), 5);
     assert_eq!(main.matches("tab.closed=true").count(), 1);
     // The tab shows a dot, does not close by itself, and Rust is told.
     assert!(main.contains(
