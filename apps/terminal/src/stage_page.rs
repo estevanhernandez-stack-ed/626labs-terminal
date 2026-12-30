@@ -574,12 +574,13 @@ fn the_stage_steps_aside_for_the_person_and_comes_back_with_news() {
     assert_eq!(js.matches(".holdUntil=").count(), 2);
     assert!(js.contains("person:person,"));
 
-    // The page says a key that the shell gets, a click in the tab and a
-    // paste. Data that goes to the shell with no key is looked at apart: it
-    // also carries the terminal's own replies, which are not the person.
+    // The page says a key that the shell gets, a click in the tab, a paste
+    // and a drop of files. Data that goes to the shell with no key is
+    // looked at apart: it also carries the terminal's own replies, which
+    // are not the person.
     let main = page();
-    assert_eq!(main.matches("window.Stage.person(").count(), 4);
-    assert_eq!(main.matches("window.Stage.person(tab,null);").count(), 3);
+    assert_eq!(main.matches("window.Stage.person(").count(), 5);
+    assert_eq!(main.matches("window.Stage.person(tab,null);").count(), 4);
     assert!(main.contains("window.Stage.person(tab,key.domEvent);});"));
     assert!(main.contains(
         "host.addEventListener(\"mousedown\",function(){touch(tab);attention(tab,\"touched\");window.Stage.person(tab,null);});"

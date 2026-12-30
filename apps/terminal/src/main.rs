@@ -15,6 +15,7 @@ mod dll;
 mod doc;
 mod edit;
 mod faces;
+mod file_drop;
 mod folder;
 mod frame;
 #[cfg(test)]
@@ -735,6 +736,32 @@ fn tab_list(window: tauri::WebviewWindow, rows: Vec<reopen::Row>, front: Option<
     keep_tabs(window.app_handle(), Some((&rows, front)));
 }
 
+/// Files dropped on this window: their paths are typed into a tab of this
+/// window, as a paste. Rust holds the paths (`file_drop.rs`); the page
+/// gives the number of its tab in front and the terminal's paste mode. The
+/// write is `pty_write`, so it counts as typing and is dropped while a
+/// request in that tab waits.
+#[tauri::command]
+fn drop_type(
+    window: tauri::WebviewWindow,
+    sessions: State<'_, Sessions>,
+    approvals: State<'_, approval::Approvals>,
+    held: State<'_, windows::Windows>,
+    drops: State<'_, file_drop::Drops>,
+    id: u32,
+    bracketed: bool,
+) -> Result<(), String> {
+    let refuse = |r: file_drop::Refused| r.message().to_owned();
+    let paths = drops
+        .take(window.label(), std::time::Instant::now())
+        .ok_or_else(|| refuse(file_drop::Refused::Gone))?;
+    if !held.held(window.label(), &[id]) {
+        return Err(refuse(file_drop::Refused::Gone));
+    }
+    let text = file_drop::text(&paths, bracketed).map_err(refuse)?;
+    pty_write(sessions, approvals, id, text).map_err(|_| refuse(file_drop::Refused::Shell))
+}
+
 /// The progress in a report that the program in a tab wrote (OSC 9;4). The
 /// window passes the raw text; the rule is in `progress.rs`.
 #[tauri::command]
@@ -1204,6 +1231,7 @@ fn main() {
         .manage(windows::Windows::default())
         .manage(place::Kept::default())
         .manage(reopen::at_start())
+        .manage(file_drop::Drops::default())
         .manage(stage_inbox::Inbox::default())
         .manage(if connected::here() {
             resume::Resumes::open()
@@ -1320,6 +1348,7 @@ fn main() {
             tab_reopen,
             tab_list,
             tab_forget,
+            drop_type,
             tab_attention,
             tab_progress,
             close_window,
@@ -1350,6 +1379,8 @@ fn main() {
             }
             // The first window's place is kept for the next start.
             tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => place::watch(window),
+            // Files over this window, or dropped on it (`file_drop.rs`).
+            tauri::WindowEvent::DragDrop(event) => file_drop::on_event(window, event),
             // The window's own tabs end with it. Another window's tabs go
             // on, and the app ends with its last window. The first window's
             // last place is written.
@@ -1369,6 +1400,7 @@ fn main() {
                 app.state::<stage_inbox::Inbox>()
                     .frame()
                     .gone(window.label());
+                app.state::<file_drop::Drops>().gone(window.label());
             }
             _ => {}
         })
