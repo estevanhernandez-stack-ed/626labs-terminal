@@ -609,8 +609,9 @@ pub mod job {
     use windows_sys::Win32::System::Threading::{
         CreateProcessW, GetExitCodeProcess, ResumeThread, TerminateProcess, WaitForSingleObject,
         CREATE_NEW_CONSOLE, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION,
-        STARTUPINFOW,
+        STARTF_USESHOWWINDOW, STARTUPINFOW,
     };
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
     fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
         use std::os::windows::ffi::OsStrExt;
@@ -644,14 +645,41 @@ pub mod job {
     /// exits, even after a crash, and Windows ends every session in it.
     pub struct JobLauncher {
         job: HANDLE,
+        /// The console does not show. Only a test asks for that.
+        unseen: bool,
     }
 
     // SAFETY: a job handle may be used from any thread.
     unsafe impl Send for JobLauncher {}
     unsafe impl Sync for JobLauncher {}
 
+    /// What `CreateProcessW` is told about the console's window. A session's
+    /// console shows: the person answers `claude` in it. A test's console
+    /// does not, so a run of the tests opens no window on the desktop of
+    /// whoever runs it. No standard handles in either case.
+    pub(super) fn startup(unseen: bool) -> STARTUPINFOW {
+        // SAFETY: all zero is the empty value of this plain struct.
+        let mut si: STARTUPINFOW = unsafe { std::mem::zeroed() };
+        si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        if unseen {
+            si.dwFlags = STARTF_USESHOWWINDOW;
+            si.wShowWindow = SW_HIDE as u16;
+        }
+        si
+    }
+
     impl JobLauncher {
         pub fn new() -> io::Result<Self> {
+            Self::make(false)
+        }
+
+        /// For a test: the same start in a console that does not show.
+        #[cfg(test)]
+        pub fn unseen() -> io::Result<Self> {
+            Self::make(true)
+        }
+
+        fn make(unseen: bool) -> io::Result<Self> {
             // SAFETY: plain Win32 calls; the struct is zeroed then set.
             unsafe {
                 let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
@@ -671,7 +699,7 @@ pub mod job {
                     CloseHandle(job);
                     return Err(e);
                 }
-                Ok(Self { job })
+                Ok(Self { job, unseen })
             }
         }
     }
@@ -746,8 +774,7 @@ pub mod job {
             // SAFETY: every pointer is to a NUL-terminated UTF-16 buffer or a
             // zeroed struct that lives through the call. No STARTF_USESTDHANDLES.
             unsafe {
-                let mut si: STARTUPINFOW = std::mem::zeroed();
-                si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+                let si = startup(self.unseen);
                 let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
                 let ok = CreateProcessW(
                     app.as_ptr(),
@@ -1330,11 +1357,56 @@ mod tests {
         assert_eq!(names, ["repo-a"]);
     }
 
+    /// A session's console shows, and a test's console does not: a run of
+    /// the tests opens no window. Before, each run opened three, and where
+    /// Windows Terminal is the console host each one was a window with an
+    /// error line that took the keyboard.
+    #[cfg(windows)]
+    #[test]
+    fn only_a_test_starts_a_console_that_does_not_show() {
+        use windows_sys::Win32::System::Threading::{STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES};
+        let shown = job::startup(false);
+        assert_eq!(shown.cb as usize, std::mem::size_of_val(&shown));
+        assert_eq!(shown.dwFlags, 0);
+        let unseen = job::startup(true);
+        assert_eq!(unseen.cb, shown.cb);
+        assert_eq!(unseen.dwFlags, STARTF_USESHOWWINDOW);
+        assert_eq!(unseen.wShowWindow, 0, "SW_HIDE");
+        for si in [shown, unseen] {
+            assert_eq!(si.dwFlags & STARTF_USESTDHANDLES, 0);
+            assert!(si.hStdInput.is_null() && si.hStdOutput.is_null());
+            assert!(si.hStdError.is_null());
+        }
+        // The product makes the launcher whose console shows. The other one
+        // exists in a test build only, and every test that starts a real
+        // process uses it.
+        let text: String = include_str!("sessions.rs")
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let (product, tests) = text.split_once("#[cfg(test)]modtests{").unwrap();
+        assert!(product.contains("pubfnnew()->io::Result<Self>{Self::make(false)}"));
+        assert!(product.contains("#[cfg(test)]pubfnunseen()->io::Result<Self>{Self::make(true)}"));
+        assert_eq!(product.matches("Self::make(").count(), 2);
+        assert_eq!(product.matches("letsi=startup(self.unseen);").count(), 1);
+        assert_eq!(product.matches("STARTUPINFOW=").count(), 1);
+        let shown_one = ["JobLauncher", "::new()"].concat();
+        assert_eq!(tests.matches(&shown_one).count(), 0);
+        let unseen_one = ["job::JobLauncher", "::unseen().unwrap()"].concat();
+        assert_eq!(tests.matches(&unseen_one).count(), 2);
+        let lib: String = include_str!("lib.rs")
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        assert_eq!(lib.matches(&shown_one).count(), 1);
+        assert!(!lib.contains("unseen"));
+    }
+
     /// The real launcher: a process in the job, its exit code, and Stop.
     #[cfg(windows)]
     #[test]
     fn the_job_launcher_runs_waits_and_kills() {
-        let launcher = job::JobLauncher::new().unwrap();
+        let launcher = job::JobLauncher::unseen().unwrap();
         let cmd = PathBuf::from(std::env::var("ComSpec").unwrap());
         let dir = std::env::temp_dir();
         let mut quick = launcher
@@ -1368,7 +1440,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn dropping_the_launcher_ends_its_sessions() {
-        let launcher = job::JobLauncher::new().unwrap();
+        let launcher = job::JobLauncher::unseen().unwrap();
         let cmd = PathBuf::from(std::env::var("ComSpec").unwrap());
         let mut slow = launcher
             .launch(
