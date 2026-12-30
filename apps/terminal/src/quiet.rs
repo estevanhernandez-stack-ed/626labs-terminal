@@ -72,7 +72,9 @@ fn each_way_to_a_new_tab_says_who_asked() {
     // The tabs of the last run are the person's, as the first tab is, and
     // so is the one tab that stands in when none of them could come back
     // (`reopen.rs`).
-    assert!(js.contains("returnnewTab(null,{reopen:i,role:kept?kept.role:null});"));
+    assert!(js.contains(
+        "returnnewTab(null,{reopen:i,role:kept?kept.role:null,name:kept?kept.name:null});"
+    ));
     assert!(js.contains("if(tabs.length===1)newTab(null);"));
     // The smoke run's own, and the function itself.
     assert!(js.contains("returnnewTab(folder||null,opts);"));

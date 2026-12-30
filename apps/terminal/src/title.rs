@@ -120,6 +120,32 @@ pub fn tab_title(raw: &str, folder: &str) -> TabTitle {
     }
 }
 
+/// The longest name that the person gives a tab, in characters.
+pub const MAX_NAME_CHARS: usize = 40;
+
+/// A name that the person gave a tab, and what the tab shows for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Named {
+    /// The name as it is kept, or none for a tab with no name of its own.
+    pub name: Option<String>,
+    /// The name as it shows: masked while broadcast mode is on.
+    pub shown: Option<String>,
+}
+
+/// The name that the person typed for a tab: one line of plain text by the
+/// rule of a title, at most [`MAX_NAME_CHARS`] characters. A name with
+/// nothing in it is none, which takes the name off the tab.
+pub fn given(raw: &str) -> Option<String> {
+    let mut name: String = plain(raw).chars().take(MAX_NAME_CHARS).collect();
+    name.truncate(name.trim_end().len());
+    (!name.is_empty()).then_some(name)
+}
+
+/// True for a name in the form that [`given`] makes.
+pub fn given_ok(name: &str) -> bool {
+    given(name).as_deref() == Some(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,5 +295,149 @@ mod tests {
         ] {
             assert_eq!(folder_name(folder), name, "{folder:?}");
         }
+    }
+
+    /// Text with no white space and no comment lines.
+    fn code(text: &str) -> String {
+        text.lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .flat_map(str::split_whitespace)
+            .collect()
+    }
+
+    #[test]
+    fn a_name_from_the_person_is_one_plain_line_of_forty_characters() {
+        assert_eq!(given("Build"), Some("Build".to_owned()));
+        assert_eq!(given("  My   build \t "), Some("My build".to_owned()));
+        // Nothing in it: the tab has no name of its own.
+        for raw in ["", " ", "\t\r\n", "\u{200B}\u{202E}", "\u{1b}"] {
+            assert_eq!(given(raw), None, "{raw:?}");
+        }
+        // No control, invisible or text-direction character.
+        assert_eq!(given("a\u{1b}[31mb"), Some("a[31mb".to_owned()));
+        assert_eq!(given("one\r\ntwo"), Some("onetwo".to_owned()));
+        assert_eq!(given("a\u{202E}b\u{200B}c"), Some("abc".to_owned()));
+        // Text that a shell would read as code is only a name here.
+        let shell_text = "$(calc) `x` %PATH% \"q\"";
+        assert_eq!(given(shell_text), Some(shell_text.to_owned()));
+        // The length is in characters, and the cut has no mark.
+        let long = "n".repeat(MAX_NAME_CHARS + 30);
+        assert_eq!(given(&long), Some("n".repeat(MAX_NAME_CHARS)));
+        let wide = "\u{e9}".repeat(MAX_NAME_CHARS + 1);
+        assert_eq!(given(&wide).unwrap().chars().count(), MAX_NAME_CHARS);
+        let cut = format!("{} b", "n".repeat(MAX_NAME_CHARS - 1));
+        assert_eq!(given(&cut), Some("n".repeat(MAX_NAME_CHARS - 1)));
+        assert_eq!(MAX_NAME_CHARS, 40);
+        // The form is stable: a name that was cut is cut to itself.
+        for raw in [
+            "Build",
+            "  My   build ",
+            &long,
+            &wide,
+            &cut,
+            "a\u{202E}b",
+            shell_text,
+        ] {
+            let name = given(raw).unwrap();
+            assert_eq!(given(&name), Some(name.clone()), "{raw:?}");
+            assert!(given_ok(&name), "{raw:?}");
+        }
+        for bad in ["", " x", "x ", "x  y", "x\ny", "a\u{200B}b", long.as_str()] {
+            assert!(!given_ok(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_name_command_cuts_the_name_and_masks_only_what_shows() {
+        let main = code(include_str!("main.rs"));
+        assert!(main.contains(
+            "fntab_name(mode:State<'_,broadcast::Broadcast>,raw:String)->title::Named{\
+             letname=title::given(&raw);letshown=name.as_deref().map(|n|mode.display(n));\
+             title::Named{name,shown}}"
+        ));
+        assert!(main.contains("tab_title,tab_name,"));
+        assert_eq!(main.matches("title::given(").count(), 1);
+        // What the page gets: the two parts by these names.
+        let named = Named {
+            name: Some("Build".to_owned()),
+            shown: Some("Build".to_owned()),
+        };
+        assert_eq!(
+            serde_json::to_string(&named).unwrap(),
+            r#"{"name":"Build","shown":"Build"}"#
+        );
+        // The name is never a line for a shell, and the Lab's side of the
+        // program does not reach it.
+        for other in [include_str!("agent_link.rs"), include_str!("connected.rs")] {
+            assert!(!other.contains("tab_name") && !other.contains("title::given"));
+        }
+    }
+
+    #[test]
+    fn the_page_shows_the_persons_name_over_the_title_and_the_folder() {
+        let js = code(include_str!("../ui/main.js"));
+        // Rust's answer is what the tab keeps and what it shows.
+        assert!(js.contains(
+            "functionnameTab(tab,raw,keep){varseq=(tab.nameSeq=(tab.nameSeq||0)+1);\
+             invoke(\"tab_name\",{raw:String(raw)}).then(function(n){\
+             if(tab.closed||seq!==tab.nameSeq)return;tab.name=n.name;tab.nameShown=n.shown;\
+             drawTab(tab);if(keep)keepTabs();},function(){});}"
+        ));
+        assert_eq!(js.matches("\"tab_name\"").count(), 1);
+        assert_eq!(js.matches("tab.name=").count(), 3);
+        assert_eq!(
+            js.matches("tab.nameShown=").count() - js.matches("tab.nameShown==").count(),
+            1
+        );
+        // The name stands first: in the tab, in its tooltip and for a
+        // screen reader. The program's title and the folder come after it.
+        assert!(js.contains(
+            "varown=tab.nameShown||null;\
+             varname=own||(t?t.text:tab.folderName===undefined?tab.titleEl.textContent:tab.folderName);"
+        ));
+        assert!(js.contains("if(own)where=own+\"\\u00b7\"+where;tab.titleEl.textContent=name;"));
+        assert!(js.contains("tab.tabEl.setAttribute(\"aria-label\",name+state);"));
+        // The folder does not take the name's place when it is drawn again.
+        assert!(js.contains(
+            "tab.folderName=name;if(tab.titleSeq===0&&!tab.nameShown){tab.titleEl.textContent=name;"
+        ));
+        // A change of broadcast mode asks again how the name shows.
+        assert!(js.contains(
+            "if(tab.rawTitle!==undefined)retitle(tab);if(tab.name)nameTab(tab,tab.name,false);"
+        ));
+        // The field: Enter or a click elsewhere takes the name, Escape
+        // leaves it, and the tab's own keys stay in the field. A name that
+        // broadcast mode masks never stands in the field.
+        assert!(js.contains(&format!(
+            "functionrenameTab(tab){{if(tab.closed||tab.nameEl)return;\
+             varbefore=tab.name&&tab.nameShown===tab.name?tab.name:\"\";\
+             varfield=document.createElement(\"input\");field.type=\"text\";\
+             field.className=\"tab-name\";field.maxLength={MAX_NAME_CHARS};field.spellcheck=false;\
+             field.value=before;"
+        )));
+        assert!(js.contains(
+            "varend=function(take){if(tab.nameEl!==field)return;tab.nameEl=null;\
+             if(field.parentNode)field.parentNode.removeChild(field);tab.titleEl.hidden=false;\
+             if(take&&field.value!==before)nameTab(tab,field.value,true);"
+        ));
+        assert!(js.contains(
+            "field.addEventListener(\"keydown\",function(e){if(e.key===\"Enter\")end(true);\
+             elseif(e.key===\"Escape\")end(false);elsereturn;e.preventDefault();e.stopPropagation();});\
+             field.addEventListener(\"blur\",function(){end(true);});"
+        ));
+        assert!(js.contains(
+            "[\"pointerdown\",\"mousedown\",\"click\",\"dblclick\"].forEach(function(name){\
+             field.addEventListener(name,function(e){e.stopPropagation();});});"
+        ));
+        // Only the field's own text becomes a name: no title of a program
+        // and no text of the screen.
+        assert_eq!(js.matches("nameTab(tab,").count(), 5);
+        assert_eq!(js.matches("nameTab(tab,field.value,true)").count(), 1);
+        assert_eq!(js.matches("nameTab(tab,tab.name,false)").count(), 3);
+        // The Stage's page has no part in it.
+        assert!(!include_str!("../ui/stage.js").contains("tab_name"));
+        let css = code(include_str!("../ui/style.css"));
+        assert!(css.contains(".tab.tab-name{flex:11auto;min-width:0;width:100%;height:20px;"));
+        assert!(css.contains(".tab.tab-title[hidden]{display:none;}"));
     }
 }
