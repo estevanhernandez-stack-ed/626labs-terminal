@@ -1,6 +1,6 @@
 [package]
 name = "pipe"
-version = "0.22.0"
+version = "0.23.0"
 description = "The local pipe between the 626 Labs Agent and Terminal 626: frames, messages and the transport for Windows and macOS."
 edition.workspace = true
 license.workspace = true
