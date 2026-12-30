@@ -290,6 +290,10 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
                 if let Some(log) = app.try_state::<Arc<ActivityLog>>() {
                     log.record(&Event::Stopped);
                 }
+                // Quit stays quit: a Terminal that looks for an Agent after
+                // this finds no rendezvous, and launchd starts nothing.
+                #[cfg(target_os = "macos")]
+                pipe::transport::rendezvous_off();
                 app.exit(0);
             }
             TrayAction::Ignore => {}

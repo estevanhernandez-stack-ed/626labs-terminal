@@ -564,10 +564,19 @@ fn a_socket_path_that_does_not_fit_is_refused_and_nothing_is_made() {
     assert_eq!(std::fs::read_dir(&tmp.0).unwrap().count(), 0);
 }
 
+/// The listener of a server on the socket: what every test here binds.
+fn listener(server: &Server) -> &UnixListener {
+    match &server.door {
+        Door::Socket { listener, .. } => listener,
+        #[cfg(target_os = "macos")]
+        Door::Signed(_) => panic!("a test build has no team"),
+    }
+}
+
 /// The server's end of one connection, held open.
 fn connected_pair(tmp: &Tmp) -> (Server, Arc<PipeStream>, PipeStream) {
     let server = Server::bind(&tmp.name(), &this_program()).unwrap();
-    let accept = server.listener.try_clone().unwrap();
+    let accept = listener(&server).try_clone().unwrap();
     let thread = std::thread::spawn(move || {
         let (s, _) = accept.accept().unwrap();
         let stream = PipeStream::new(s, None).unwrap();
@@ -584,7 +593,7 @@ fn connected_pair(tmp: &Tmp) -> (Server, Arc<PipeStream>, PipeStream) {
 
 fn descriptors(server: &Server, client: &PipeStream, accepted: &PipeStream) -> [RawFd; 4] {
     [
-        server.listener.as_raw_fd(),
+        listener(server).as_raw_fd(),
         server._lock.as_raw_fd(),
         client.fd(),
         accepted.fd(),
@@ -847,4 +856,45 @@ fn installed_is_a_bundle_in_one_of_the_two_applications_folders() {
     }
     let own = format!("/Users/someone/Applications/A.app/{helper}");
     assert_eq!(installed_bundle(Path::new(&own), None), None);
+}
+
+#[test]
+fn the_trust_line_names_the_transport() {
+    assert_eq!(trust_line_for(None), "pipe trust: socket (no team)");
+    assert_eq!(
+        trust_line_for(Some("ABCDE12345")),
+        "pipe trust: xpc, team ABCDE12345"
+    );
+    // A test build is given no team, so its line is the socket's.
+    assert_eq!(trust_line(), "pipe trust: socket (no team)");
+    assert_eq!(trust_report(), "pipe trust: socket (no team)");
+}
+
+/// A build with a team must have no path to the socket. Each of the two ways
+/// in asks for the team first and returns from inside that branch.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_build_with_a_team_never_reaches_the_socket() {
+    let code = include_str!("../unix.rs").replace('\r', "");
+    let body = |from: &str| {
+        let at = code.find(from).unwrap_or_else(|| panic!("{from}"));
+        let rest = &code[at..];
+        rest[..rest.find("\n}\n").unwrap()].to_owned()
+    };
+    let bind = body("    pub fn bind(folder: &str, expected_peer: &Path)");
+    let team = bind.find("if let Some(team) = signed::team() {").unwrap();
+    let back = bind.find("return Ok(Server {").unwrap();
+    let socket = bind.find("socket_path(folder)").unwrap();
+    assert!(team < back && back < socket, "{bind}");
+    // Inside the branch, a failure leaves with `?`: there is no way on.
+    assert!(bind[team..socket].contains("signed::listen(folder, team)?"));
+    assert!(!bind[team..socket].contains("listen_at"));
+
+    let connect = body("pub fn connect_client(");
+    let team = connect
+        .find("if let Some(team) = signed::team() {")
+        .unwrap();
+    let back = connect.find("return signed::connect(team)").unwrap();
+    let socket = connect.find("connect_within(").unwrap();
+    assert!(team < back && back < socket, "{connect}");
 }

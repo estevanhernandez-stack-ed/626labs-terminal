@@ -3,8 +3,9 @@
 //! `protocol` is pure and cross-platform: length-prefixed JSON frames and the
 //! message set. `win` is the Windows transport: a named pipe for the current
 //! user only, with a check of the peer's program on both ends. `unix` is the
-//! same over a Unix domain socket. `transport` is the one of this platform,
-//! and the two programs call that name. `tail` is the scrubber and the caps
+//! same over a Unix domain socket. `xpc` is the transport of a signed macOS
+//! build: each end holds the other to a code-signing requirement. `transport`
+//! is the one of this platform, and the two programs call that name. `tail` is the scrubber and the caps
 //! for a recipe's result, shared by both programs.
 
 pub mod protocol;
@@ -14,6 +15,8 @@ pub mod text;
 pub mod unix;
 #[cfg(windows)]
 pub mod win;
+#[cfg(target_os = "macos")]
+pub mod xpc;
 
 #[cfg(unix)]
 pub use unix as transport;

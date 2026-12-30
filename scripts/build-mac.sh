@@ -25,6 +25,13 @@
 # sets SIGN_APP_IDENTITY to the name of a Developer ID Application identity,
 # and SIGN_KEYCHAIN to the keychain that holds it. A release build only.
 #
+# The pipe between the Terminal and the Agent follows the signature. A bundle
+# signed ad hoc has the Unix socket, with its known gap (docs/mac-parity.md).
+# A bundle signed with a certificate has the XPC transport, which holds each
+# program to the certificate's team, and no path to the socket. The team is
+# read from the identity's name and given to the compiler as T626_TEAM_ID.
+# The finished programs are then asked which transport they have.
+#
 # custom-protocol makes Tauri serve the ui/ files that are inside the program
 # (what the Tauri CLI turns on for a production build, and what
 # build-release.ps1 does). Without it the program is the development form.
@@ -69,8 +76,25 @@ version="$(sed -n 's/^version = "\([^"]*\)".*$/\1/p' apps/terminal/Cargo.toml)"
 agent_version="$(sed -n 's/^version = "\([^"]*\)".*$/\1/p' apps/agent/Cargo.toml)"
 [ "$agent_version" = "$version" ] || fail "the Agent is version '$agent_version', the Terminal '$version'."
 
+# Who signs: "-" is ad hoc. The team of a certificate is the last thing in
+# its name: "Developer ID Application: <name> (<team>)".
+identity="${SIGN_APP_IDENTITY:--}"
+team=
+pipe_trust="pipe trust: socket (no team)"
+if [ "$identity" != - ]; then
+  [ "$profile" = release ] || fail "a debug bundle is signed ad hoc: unset SIGN_APP_IDENTITY."
+  [[ "$identity" =~ \(([A-Z0-9]{10})\)$ ]] ||
+    fail "SIGN_APP_IDENTITY does not end in a team, as \"Developer ID Application: <name> (<team>)\" does."
+  team="${BASH_REMATCH[1]}"
+  pipe_trust="pipe trust: xpc, team $team"
+fi
+
 packages=(-p terminal)
 [ "$with_agent" = 0 ] || packages+=(-p agent)
+# The team of this signature and no other: a value left in the environment
+# never reaches an ad hoc build.
+unset T626_TEAM_ID
+[ -z "$team" ] || export T626_TEAM_ID="$team"
 cargo build --locked ${flags[@]+"${flags[@]}"} "${packages[@]}" --features tauri/custom-protocol
 
 target="${CARGO_TARGET_DIR:-target}"
@@ -121,12 +145,10 @@ if [ "$with_agent" = 1 ]; then
   make_icon apps/agent/icons/icon.png "$helper/Contents/Resources/agent.icns"
 fi
 
-# Who signs: "-" is ad hoc. A certificate also gets Apple's time stamp, which
-# the notary service asks for.
-identity="${SIGN_APP_IDENTITY:--}"
+# A certificate also gets Apple's time stamp, which the notary service asks
+# for.
 sign_args=(--force --sign "$identity" --options runtime)
 if [ "$identity" != - ]; then
-  [ "$profile" = release ] || fail "a debug bundle is signed ad hoc: unset SIGN_APP_IDENTITY."
   sign_args+=(--timestamp)
   [ -z "${SIGN_KEYCHAIN:-}" ] || sign_args+=(--keychain "$SIGN_KEYCHAIN")
 fi
@@ -141,6 +163,20 @@ codesign "${sign_args[@]}" \
   --entitlements packaging/mac/terminal.entitlements "$app"
 
 # The checks of the finished bundle. CI runs this script, so they run there.
+
+# Each program says which transport its pipe has. It must be the one that
+# goes with this signature: the socket never ships under a certificate.
+says_trust() {
+  local said
+  said="$("$1" --pipe-trust </dev/null 2>/dev/null)" || fail "$1 did not answer --pipe-trust."
+  # The first line names the transport. A signed build adds its two rules.
+  said="${said%%$'\n'*}"
+  [ "$said" = "$pipe_trust" ] || fail "$1 says '$said', not '$pipe_trust'."
+}
+says_trust "$app/Contents/MacOS/terminal"
+[ "$with_agent" = 0 ] || says_trust "$helper/Contents/MacOS/agent"
+echo "build-mac: $pipe_trust"
+
 plist="$app/Contents/Info.plist"
 plutil -lint "$plist"
 

@@ -2,6 +2,20 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    // Two starts that are not the app, and that must never install an update:
+    // launchd starts this program as the rendezvous of the pipe in a signed
+    // build, and the build scripts ask which transport the build has.
+    #[cfg(target_os = "macos")]
+    match std::env::args().nth(1).as_deref() {
+        Some(pipe::transport::RENDEZVOUS_ARG) => {
+            std::process::exit(pipe::transport::rendezvous_main())
+        }
+        Some(pipe::transport::TRUST_ARG) => {
+            println!("{}", pipe::transport::trust_report());
+            return;
+        }
+        _ => {}
+    }
     // Velopack runs its install, update and uninstall hooks first and exits
     // when the process was started for one. It must run before anything else.
     // It also installs a downloaded update, but not at a helper's start: an

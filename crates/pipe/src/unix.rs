@@ -2,6 +2,12 @@
 //! current user can reach, with a check of the program on the other end. It
 //! has the shape of `win.rs`, and each rule there has its form here.
 //!
+//! A macOS build that carries a signing identity does not use the socket. Its
+//! [`Server`] and [`connect_client`] go to the XPC transport (`signed.rs`,
+//! `xpc.rs`), which holds each program to its signature, and nothing below
+//! about the socket's peer applies to it. The socket is the transport of a
+//! build with no team: a developer's build, the tests and the smoke runs.
+//!
 //! Where: `pipe.sock` in the Agent home (`~/.626labs/agent`), with
 //! `pipe.lock` beside it. What Windows calls the pipe name is that folder.
 //! Every function takes it as an argument; `pipe_name` alone reads `HOME`.
@@ -575,28 +581,58 @@ impl Drop for Slot {
 /// One end of the pipe. Reads and writes may run on different threads. As on
 /// Windows, a read can have a time limit and a write has none.
 pub struct PipeStream {
-    socket: UnixStream,
+    link: Link,
     /// The server's place, freed after the socket above is closed.
     _slot: Option<Slot>,
+}
+
+/// What a stream runs on.
+enum Link {
+    Socket(UnixStream),
+    /// The stream of a signed build, which keeps its own place.
+    #[cfg(target_os = "macos")]
+    Signed(Arc<crate::xpc::Stream>),
 }
 
 impl PipeStream {
     fn new(socket: UnixStream, slot: Option<Slot>) -> io::Result<Self> {
         no_sigpipe(&socket)?;
         Ok(Self {
-            socket,
+            link: Link::Socket(socket),
             _slot: slot,
         })
     }
 
+    #[cfg(target_os = "macos")]
+    fn signed(stream: Arc<crate::xpc::Stream>) -> Self {
+        Self {
+            link: Link::Signed(stream),
+            _slot: None,
+        }
+    }
+
+    /// The socket, for the look at its peer. A signed stream has none, and
+    /// the number it gives makes every such look refuse.
     fn fd(&self) -> RawFd {
-        self.socket.as_raw_fd()
+        match &self.link {
+            Link::Socket(socket) => socket.as_raw_fd(),
+            #[cfg(target_os = "macos")]
+            Link::Signed(_) => -1,
+        }
     }
 
     fn limit_reads(&self, t: Option<Duration>) -> io::Result<()> {
-        // The system takes no zero time.
-        self.socket
-            .set_read_timeout(t.map(|d| d.max(Duration::from_millis(1))))
+        match &self.link {
+            // The system takes no zero time.
+            Link::Socket(socket) => {
+                socket.set_read_timeout(t.map(|d| d.max(Duration::from_millis(1))))
+            }
+            #[cfg(target_os = "macos")]
+            Link::Signed(stream) => {
+                stream.set_read_timeout(t);
+                Ok(())
+            }
+        }
     }
 
     /// `None` waits for ever.
@@ -606,7 +642,12 @@ impl PipeStream {
     }
 
     fn read_some(&self, buf: &mut [u8]) -> io::Result<usize> {
-        match (&self.socket).read(buf) {
+        let socket = match &self.link {
+            Link::Socket(socket) => socket,
+            #[cfg(target_os = "macos")]
+            Link::Signed(stream) => return (&**stream).read(buf),
+        };
+        match (&*socket).read(buf) {
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => Err(io::ErrorKind::TimedOut.into()),
             Err(e) if e.kind() == io::ErrorKind::ConnectionReset => Ok(0),
             other => other,
@@ -614,7 +655,11 @@ impl PipeStream {
     }
 
     fn write_some(&self, buf: &[u8]) -> io::Result<usize> {
-        (&self.socket).write(buf)
+        match &self.link {
+            Link::Socket(socket) => (&*socket).write(buf),
+            #[cfg(target_os = "macos")]
+            Link::Signed(stream) => (&**stream).write(buf),
+        }
     }
 }
 
@@ -656,21 +701,44 @@ pub type OnConnected = Arc<dyn Fn(Arc<PipeStream>) + Send + Sync>;
 pub type OnRefused = Arc<dyn Fn(&'static str) + Send + Sync>;
 
 pub struct Server {
-    listener: UnixListener,
-    socket: PathBuf,
-    /// The device and file number of the socket this server made.
-    made: (u64, u64),
+    door: Door,
     /// Held for the server's life: closing it releases the lock.
     _lock: File,
-    expected_peer: PathBuf,
     hello_wait: Duration,
+}
+
+/// What a server listens on.
+enum Door {
+    Socket {
+        listener: UnixListener,
+        socket: PathBuf,
+        /// The device and file number of the socket this server made.
+        made: (u64, u64),
+        expected_peer: PathBuf,
+    },
+    /// The listener of a signed build. It makes no socket.
+    #[cfg(target_os = "macos")]
+    Signed(crate::xpc::Listener),
 }
 
 impl Server {
     /// Takes the folder's lock and listens. Fails when another server holds
     /// the lock, so a second server is never silent.
+    ///
+    /// In a signed build the peer is named by its signature, and
+    /// `expected_peer` is not looked at. The lock is the same.
     pub fn bind(folder: &str, expected_peer: &Path) -> io::Result<Server> {
         let folder = Path::new(folder);
+        #[cfg(target_os = "macos")]
+        if let Some(team) = signed::team() {
+            make_home(folder)?;
+            let lock = take_lock(folder)?;
+            return Ok(Server {
+                door: Door::Signed(signed::listen(folder, team)?),
+                _lock: lock,
+                hello_wait: HELLO_WAIT,
+            });
+        }
         // First, so a path that cannot work makes nothing.
         let socket = socket_path(folder)?;
         make_home(folder)?;
@@ -679,11 +747,13 @@ impl Server {
         let listener = listen_at(&socket)?;
         let meta = std::fs::symlink_metadata(&socket)?;
         Ok(Server {
-            listener,
-            socket,
-            made: (meta.dev(), meta.ino()),
+            door: Door::Socket {
+                listener,
+                socket,
+                made: (meta.dev(), meta.ino()),
+                expected_peer: expected_peer.to_owned(),
+            },
             _lock: lock,
-            expected_peer: expected_peer.to_owned(),
             hello_wait: HELLO_WAIT,
         })
     }
@@ -692,9 +762,22 @@ impl Server {
     /// a background thread. A client over the limit is closed with no word,
     /// as Windows refuses it with a busy pipe and no log line.
     pub fn serve(self, on_connected: OnConnected, on_refused: OnRefused) {
+        let (listener, expected_peer) = match &self.door {
+            Door::Socket {
+                listener,
+                expected_peer,
+                ..
+            } => (listener, expected_peer),
+            #[cfg(target_os = "macos")]
+            Door::Signed(listener) => {
+                let ok: crate::xpc::OnConnected =
+                    Arc::new(move |stream| on_connected(Arc::new(PipeStream::signed(stream))));
+                return listener.serve(ok, on_refused);
+            }
+        };
         let clients = Arc::new(AtomicUsize::new(0));
         loop {
-            let Ok((socket, _)) = self.listener.accept() else {
+            let Ok((socket, _)) = listener.accept() else {
                 std::thread::sleep(Duration::from_secs(1));
                 continue;
             };
@@ -704,7 +787,7 @@ impl Server {
             let Ok(stream) = PipeStream::new(socket, Some(slot)) else {
                 continue;
             };
-            let expected = self.expected_peer.clone();
+            let expected = expected_peer.clone();
             let wait = self.hello_wait;
             let (ok, refused) = (Arc::clone(&on_connected), Arc::clone(&on_refused));
             std::thread::spawn(move || serve_client(stream, &expected, wait, ok, refused));
@@ -714,11 +797,16 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
+        let (socket, made) = match &self.door {
+            Door::Socket { socket, made, .. } => (socket, made),
+            #[cfg(target_os = "macos")]
+            Door::Signed(_) => return,
+        };
         // Only the socket this server made. The lock is still held here.
-        let ours = std::fs::symlink_metadata(&self.socket)
-            .is_ok_and(|m| (m.dev(), m.ino()) == self.made && m.file_type().is_socket());
+        let ours = std::fs::symlink_metadata(socket)
+            .is_ok_and(|m| (m.dev(), m.ino()) == *made && m.file_type().is_socket());
         if ours {
-            let _ = std::fs::remove_file(&self.socket);
+            let _ = std::fs::remove_file(socket);
         }
     }
 }
@@ -759,8 +847,79 @@ fn serve_client(
 /// Connects to the server, checks that `expected_server` is the program on the
 /// other end, then says hello and waits up to 5 s for the welcome. Nothing is
 /// made when the folder or the socket is missing: there is no Agent.
+///
+/// In a signed build the server is found at the rendezvous and named by its
+/// signature. The two arguments are not looked at.
 pub fn connect_client(folder: &str, expected_server: &Path) -> Result<Arc<PipeStream>, PipeError> {
+    #[cfg(target_os = "macos")]
+    if let Some(team) = signed::team() {
+        return signed::connect(team).map(|stream| Arc::new(PipeStream::signed(stream)));
+    }
     connect_within(folder, expected_server, HELLO_WAIT)
+}
+
+// ---- A signed build (macOS).
+
+#[cfg(target_os = "macos")]
+mod signed;
+
+/// The argument that starts the Agent's program as the rendezvous.
+#[cfg(target_os = "macos")]
+pub use signed::RENDEZVOUS_ARG;
+
+/// The argument that makes a program print [`trust_report`] and end.
+pub const TRUST_ARG: &str = "--pipe-trust";
+
+/// The line for a build with `team`, or with none.
+fn trust_line_for(team: Option<&str>) -> String {
+    match team {
+        Some(team) => format!("pipe trust: xpc, team {team}"),
+        None => "pipe trust: socket (no team)".to_owned(),
+    }
+}
+
+/// One line that says which transport this build has. The build and release
+/// scripts read it, so a release cannot go out with the socket.
+pub fn trust_line() -> String {
+    #[cfg(target_os = "macos")]
+    let team = signed::team();
+    #[cfg(not(target_os = "macos"))]
+    let team = None;
+    trust_line_for(team)
+}
+
+/// What a program prints for [`TRUST_ARG`]: [`trust_line`], and in a build
+/// with a team two more lines, `agent ` and `terminal ` each with the
+/// requirement text that the pipe holds that program to.
+pub fn trust_report() -> String {
+    #[cfg(target_os = "macos")]
+    if let Some((agent, terminal)) = signed::team().and_then(signed::requirements) {
+        return format!("{}\nagent {agent}\nterminal {terminal}", trust_line());
+    }
+    trust_line()
+}
+
+/// The rendezvous: what the Agent's program does when launchd starts it with
+/// [`RENDEZVOUS_ARG`]. Gives the exit code. A build with no team has no
+/// rendezvous and ends at once.
+#[cfg(target_os = "macos")]
+pub fn rendezvous_main() -> i32 {
+    match signed::team().map(signed::rendezvous) {
+        Some(Ok(())) | None => 0,
+        Some(Err(_)) => 1,
+    }
+}
+
+/// Takes the rendezvous job off: the Agent calls it when a person quits it,
+/// so a Terminal that then looks for an Agent starts nothing. A build with no
+/// team has no job, and this does nothing.
+#[cfg(target_os = "macos")]
+pub fn rendezvous_off() {
+    if signed::team().is_some() {
+        if let Ok(folder) = pipe_name() {
+            let _ = signed::off(Path::new(&folder));
+        }
+    }
 }
 
 fn connect_within(
