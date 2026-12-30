@@ -11,7 +11,10 @@
 //! installed one, a build from source) has its own file, and one copy never
 //! points the other's tabs at itself. A person gives the file to Claude Code
 //! by hand (`claude --settings $env:LABS_STAGE_SETTINGS`); no code starts
-//! `claude`.
+//! `claude`. In a plain PowerShell tab opened on air the person can type
+//! `claude` alone: the tab's init adds the flag and the file to the command
+//! line that the person starts (`shell_report.ps1`), also with `--continue`
+//! and `--resume`.
 
 use crate::broadcast::stage_dir;
 use serde::Serialize;
