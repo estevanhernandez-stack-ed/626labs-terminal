@@ -6,6 +6,7 @@
 //! - `stream` is the filter over a tab's output, chunk by chunk.
 //! - `file` is `broadcast.json`: the stored switch and the aliases.
 //! - `cast` is the names of the Stage's roles, from the same file.
+//! - `standby` is the person's Stand by for the Stage, from the same file.
 //! - `pack` is the person's pictures for the Stage, in a folder beside it.
 //! - `tally` is `stage\state.json`: what the tab in front does, on air.
 //! - `stage_dir` is the `stage` folder, for the tally file and the stage hook.
@@ -26,6 +27,7 @@ pub mod pack;
 #[cfg(test)]
 mod replay;
 pub mod stage_dir;
+pub mod standby;
 pub mod stream;
 pub mod tally;
 
@@ -49,6 +51,8 @@ pub struct View {
     pub cast: cast::Cast,
     /// The names of the person's picture pack: no path and no bytes.
     pub pictures: Vec<String>,
+    /// Stand by as the person set it for the Stage.
+    pub standby: standby::Standby,
 }
 
 #[derive(Default)]
@@ -59,6 +63,9 @@ struct Inner {
     /// The file has a `cast` that could not be used.
     cast_bad: AtomicBool,
     pictures: RwLock<Vec<String>>,
+    standby: RwLock<standby::Standby>,
+    /// The file has a `standby` that could not be used.
+    standby_bad: AtomicBool,
 }
 
 /// The switch and the alias list, shared by the window and every reader.
@@ -115,6 +122,31 @@ impl Broadcast {
         }
     }
 
+    /// Stand by as the file set it at the last load or toggle.
+    pub fn standby(&self) -> standby::Standby {
+        match self.inner.standby.read() {
+            Ok(s) => s.clone(),
+            Err(p) => p.into_inner().clone(),
+        }
+    }
+
+    /// Takes Stand by of a file that was read. A `standby` of a wrong shape
+    /// sets nothing, and the next toggle to on says so.
+    fn set_standby(&self, loaded: &file::Loaded) {
+        let read = match loaded {
+            file::Loaded::Good { fields, .. } => standby::read(fields),
+            _ => Some(standby::Standby::default()),
+        };
+        self.inner
+            .standby_bad
+            .store(read.is_none(), Ordering::SeqCst);
+        let new = read.unwrap_or_default();
+        match self.inner.standby.write() {
+            Ok(mut s) => *s = new,
+            Err(p) => *p.into_inner() = new,
+        }
+    }
+
     /// The names of the picture pack, as the folder gave them at the last
     /// load or toggle.
     pub fn pictures(&self) -> Vec<String> {
@@ -148,6 +180,7 @@ impl Broadcast {
         let loaded = profile.map_or(file::Loaded::Missing, file::read);
         self.set_aliases(Aliases::new(loaded.aliases()));
         self.set_cast(&loaded);
+        self.set_standby(&loaded);
         self.set_pictures(profile);
         self.set_on(loaded.on());
     }
@@ -160,6 +193,7 @@ impl Broadcast {
         if let file::Loaded::Good { .. } = loaded {
             self.set_aliases(Aliases::new(loaded.aliases()));
             self.set_cast(&loaded);
+            self.set_standby(&loaded);
         }
         // The pack is its own folder: a broken file does not hide it.
         self.set_pictures(profile);
@@ -169,16 +203,19 @@ impl Broadcast {
             None => Err(file::NotSaved::Write),
         };
         // A choice that was not saved comes first. Then, going on air, the
-        // names that could not be used.
+        // names that could not be used, and then Stand by.
         let unnamed = on && self.inner.cast_bad.load(Ordering::SeqCst);
+        let unset = on && self.inner.standby_bad.load(Ordering::SeqCst);
         View {
             on,
             notice: saved
                 .err()
                 .map(|e| e.message().to_owned())
-                .or_else(|| unnamed.then(|| cast::NOT_USED.to_owned())),
+                .or_else(|| unnamed.then(|| cast::NOT_USED.to_owned()))
+                .or_else(|| unset.then(|| standby::NOT_USED.to_owned())),
             cast: self.cast(),
             pictures: self.pictures(),
+            standby: self.standby(),
         }
     }
 
@@ -188,6 +225,7 @@ impl Broadcast {
             notice: None,
             cast: self.cast(),
             pictures: self.pictures(),
+            standby: self.standby(),
         }
     }
 
@@ -481,6 +519,7 @@ mod tests {
                 notice: None,
                 cast: cast::Cast::default(),
                 pictures: Vec::new(),
+                standby: standby::Standby::default(),
             }
         );
         // A new window reads it back.
@@ -560,6 +599,85 @@ mod tests {
         let none = Broadcast::default();
         none.load(Some(&profile));
         assert_eq!(none.switch(Some(&profile), true).notice, None);
+        let _ = std::fs::remove_dir_all(&profile);
+    }
+
+    #[test]
+    fn stand_by_comes_from_the_person_s_file() {
+        let profile =
+            std::env::temp_dir().join(format!("626-broadcast-standby-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&profile);
+        let folder = file::path_in(&profile);
+        std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+        let put = |text: &str| std::fs::write(&folder, text.as_bytes()).unwrap();
+        let some = |text: &str| Some(text.to_owned());
+        let nothing = standby::Standby::default();
+        put(
+            r#"{"on": false, "aliases": [{"name": "secretname"}], "standby": {"title": "The Late Hatch", "picture": "standby"}}"#,
+        );
+        let mode = Broadcast::default();
+        mode.load(Some(&profile));
+        // A window reads it at its start, on air or not.
+        assert_eq!(mode.view().standby.title, some("The Late Hatch"));
+        assert_eq!(mode.view().standby.picture, some("standby"));
+        assert_eq!(mode.view().standby.words, None);
+        assert_eq!(mode.view().notice, None);
+        // The file is read again at a toggle, and the toggle keeps `standby`.
+        put(r#"{"on": false, "standby": {"words": "Back soon"}}"#);
+        let v = mode.switch(Some(&profile), true);
+        assert_eq!(v.standby.words, some("Back soon"));
+        assert_eq!(v.standby.title, None);
+        assert_eq!(v.notice, None);
+        let kept: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&folder).unwrap()).unwrap();
+        assert_eq!(kept["standby"]["words"], "Back soon");
+        assert_eq!(kept["on"], true);
+        // A wrong entry: nothing of it is used, and the window says so when
+        // the mode goes on, not when it goes off. The aliases still count.
+        put(
+            r#"{"on": true, "aliases": [{"name": "secretname"}], "standby": {"title": "Good", "words": "see example.com"}}"#,
+        );
+        let off = mode.switch(Some(&profile), false);
+        assert_eq!(off.standby, nothing);
+        assert_eq!(off.notice, None);
+        let on = mode.switch(Some(&profile), true);
+        assert_eq!(on.standby, nothing);
+        assert_eq!(on.notice.as_deref(), Some(standby::NOT_USED));
+        assert!(!mode.display("ask secretname now").contains("secretname"));
+        assert_eq!(mode.view().notice, None);
+        // With a wrong cast too, the window names the cast: one notice.
+        put(r#"{"on": true, "cast": {"host": ["<b>"]}, "standby": {"words": "<b>"}}"#);
+        let both = mode.switch(Some(&profile), true);
+        assert_eq!(both.notice.as_deref(), Some(cast::NOT_USED));
+        assert_eq!(both.standby, nothing);
+        // A wrong Stand by does not cost the person the names, and a wrong
+        // cast does not cost Stand by.
+        put(r#"{"on": true, "cast": {"host": ["Howie"]}, "standby": {"words": "<b>"}}"#);
+        let v = mode.switch(Some(&profile), true);
+        assert_eq!(v.cast.host, vec!["Howie".to_owned()]);
+        assert_eq!(v.notice.as_deref(), Some(standby::NOT_USED));
+        put(r#"{"on": true, "cast": {"host": ["<b>"]}, "standby": {"words": "Back soon"}}"#);
+        let v = mode.switch(Some(&profile), true);
+        assert_eq!(v.standby.words, some("Back soon"));
+        assert_eq!(v.notice.as_deref(), Some(cast::NOT_USED));
+        // A broken file at a toggle keeps Stand by of the last good read.
+        put("{ broken");
+        let v = mode.switch(Some(&profile), true);
+        assert_eq!(v.standby.words, some("Back soon"));
+        assert_eq!(v.notice.as_deref(), Some(file::NotSaved::Broken.message()));
+        // A start with a broken or missing file sets nothing, and no file
+        // is not a wrong entry.
+        let fresh = Broadcast::default();
+        fresh.load(Some(&profile));
+        assert_eq!(fresh.view().standby, nothing);
+        std::fs::remove_file(&folder).unwrap();
+        let none = Broadcast::default();
+        none.load(Some(&profile));
+        assert_eq!(none.switch(Some(&profile), true).notice, None);
+        // The page gets the entry under one name, with only what is set.
+        put(r#"{"on": true, "standby": {"picture": "title-card"}}"#);
+        let v = serde_json::to_value(mode.switch(Some(&profile), true)).unwrap();
+        assert_eq!(v["standby"], serde_json::json!({"picture": "title-card"}));
         let _ = std::fs::remove_dir_all(&profile);
     }
 

@@ -181,6 +181,7 @@ html.frame-large .g-max::before { content: ""; position: absolute; left: 2px; to
 .stage.up { visibility: visible; opacity: 1; transition: opacity 600ms ease, background-color 600ms ease; }
 .stage.aside { background-color: transparent; }
 .stage.aside .stage-cards, .stage.aside .stage-rail, .stage.aside .stage-idle { opacity: 0; }
+.stage.aside .stage-still { opacity: 0; }
 .stage-cards { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; justify-content: flex-end; gap: 12px; transition: opacity 600ms ease; }
 .stage-card { position: relative; flex: 0 0 auto; display: flex; flex-direction: column; overflow: hidden; padding: 12px 20px 14px 28px; --card: #101f33; background: var(--card); border: 3px solid #22364d; border-radius: 12px; color: #7f8ea3; font-size: 20px; line-height: 1.3; font-weight: 500; transition: color 700ms ease, background-color 700ms ease, border-color 700ms ease; animation: stage-in 700ms ease backwards; }
 .stage-card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 8px; background: var(--fg-3); }
@@ -309,6 +310,17 @@ html.frame-large .g-max::before { content: ""; position: absolute; left: 2px; to
 .stage.idle .stage-idle { display: flex; }
 .stage-plates { flex: 0 0 auto; display: flex; align-items: flex-start; justify-content: center; gap: 44px; max-width: 100%; --plate: 168px; }
 .stage-plates:empty { display: none; }
+.stage-idle-title { flex: 0 0 auto; max-width: 100%; font-size: 40px; font-weight: 700; line-height: 1.15; letter-spacing: 0.06em; text-transform: uppercase; text-align: center; color: var(--fg-1); }
+.stage-idle-title:empty { display: none; }
+.stage.titled .stage-idle { gap: 18px; }
+.stage.titled .stage-idle-word, .stage-idle-word.wordy { font-size: 30px; line-height: 1.2; text-align: center; }
+.stage.titled .stage-plates.n1, .stage.titled .stage-plates.n2 { --plate: 132px; }
+.stage-still { position: absolute; inset: 0; display: flex; flex-direction: column; background-color: var(--veil); opacity: 0; transition: opacity 900ms ease; }
+.stage-still.on { opacity: 1; }
+.stage-still-pic { flex: 1 1 0; min-height: 0; width: 100%; object-fit: contain; }
+.stage-still-bar { flex: 0 0 auto; height: 5px; background: linear-gradient(90deg, var(--cyan), var(--magenta), var(--cyan)); background-size: 200% 100%; animation: stage-sweep 9000ms linear infinite; }
+.stage-still-words { flex: 0 0 auto; padding: 12px 28px 14px; font-size: 26px; font-weight: 700; line-height: 1.2; letter-spacing: 0.06em; text-transform: uppercase; text-align: center; color: var(--fg-1); }
+.stage-still-words:empty { display: none; }
 .stage-plates.n3 { gap: 28px; --plate: 132px; }
 .stage-plates.n4 { gap: 20px; --plate: 108px; }
 .stage-plate { flex: 0 1 auto; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 14px; --role: #7f8ea3; }
@@ -327,7 +339,7 @@ html.frame-large .g-max::before { content: ""; position: absolute; left: 2px; to
 .stage-plate.faced:nth-child(even) .stage-plate-mark { animation-delay: -3500ms; }
 .stage-plate-face { display: block; width: 100%; height: 100%; }
 .stage-plate-name { max-width: 100%; padding: 4px 16px 6px; border-radius: 8px; background: var(--role); color: var(--bg-0); font-size: 26px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-@media (prefers-reduced-motion: reduce) { .stage-plate.faced .stage-plate-mark { animation: none; } .stage-idle-word::after { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .stage-plate.faced .stage-plate-mark { animation: none; } .stage-idle-word::after { animation: none; } .stage-still-bar { animation: none; } }
 @media (max-height: 560px) { .stage-idle { gap: 14px; } .stage-plates { --plate: 112px; } .stage-plates.n3, .stage-plates.n4 { --plate: 92px; } .stage-plate { gap: 8px; } }
 @media (max-width: 560px) { .stage-plates, .stage-plates.n3, .stage-plates.n4 { gap: 16px; --plate: 112px; } .stage-plates.n3, .stage-plates.n4 { --plate: 72px; } }
 /* The state frame: a line around the Stage and one large word, in the
