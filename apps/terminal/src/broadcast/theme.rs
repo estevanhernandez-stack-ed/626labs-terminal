@@ -33,12 +33,19 @@
 //!
 //! - The words stand out from the ground and from both cards by
 //!   [`TEXT_MIN`] to 1.
-//! - The softer words stand out from the ground and the card by
-//!   [`SOFT_MIN`] to 1. The Terminal makes them from the words and the
-//!   card, with less of the card when the words are not bright.
 //! - Each accent, the second voice's colour and the Driver's colour (a
 //!   theme does not set that one) stand out from the ground and from both
-//!   cards by [`MARK_MIN`] to 1. So does the ink on every name plate.
+//!   cards by [`MARK_MIN`] to 1.
+//!
+//! Two more rules hold for every theme that passes, because the Terminal
+//! makes these colours itself:
+//!
+//! - The softer words stand out from the ground and the card by
+//!   [`SOFT_MIN`] to 1. They are the words with some of the card's colour:
+//!   less of it when the words are not bright or the ground is not dark.
+//! - The ink on a name plate stands out from every plate by [`MARK_MIN`]
+//!   to 1. It is the ground or the words, and every plate's colour stands
+//!   out from the ground.
 //!
 //! The Driver's colour is light and fixed, and it is the colour of work
 //! that is done. So the ground and the cards of a theme are dark: a light
@@ -237,23 +244,24 @@ pub fn look(given: &Given, work_text: Option<u8>) -> Option<Look> {
         CARD_NOW
     };
     // The softest words: as much of the card as leaves them readable. With
-    // none of the card they are the words, which the check below covers.
+    // none of the card they are the words, which stand out more than that.
     let part = |hundredths: u8| f64::from(hundredths) / 100.0;
+    let soft_ok = |soft: Rgb| [ground, card].iter().all(|b| soft.contrast(*b) >= SOFT_MIN);
     let in_soft = (0..=IN_SOFT)
         .rev()
         .step_by(SOFT_STEP)
-        .find(|n| {
-            let soft = text.mix(card, part(*n));
-            [ground, card].iter().all(|b| soft.contrast(*b) >= SOFT_MIN)
-        })
+        .find(|n| soft_ok(text.mix(card, part(*n))))
         .unwrap_or(0);
-    let soft = if made {
-        text.mix(card, part(in_soft))
-    } else {
+    // The Stage's own softer words stay while they can be read.
+    let own_soft = !made && soft_ok(SOFT);
+    let soft = if own_soft {
         SOFT
+    } else {
+        text.mix(card, part(in_soft))
     };
     // The ink on a name plate: the ground or the words, whichever stands
-    // out more from the plate that shows it least.
+    // out more from the plate that shows it least. Every plate's colour
+    // stands out from the ground, so one of the two always does.
     let plates = [accent, accent2, voice2, DRIVER, soft];
     let least = |ink: Rgb| {
         plates
@@ -269,11 +277,9 @@ pub fn look(given: &Given, work_text: Option<u8>) -> Option<Look> {
     let behind = [ground, card, card_now];
     let marks = [accent, accent2, voice2, DRIVER];
     let readable = behind.iter().all(|b| text.contrast(*b) >= TEXT_MIN)
-        && [ground, card].iter().all(|b| soft.contrast(*b) >= SOFT_MIN)
         && marks
             .iter()
-            .all(|m| behind.iter().all(|b| m.contrast(*b) >= MARK_MIN))
-        && least(on) >= MARK_MIN;
+            .all(|m| behind.iter().all(|b| m.contrast(*b) >= MARK_MIN));
     if !readable {
         return None;
     }
@@ -288,6 +294,8 @@ pub fn look(given: &Given, work_text: Option<u8>) -> Option<Look> {
         out.card_now = Some(card_now.hex());
         out.line = Some(card.mix(text, IN_LINE).hex());
         out.line_now = Some(card.mix(text, IN_LINE_NOW).hex());
+    }
+    if !own_soft {
         out.also = Some(text.mix(card, part(IN_ALSO.min(in_soft))).hex());
         out.mid = Some(text.mix(card, part(IN_MID.min(in_soft))).hex());
         out.soft = Some(soft.hex());
@@ -479,12 +487,40 @@ mod tests {
             serde_json::to_string(&ground).unwrap(),
             "{\"ground\":\"#14101c\",\"on\":\"#14101c\"}"
         );
-        // A card alone: its other colours are made with the Stage's words.
+        // A ground that the Stage's own softer words do not stand out from:
+        // they are made again, lighter, and the cards stay the Stage's own.
+        let grey = theme("{\"ground\": \"#3a3a3a\"}").expect("a good theme");
+        assert_eq!(
+            serde_json::to_string(&grey).unwrap(),
+            "{\"ground\":\"#3a3a3a\",\"also\":\"#caced2\",\"mid\":\"#a9aeb6\",\
+             \"soft\":\"#9fa5ad\",\"on\":\"#3a3a3a\"}"
+        );
+        assert!(SOFT.contrast(rgb("#3a3a3a")) < SOFT_MIN);
+        // Lighter still: the three softer colours are one, and never softer
+        // than the softest.
+        let pale =
+            theme("{\"ground\": \"#555555\", \"accent2\": \"#ffd166\"}").expect("a good theme");
+        assert_eq!(
+            serde_json::to_string(&pale).unwrap(),
+            "{\"ground\":\"#555555\",\"also\":\"#cfd2d6\",\"mid\":\"#cfd2d6\",\
+             \"soft\":\"#cfd2d6\",\"accent2\":\"#ffd166\",\"on\":\"#555555\"}"
+        );
+        // A card alone, and the words alone: the other colours of a card
+        // and the softer words are made with the Stage's own for the rest.
         let card = theme("{\"card\": \"#000000\"}").expect("a good theme");
-        assert_eq!(card.card_now.as_deref(), Some("#0f0f0f"));
-        assert_eq!(card.soft.as_deref(), Some("#858585"));
-        assert_eq!(card.text, None);
-        assert_eq!(card.ground, None);
+        assert_eq!(
+            serde_json::to_string(&card).unwrap(),
+            "{\"card\":\"#000000\",\"cardNow\":\"#0f0f0f\",\"line\":\"#242424\",\
+             \"lineNow\":\"#383838\",\"also\":\"#c7c7c7\",\"mid\":\"#a3a3a3\",\
+             \"soft\":\"#858585\",\"on\":\"#091023\"}"
+        );
+        let words = theme("{\"text\": \"#fff6e8\"}").expect("a good theme");
+        assert_eq!(
+            serde_json::to_string(&words).unwrap(),
+            "{\"cardNow\":\"#1e2c3e\",\"line\":\"#313d4c\",\"lineNow\":\"#454e5b\",\
+             \"text\":\"#fff6e8\",\"also\":\"#cac7c0\",\"mid\":\"#a9a9a7\",\
+             \"soft\":\"#8c8f91\",\"on\":\"#091023\"}"
+        );
         // The Stage's own colours, given as a theme, pass the check.
         let own = theme(
             "{\"ground\": \"#091023\", \"card\": \"#101f33\", \"text\": \"#ffffff\", \
@@ -519,18 +555,27 @@ mod tests {
                 "a second voice like the ground",
                 "{\"voice2\": \"#0b1226\"}",
             ),
-            // The Driver's colour and the second voice's are light: they
-            // do not show on a light ground.
+            // It stands out from the ground and an older card, and not
+            // from the newest card.
+            (
+                "a second voice that the newest card hides",
+                "{\"voice2\": \"#6b6b6b\"}",
+            ),
+            // The Driver's colour is light: it does not show on a light
+            // ground, with the Stage's accents or with accents that fit.
             (
                 "a light ground",
                 "{\"ground\": \"#ffffff\", \"card\": \"#f0f0f0\", \"text\": \"#000000\"}",
             ),
             (
+                "a light Stage with accents that fit it",
+                "{\"ground\": \"#ffffff\", \"card\": \"#f0f0f0\", \"text\": \"#000000\", \
+                 \"accent\": \"#2563eb\", \"accent2\": \"#be185d\", \"voice2\": \"#7c3aed\"}",
+            ),
+            (
                 "a ground like the Driver's colour",
                 "{\"ground\": \"#2ee6c9\"}",
             ),
-            // Mid grey accents: no ink shows on both of them and on the
-            // light plates.
             (
                 "words just under 7 to 1",
                 "{\"ground\": \"#000000\", \"card\": \"#000000\", \"text\": \"#959595\"}",
@@ -609,6 +654,112 @@ mod tests {
         }
     }
 
+    /// The colour that shows for a part: the look's, or the Stage's own.
+    fn shown(part: &Option<String>, own: Rgb) -> Rgb {
+        part.as_deref().map_or(own, rgb)
+    }
+
+    #[test]
+    fn every_look_that_passes_can_be_read_from_what_the_page_gets() {
+        let tones = [
+            "#000000", "#091023", "#14101c", "#1b2430", "#3a3a3a", "#555555", "#6b6b6b", "#959595",
+            "#c0c0c0", "#ffffff", "#ffb000", "#2ee6c9", "#7dffb2", "#f22f89",
+        ];
+        let some = |text: &str| Some(rgb(text));
+        let mut themes = vec![Given::default()];
+        for a in tones {
+            themes.push(Given {
+                ground: some(a),
+                ..Given::default()
+            });
+            themes.push(Given {
+                card: some(a),
+                ..Given::default()
+            });
+            themes.push(Given {
+                text: some(a),
+                ..Given::default()
+            });
+            themes.push(Given {
+                accent: some(a),
+                ..Given::default()
+            });
+            themes.push(Given {
+                voice2: some(a),
+                ..Given::default()
+            });
+            for b in tones {
+                themes.push(Given {
+                    ground: some(a),
+                    accent2: some(b),
+                    ..Given::default()
+                });
+                for c in tones {
+                    themes.push(Given {
+                        ground: some(a),
+                        card: some(b),
+                        text: some(c),
+                        ..Given::default()
+                    });
+                }
+            }
+        }
+        let mut passed = 0;
+        for given in &themes {
+            let Some(look) = look(given, None) else {
+                continue;
+            };
+            passed += 1;
+            // Only what the page gets, with the Stage's own for the rest.
+            let ground = shown(&look.ground, GROUND);
+            let card = shown(&look.card, CARD);
+            let card_now = shown(&look.card_now, CARD_NOW);
+            let text = shown(&look.text, TEXT);
+            let soft = shown(&look.soft, SOFT);
+            let also = shown(&look.also, rgb("#b4c0cf"));
+            let mid = shown(&look.mid, rgb("#a4aebd"));
+            let ink = shown(&look.on, rgb("#0f1f31"));
+            let marks = [
+                shown(&look.accent, ACCENT),
+                shown(&look.accent2, ACCENT_2),
+                shown(&look.voice2, VOICE_2),
+                DRIVER,
+            ];
+            for behind in [ground, card, card_now] {
+                assert!(text.contrast(behind) >= TEXT_MIN, "words {given:?}");
+                for mark in marks {
+                    assert!(mark.contrast(behind) >= MARK_MIN, "mark {given:?}");
+                }
+            }
+            for behind in [ground, card] {
+                for words in [soft, mid, also] {
+                    assert!(words.contrast(behind) >= SOFT_MIN, "softer {given:?}");
+                }
+            }
+            for plate in marks.into_iter().chain([soft]) {
+                assert!(ink.contrast(plate) >= MARK_MIN, "ink {given:?}");
+            }
+            // The softer words keep their order, and a card that the theme
+            // made keeps the lines round it.
+            assert!(also.contrast(card) >= mid.contrast(card), "{given:?}");
+            assert!(mid.contrast(card) >= soft.contrast(card), "{given:?}");
+            assert_eq!(look.soft.is_some(), look.also.is_some(), "{given:?}");
+            assert_eq!(look.soft.is_some(), look.mid.is_some(), "{given:?}");
+            assert_eq!(look.card_now.is_some(), look.line.is_some(), "{given:?}");
+            assert_eq!(
+                look.card_now.is_some(),
+                look.line_now.is_some(),
+                "{given:?}"
+            );
+        }
+        // Enough of them pass and enough do not, so the loop checks both.
+        assert!(
+            passed >= 100 && themes.len() - passed >= 1000,
+            "{passed} of {}",
+            themes.len()
+        );
+    }
+
     #[test]
     fn the_stage_s_own_look_here_is_the_one_of_the_style_sheet() {
         let css = packed(include_str!("../../ui/style.css"));
@@ -642,6 +793,25 @@ mod tests {
             assert!(css.contains(&rule), "{rule}");
         }
         assert!(css.contains(&format!("--role:{};", DRIVER.hex())));
+        assert!(css.contains(&format!(".stage.s-done{{--state:{};}}", DRIVER.hex())));
+        // The softer words, the ink on a plate and the lines round a card.
+        for rule in [
+            "--fg-2:var(--st-also,#c4cdda);",
+            "--fg-3:var(--st-mid,#a4aebd);",
+            "--bg-0:var(--st-on,#0f1f31);",
+            "border:3pxsolidvar(--st-line,#22364d);",
+            "border-color:var(--st-line-now,#33485f);",
+            "color:var(--st-also,#b4c0cf);",
+            "color:var(--st-soft,#7f8ea3);",
+        ] {
+            assert!(css.contains(rule), "{rule}");
+        }
+        // The line of colour is made again in the layer, from its accents.
+        assert_eq!(
+            css.matches("--gradient:linear-gradient(135deg,var(--cyan)0%,var(--magenta)100%);")
+                .count(),
+            2
+        );
         assert!(css.contains(
             "--work-text:var(--st-work-text,20px);--work-cell:var(--st-work-cell,24px);--work-pulse:var(--st-work-pulse,28px);"
         ));
