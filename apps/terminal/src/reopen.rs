@@ -456,9 +456,11 @@ mod tests {
         // A second write takes the place of the first.
         save(&dir, &bytes(&[], None)).unwrap();
         assert_eq!(read(&dir), Some((vec![], None)));
-        // A file over the limit is not read.
-        let big = vec![b' '; MAX_BYTES as usize + 1];
-        std::fs::write(path_in(&dir), big).unwrap();
+        // A file over the limit is not read, also when its text is right.
+        let mut big = bytes(&tabs, Some(0));
+        big.extend(std::iter::repeat_n(b' ', MAX_BYTES as usize));
+        std::fs::write(path_in(&dir), &big).unwrap();
+        assert_eq!(parse(&big), Some((tabs.to_vec(), Some(0))));
         assert_eq!(read(&dir), None);
         // A folder in the file's place is not read and not written over.
         std::fs::remove_file(path_in(&dir)).unwrap();
@@ -697,6 +699,10 @@ mod tests {
         }
         let all = |_: u32| true;
         let out = kept.list(&rows, Some(12), &all, &all).unwrap();
+        // The bytes themselves hold eight: the reader's own limit is not
+        // what keeps the file small.
+        let text = String::from_utf8(out.clone()).unwrap();
+        assert_eq!(text.matches("\"folder\"").count(), MAX_TABS);
         let (tabs, front) = parse(&out).unwrap();
         assert_eq!(tabs.len(), MAX_TABS);
         assert_eq!(tabs[7].folder, "C:\\t8");
