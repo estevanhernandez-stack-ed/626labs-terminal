@@ -1705,6 +1705,32 @@
     showNotice(event.payload.message);
   });
 
+  // Files over this window, and files dropped on it. Rust holds their
+  // paths (file_drop.rs) and types them into the tab in front; the page
+  // says which tab that is, and gets no path.
+  on("files-over", function (event) {
+    document.body.classList.toggle("files-over", event.payload === true);
+  });
+  on("files-dropped", function () {
+    document.body.classList.remove("files-over");
+    var tab = active;
+    if (!tab || tab.id === null || tab.exited || tab.closed) return;
+    attention(tab, "touched");
+    touch(tab);
+    window.Stage.person(tab, null);
+    invoke("drop_type", {
+      id: tab.id,
+      bracketed: tab.term.modes.bracketedPasteMode === true,
+    }).then(
+      function () {
+        tab.term.focus();
+      },
+      function (err) {
+        showNotice(String(err));
+      }
+    );
+  });
+
   document.addEventListener(
     "keydown",
     function (e) {
