@@ -44,8 +44,8 @@
 //!   [`SOFT_MIN`] to 1. They are the words with some of the card's colour:
 //!   less of it when the words are not bright or the ground is not dark.
 //! - The ink on a name plate stands out from every plate by [`MARK_MIN`]
-//!   to 1. It is the ground or the words, and every plate's colour stands
-//!   out from the ground.
+//!   to 1. It is the ground's colour, and every plate's colour stands out
+//!   from the ground.
 //!
 //! The Driver's colour is light and fixed, and it is the colour of work
 //! that is done. So the ground and the cards of a theme are dark: a light
@@ -259,21 +259,6 @@ pub fn look(given: &Given, work_text: Option<u8>) -> Option<Look> {
     } else {
         text.mix(card, part(in_soft))
     };
-    // The ink on a name plate: the ground or the words, whichever stands
-    // out more from the plate that shows it least. Every plate's colour
-    // stands out from the ground, so one of the two always does.
-    let plates = [accent, accent2, voice2, DRIVER, soft];
-    let least = |ink: Rgb| {
-        plates
-            .iter()
-            .map(|plate| ink.contrast(*plate))
-            .fold(f64::INFINITY, f64::min)
-    };
-    let on = if least(ground) >= least(text) {
-        ground
-    } else {
-        text
-    };
     let behind = [ground, card, card_now];
     let marks = [accent, accent2, voice2, DRIVER];
     let readable = behind.iter().all(|b| text.contrast(*b) >= TEXT_MIN)
@@ -289,7 +274,9 @@ pub fn look(given: &Given, work_text: Option<u8>) -> Option<Look> {
     out.accent = given.accent.map(Rgb::hex);
     out.accent2 = given.accent2.map(Rgb::hex);
     out.voice2 = given.voice2.map(Rgb::hex);
-    out.on = Some(on.hex());
+    // The ink on a name plate is the ground's colour: every plate's colour
+    // stands out from the ground (the check above, and the softer words).
+    out.on = Some(ground.hex());
     if made {
         out.card_now = Some(card_now.hex());
         out.line = Some(card.mix(text, IN_LINE).hex());
