@@ -209,15 +209,18 @@ fn the_layer_takes_no_click_and_a_card_is_opaque() {
     assert!(css.contains("#term.pane.term-host{position:relative;}"));
     // The ground of the Stage is opaque: the tab's text is hidden while the
     // Stage is up.
-    assert!(css.contains("--veil:#091023;background-color:var(--veil);"));
+    // Its colour is the Stage's own, or a theme's (`theme.rs` checks one).
+    assert!(css.contains("--veil:var(--st-ground,#091023);"));
+    assert!(css.contains("background-color:var(--veil);"));
     let ground = stage_rules()
         .into_iter()
         .find(|rule| rule.starts_with(".stage {"))
         .unwrap();
     assert!(!ground.contains("rgba(") && !ground.contains("transparent"));
     // The tab's text never shows through a card's words.
-    assert!(css.contains("--card:#101f33;background:var(--card);"));
-    assert!(css.contains("--card:#152a40;"));
+    // A theme's colour is # and six hex digits, so it is opaque too.
+    assert!(css.contains("--card:var(--st-card,#101f33);background:var(--card);"));
+    assert!(css.contains("--card:var(--st-card-now,#152a40);"));
     for rule in stage_rules() {
         if rule.starts_with(".stage-card") {
             assert!(
@@ -292,7 +295,7 @@ fn the_stage_keeps_the_rules_of_a_stream() {
     // A card's room follows its text.
     let css = packed(CSS);
     assert!(css.contains("justify-content:flex-end;gap:12px;transition:opacity600msease;}"));
-    assert!(css.contains("overflow:hidden;padding:12px20px14px28px;--card:#101f33;"));
+    assert!(css.contains("overflow:hidden;padding:12px20px14px28px;--card:var(--st-card,#101f33);"));
     assert!(css.contains("min-height:0;padding:16px22px26px30px;font-size:24px;line-height:1.32;"));
     assert!(css.contains("position:absolute;left:30px;bottom:10px;width:56px;height:5px;"));
     // The two marks that are lines of their own.
@@ -430,7 +433,7 @@ fn the_frame_s_word_is_from_a_fixed_table_and_rust_chooses_it() {
     let css = packed(CSS);
     for (name, colour) in [
         ("working", "var(--cyan)"),
-        ("waiting", "#7f8ea3"),
+        ("waiting", "var(--st-soft,#7f8ea3)"),
         ("human", "var(--magenta)"),
         ("done", "#2ee6c9"),
     ] {
@@ -1186,7 +1189,7 @@ fn a_role_has_a_colour_a_shape_and_a_name_and_an_unknown_one_is_grey() {
     assert!(js.contains("c.nameEl.textContent=named?nameOf(role,c.voice):\"\";"));
     let css = packed(CSS);
     // Grey with no shape and no name, unless the role is of the list.
-    assert!(css.contains(".stage-card.cast{--role:#7f8ea3;"));
+    assert!(css.contains(".stage-card.cast{--role:var(--st-soft,#7f8ea3);"));
     assert!(css.contains(".stage-who{flex:00auto;display:none;"));
     assert!(css.contains(".stage-card.named.stage-who{display:flex;}"));
     for (role, colour) in [
@@ -1272,7 +1275,7 @@ fn the_newest_card_gets_the_room_before_an_older_card() {
     // The other speaker's card is whole and quieter, and it cannot give
     // way: the script makes it a row. Its bar keeps the role's colour,
     // because the rule of the cast comes later.
-    let also = ".stage-card.now.also{flex:00auto;padding:12px20px16px28px;font-size:20px;line-height:1.3;--card:#101f33;border-color:#22364d;color:#b4c0cf;}.stage-card.now.also::before{background:var(--fg-3);}";
+    let also = ".stage-card.now.also{flex:00auto;padding:12px20px16px28px;font-size:20px;line-height:1.3;--card:var(--st-card,#101f33);border-color:var(--st-line,#22364d);color:var(--st-also,#b4c0cf);}.stage-card.now.also::before{background:var(--fg-3);}";
     assert!(css.contains(also));
     assert!(css.find(also).unwrap() < css.find(".stage-card.cast.now::before{").unwrap());
     assert_eq!(css.matches(".also").count(), 2);
@@ -1345,7 +1348,7 @@ fn stand_by_is_what_the_person_set_and_a_host_gives_only_its_words() {
     ));
     assert_eq!(main.matches("window.Stage.standby(").count(), 1);
     let mode = packed(include_str!("broadcast.rs"));
-    assert!(mode.contains("pubpictures:Vec<String>,///StandbyasthepersonsetitfortheStage.pubstandby:standby::Standby,}"));
+    assert!(mode.contains("pubpictures:Vec<String>,///StandbyasthepersonsetitfortheStage.pubstandby:standby::Standby,"));
     assert_eq!(mode.matches("standby:self.standby(),").count(), 2);
 
     // A Host's line: alone on its line, of a tab with the Host's role (the
@@ -1433,7 +1436,7 @@ fn the_work_row_is_one_slim_row_with_sizes_that_a_theme_can_set() {
     let js = packed(STAGE);
     // One place holds the sizes, and it is the layer.
     assert!(css.contains(
-        "padding:24px28px28px18px;--work-text:20px;--work-cell:24px;--work-pulse:28px;--veil:#091023;"
+        "padding:24px28px28px18px;--work-text:var(--st-work-text,20px);--work-cell:var(--st-work-cell,24px);--work-pulse:var(--st-work-pulse,28px);--veil:var(--st-ground,#091023);"
     ));
     for name in ["--work-text:", "--work-cell:", "--work-pulse:"] {
         assert_eq!(css.matches(name).count(), 1, "{name}");

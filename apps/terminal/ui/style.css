@@ -188,22 +188,23 @@ html.frame-large .g-max::before { content: ""; position: absolute; left: 2px; to
    is up. Aside (a key or a click of the person, or a tab that needs one)
    the ground, the cards and the rail fade out in 600ms and the tab shows;
    the frame and its word stay. The Stage's own colours are variables of
-   the layer, so a theme is one rule. */
+   the layer. A theme of the person's file gives them other values, which
+   Rust checked first (theme.rs); each has the Stage's own as its fallback. */
 #term .pane .term-host { position: relative; }
-.stage { position: absolute; inset: 0; z-index: 20; pointer-events: none; display: flex; flex-direction: column; justify-content: flex-end; padding: 24px 28px 28px 18px; --work-text: 20px; --work-cell: 24px; --work-pulse: 28px; --veil: #091023; background-color: var(--veil); font-family: var(--font-display); visibility: hidden; opacity: 0; transition: opacity 600ms ease, background-color 600ms ease, visibility 0s linear 600ms; }
+.stage { position: absolute; inset: 0; z-index: 20; pointer-events: none; display: flex; flex-direction: column; justify-content: flex-end; padding: 24px 28px 28px 18px; --work-text: var(--st-work-text, 20px); --work-cell: var(--st-work-cell, 24px); --work-pulse: var(--st-work-pulse, 28px); --veil: var(--st-ground, #091023); --fg-1: var(--st-text, #ffffff); --fg-2: var(--st-also, #c4cdda); --fg-3: var(--st-mid, #a4aebd); --bg-0: var(--st-on, #0f1f31); --cyan: var(--st-accent, #17d4fa); --magenta: var(--st-accent-2, #f22f89); --voice-2: var(--st-voice-2, #ffc857); --gradient: linear-gradient(135deg, var(--cyan) 0%, var(--magenta) 100%); background-color: var(--veil); font-family: var(--font-display); visibility: hidden; opacity: 0; transition: opacity 600ms ease, background-color 600ms ease, visibility 0s linear 600ms; }
 .stage.up { visibility: visible; opacity: 1; transition: opacity 600ms ease, background-color 600ms ease; }
 .stage.aside { background-color: transparent; }
 .stage.aside .stage-cards, .stage.aside .stage-rail, .stage.aside .stage-idle { opacity: 0; }
 .stage.aside .stage-still { opacity: 0; }
 .stage-cards { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; justify-content: flex-end; gap: 12px; transition: opacity 600ms ease; }
-.stage-card { position: relative; flex: 0 0 auto; display: flex; flex-direction: column; overflow: hidden; padding: 12px 20px 14px 28px; --card: #101f33; background: var(--card); border: 3px solid #22364d; border-radius: 12px; color: #7f8ea3; font-size: 20px; line-height: 1.3; font-weight: 500; transition: color 700ms ease, background-color 700ms ease, border-color 700ms ease; animation: stage-in 700ms ease backwards; }
+.stage-card { position: relative; flex: 0 0 auto; display: flex; flex-direction: column; overflow: hidden; padding: 12px 20px 14px 28px; --card: var(--st-card, #101f33); background: var(--card); border: 3px solid var(--st-line, #22364d); border-radius: 12px; color: var(--st-soft, #7f8ea3); font-size: 20px; line-height: 1.3; font-weight: 500; transition: color 700ms ease, background-color 700ms ease, border-color 700ms ease; animation: stage-in 700ms ease backwards; }
 .stage-card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 8px; background: var(--fg-3); }
-.stage-card.now { flex: 0 1 auto; min-height: 0; padding: 16px 22px 26px 30px; font-size: 24px; line-height: 1.32; --card: #152a40; border-color: #33485f; color: var(--fg-1); }
+.stage-card.now { flex: 0 1 auto; min-height: 0; padding: 16px 22px 26px 30px; font-size: 24px; line-height: 1.32; --card: var(--st-card-now, #152a40); border-color: var(--st-line-now, #33485f); color: var(--fg-1); }
 .stage-card.now::before { background: var(--gradient); }
 /* The newest card of the other speaker (stage.js): whole as the newest
    card, and quieter. It does not give way: the script makes it a row when
    the newest text needs its room. */
-.stage-card.now.also { flex: 0 0 auto; padding: 12px 20px 16px 28px; font-size: 20px; line-height: 1.3; --card: #101f33; border-color: #22364d; color: #b4c0cf; }
+.stage-card.now.also { flex: 0 0 auto; padding: 12px 20px 16px 28px; font-size: 20px; line-height: 1.3; --card: var(--st-card, #101f33); border-color: var(--st-line, #22364d); color: var(--st-also, #b4c0cf); }
 .stage-card.now.also::before { background: var(--fg-3); }
 .stage-fade { display: none; position: absolute; left: 0; right: 0; top: 0; height: 32px; background: linear-gradient(to bottom, var(--card) 12%, transparent); }
 .stage-card.now.long .stage-fade { display: block; }
@@ -225,7 +226,7 @@ html.frame-large .g-max::before { content: ""; position: absolute; left: 2px; to
 .stage-mark { flex: 0 0 auto; width: 30px; height: 30px; background: currentColor; }
 .stage-name { transition: font-size 900ms ease; }
 .stage-body { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden; }
-.stage-card.cast { --role: #7f8ea3; }
+.stage-card.cast { --role: var(--st-soft, #7f8ea3); }
 .stage-card.cast::before, .stage-card.cast.now::before { background: var(--role); }
 .stage-card.r-host { --role: var(--cyan); }
 .stage-card.r-driver { --role: #2ee6c9; }
@@ -336,7 +337,7 @@ html.frame-large .g-max::before { content: ""; position: absolute; left: 2px; to
 .stage-still-words:empty { display: none; }
 .stage-plates.n3 { gap: 28px; --plate: 132px; }
 .stage-plates.n4 { gap: 20px; --plate: 108px; }
-.stage-plate { flex: 0 1 auto; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 14px; --role: #7f8ea3; }
+.stage-plate { flex: 0 1 auto; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 14px; --role: var(--st-soft, #7f8ea3); }
 .stage-plate.r-host { --role: var(--cyan); }
 .stage-plate.r-driver { --role: #2ee6c9; }
 .stage-plate.r-builder { --role: var(--magenta); }
@@ -361,7 +362,7 @@ html.frame-large .g-max::before { content: ""; position: absolute; left: 2px; to
 .stage-frame { position: absolute; inset: 0; border: 4px solid transparent; transition: border-color 900ms ease; }
 .stage-state { flex: 0 0 auto; display: none; margin-bottom: 12px; padding: 2px 12px 3px; border-radius: 6px; background: var(--state); color: var(--bg-0); font-size: var(--work-text); font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; white-space: nowrap; transition: background-color 900ms ease; }
 .stage.s-working { --state: var(--cyan); }
-.stage.s-waiting { --state: #7f8ea3; }
+.stage.s-waiting { --state: var(--st-soft, #7f8ea3); }
 .stage.s-human { --state: var(--magenta); }
 .stage.s-done { --state: #2ee6c9; }
 .stage.s-working .stage-frame, .stage.s-waiting .stage-frame, .stage.s-human .stage-frame, .stage.s-done .stage-frame { border-color: var(--state); }
