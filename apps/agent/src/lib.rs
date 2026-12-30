@@ -29,6 +29,7 @@ pub mod mac_notify;
 pub mod machine_call;
 pub mod menu_package;
 pub mod missed;
+pub mod on_air;
 pub mod pairing;
 pub mod paths;
 pub mod phone_answer;
@@ -772,6 +773,8 @@ fn watch_sessions(app: AppHandle) {
         if let Some(m) = app.try_state::<Arc<missed::Missed>>() {
             tray::set_missed(&app, m.open_count());
         }
+        // A stream starts and ends while an update waits.
+        updater::relabel(&app);
     });
 }
 
@@ -854,6 +857,23 @@ fn switch_lane(
         return Err("Only the Status view can switch the lane.".into());
     }
     wall::press(&app, click);
+    Ok(())
+}
+
+/// The update question of the Status view, when it is up (`updater.rs`).
+#[tauri::command]
+fn update_question(app: AppHandle) -> Option<&'static str> {
+    updater::question(&app)
+}
+
+/// A click on an answer of the update question. Only the main window may
+/// answer, and the page asks only for a person's click (`ui/update.js`).
+#[tauri::command]
+fn answer_update(yes: bool, window: tauri::WebviewWindow, app: AppHandle) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Only the Status view can install an update.".into());
+    }
+    updater::answer(&app, yes);
     Ok(())
 }
 
@@ -1075,6 +1095,7 @@ pub fn run() {
                 question_toast::clear_questions(startup::TOAST_APP_ID);
             }
             app.manage(updater::Pending::default());
+            app.manage(updater::Gate::default());
             start_pipe(app);
             // A menu bar app: no Dock icon (see run_menu_bar).
             #[cfg(target_os = "macos")]
@@ -1141,7 +1162,9 @@ pub fn run() {
             lane_status,
             choose_lane,
             wall_status,
-            switch_lane
+            switch_lane,
+            update_question,
+            answer_update
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {

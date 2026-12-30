@@ -26,10 +26,16 @@ pub fn agent_home_dir(user_profile: &Path) -> PathBuf {
     user_profile.join(LABS_DIR).join(AGENT_DIR)
 }
 
-/// Reads [`PROFILE_VAR`] and returns the Agent home folder, or `None` if unset or empty.
+/// Reads [`PROFILE_VAR`] and returns the profile folder, or `None` if unset or empty.
+pub fn profile_dir_from_env() -> Option<PathBuf> {
+    std::env::var_os(PROFILE_VAR)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The Agent home folder of [`profile_dir_from_env`].
 pub fn agent_home_dir_from_env() -> Option<PathBuf> {
-    let profile = std::env::var_os(PROFILE_VAR).filter(|v| !v.is_empty())?;
-    Some(agent_home_dir(Path::new(&profile)))
+    profile_dir_from_env().map(|profile| agent_home_dir(&profile))
 }
 
 #[cfg(test)]
