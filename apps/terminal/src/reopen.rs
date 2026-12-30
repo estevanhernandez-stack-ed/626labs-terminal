@@ -104,6 +104,10 @@ pub struct Tab {
     /// tab. Only a tab with a role has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// The name that the person gave the tab, in the form of
+    /// `title::given`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -122,13 +126,19 @@ pub struct Row {
     pub id: u32,
     #[serde(default)]
     pub role: Option<String>,
+    /// The name that the person gave the tab.
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
-/// What the page gets of one kept tab: its role, and nothing of its folder.
+/// What the page gets of one kept tab: its role and the name that the
+/// person gave it, and nothing of its folder.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Seen {
     pub role: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// A shell's id: the short fixed names of `pty::Shell`.
@@ -153,6 +163,7 @@ fn tab_ok(tab: &Tab) -> bool {
             .session
             .as_deref()
             .is_none_or(|s| tab.role.is_some() && crate::resume::session_id_ok(s))
+        && tab.name.as_deref().is_none_or(crate::title::given_ok)
 }
 
 /// The shells that the line is written into: the ones that Resume opens.
@@ -265,6 +276,7 @@ impl Reopen {
                 .iter()
                 .map(|t| Seen {
                     role: t.role.clone(),
+                    name: t.name.clone(),
                 })
                 .collect();
             i.front = front;
@@ -373,6 +385,8 @@ impl Reopen {
                     shell: note.shell.clone().filter(|s| shell_ok(s)),
                     session: note.session.clone(),
                     role,
+                    // The page's text is cut here again, by the same rule.
+                    name: row.name.as_deref().and_then(crate::title::given),
                 };
                 if !tab_ok(&tab) {
                     continue;
@@ -470,6 +484,7 @@ mod tests {
             shell: shell.map(str::to_owned),
             role: role.map(str::to_owned),
             session: None,
+            name: None,
         }
     }
 
@@ -477,6 +492,7 @@ mod tests {
         Row {
             id,
             role: role.map(str::to_owned),
+            name: None,
         }
     }
 
@@ -616,9 +632,13 @@ mod tests {
             plan,
             [
                 Seen {
-                    role: Some("host".to_owned())
+                    role: Some("host".to_owned()),
+                    name: None,
                 },
-                Seen { role: None }
+                Seen {
+                    role: None,
+                    name: None,
+                }
             ]
         );
         assert_eq!(front, Some(1));
@@ -714,7 +734,7 @@ mod tests {
     }
 
     #[test]
-    fn the_page_asks_for_each_tab_by_its_place_and_reports_only_numbers_and_roles() {
+    fn the_page_asks_for_each_tab_by_its_place_and_reports_numbers_roles_and_names() {
         let js = packed(include_str!("../ui/main.js"));
         // The start: the kept tabs first. With them a plain start opens no
         // new tab, and a launch that names a folder or a file opens one more.
@@ -722,12 +742,13 @@ mod tests {
             "varback=r[4]?null:comeBack(info.tabs,info.front);if(back&&!info.folder&&!info.doc){firstTabMade();return;}varfirst=r[4]?arrive(r[4]):newTab(info.folder||null);"
         ));
         assert!(js.contains(
-            "functioncomeBack(list,front){if(!Array.isArray(list)||!list.length)returnnull;varmade=list.map(function(kept,i){returnnewTab(null,{reopen:i,role:kept?kept.role:null});});vartab=made[typeoffront===\"number\"&&made[front]?front:0];activate(tab);returntab;}"
+            "functioncomeBack(list,front){if(!Array.isArray(list)||!list.length)returnnull;varmade=list.map(function(kept,i){returnnewTab(null,{reopen:i,role:kept?kept.role:null,name:kept?kept.name:null});});vartab=made[typeoffront===\"number\"&&made[front]?front:0];activate(tab);returntab;}"
         ));
         // A kept tab sends its place in the list and the size of its
-        // screen: no folder, no shell, no text.
+        // screen: no folder, no shell, no text. Its name is the one that
+        // Rust read from the file.
         assert!(js.contains(
-            "varback=opts&&typeofopts.reopen===\"number\"?opts.reopen:null;if(back!==null&&opts.role)window.Stage.cast(tab,opts.role);varstarted=back!==null?invoke(\"tab_reopen\",{index:back,cols:term.cols,rows:term.rows}):invoke(\"pty_spawn\",{folder:folder,shell:shell,cols:term.cols,rows:term.rows,});started.then("
+            "varback=opts&&typeofopts.reopen===\"number\"?opts.reopen:null;if(back!==null&&opts.role)window.Stage.cast(tab,opts.role);if(back!==null&&opts.name){tab.name=String(opts.name);nameTab(tab,tab.name,false);}varstarted=back!==null?invoke(\"tab_reopen\",{index:back,cols:term.cols,rows:term.rows}):invoke(\"pty_spawn\",{folder:folder,shell:shell,cols:term.cols,rows:term.rows,});started.then("
         ));
         assert_eq!(js.matches("tab_reopen").count(), 1);
         // A kept tab that cannot start is no tab, the window keeps one tab,
@@ -735,15 +756,21 @@ mod tests {
         assert!(js.contains(
             "if(tabs.length===1)newTab(null);endTab(tab);showNotice(\"Atabofthelastruncouldnotcomeback.\");return;}titleEl.textContent=\"error\";"
         ));
-        // The report: numbers, roles and the front.
+        // The report: numbers, roles, the names that the person gave, and
+        // the front.
         assert!(js.contains(
-            "functionkeepTabs(){varrows=[];tabs.forEach(function(t){if(t.id!==null&&!t.closed)rows.push({id:t.id,role:t.role||null});});if(!rows.length)return;invoke(\"tab_list\",{rows:rows,front:active&&active.id!==null?active.id:null});}"
+            "functionkeepTabs(){varrows=[];tabs.forEach(function(t){if(t.id!==null&&!t.closed)rows.push({id:t.id,role:t.role||null,name:t.name||null});});if(!rows.length)return;invoke(\"tab_list\",{rows:rows,front:active&&active.id!==null?active.id:null});}"
         ));
         assert_eq!(js.matches("tab_list").count(), 1);
         // It goes out when a tab has its shell, comes to the front, goes,
-        // moves here or gets a role.
+        // moves here, gets a role or gets a name.
         let call = ["keepTabs", "();"].concat();
-        assert_eq!(js.matches(&call).count(), 6);
+        assert_eq!(js.matches(&call).count(), 7);
+        assert!(js.contains("drawTab(tab);if(keep)keepTabs();},function(){});}"));
+        // A tab that moved here has its name before the report.
+        assert!(js.contains(
+            "if(carry.name){tab.name=String(carry.name);nameTab(tab,tab.name,false);}if(carry.role)window.Stage.cast(tab,carry.role);keepTabs();"
+        ));
         assert!(js.contains("elsetab.term.focus();keepTabs();if(tab.heldDoc){"));
         assert!(
             js.contains("if(active===tab&&!(tab.bar&&tab.bar.pending))term.focus();keepTabs();},")
@@ -1140,5 +1167,121 @@ mod tests {
             Some((vec![tab("C:\\work", Some("pwsh"), None)], Some(0)))
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_file_holds_the_name_that_the_person_gave_a_tab() {
+        let mut named = tab("C:\\a", None, None);
+        named.name = Some("My build".to_owned());
+        let plain = tab("C:\\b", None, None);
+        let out = bytes(&[named.clone(), plain.clone()], Some(0));
+        // Only a tab with a name has the part, after its other parts.
+        let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(json["tabs"][0]["name"], "My build");
+        assert!(json["tabs"][1].get("name").is_none());
+        let text = String::from_utf8(out.clone()).unwrap();
+        assert_eq!(text.matches("\"name\"").count(), 1);
+        assert!(text.find("\"folder\"").unwrap() < text.find("\"name\"").unwrap());
+        assert_eq!(parse(&out), Some((vec![named, plain.clone()], Some(0))));
+        // A file with no name in it is the file of the version before.
+        let old = bytes(&[plain], Some(0));
+        assert!(!String::from_utf8(old.clone()).unwrap().contains("name"));
+        assert_eq!(parse(&old).unwrap().0[0].name, None);
+        // A name that is not in the form of Rust's rule makes the file
+        // wrong, as any other bad part does.
+        let long = "n".repeat(41);
+        for bad in [
+            "",
+            " Build",
+            "Build ",
+            "a  b",
+            "a\nb",
+            "a\u{202E}b",
+            long.as_str(),
+        ] {
+            let mut t = tab("C:\\a", None, None);
+            t.name = Some(bad.to_owned());
+            assert_eq!(parse(&bytes(&[t], Some(0))), None, "{bad:?}");
+        }
+        let most = "n".repeat(40);
+        let mut t = tab("C:\\a", None, None);
+        t.name = Some(most);
+        assert!(parse(&bytes(&[t], Some(0))).is_some());
+    }
+
+    #[test]
+    fn a_name_goes_from_the_page_to_the_file_cut_by_rusts_rule() {
+        let all = |_: u32| true;
+        let kept = Reopen::default();
+        kept.start(None);
+        kept.opened(1, "C:\\a", None);
+        kept.opened(2, "C:\\b", None);
+        let named = |id: u32, name: &str| Row {
+            id,
+            role: None,
+            name: Some(name.to_owned()),
+        };
+        let tabs_of = |out: Option<Vec<u8>>| parse(&out.expect("written")).expect("a good file").0;
+        // The page's text is cut again here.
+        let rows = [named(1, "  My   build\u{202E} "), row(2, None)];
+        let tabs = tabs_of(kept.list(&rows, Some(1), &all, &all));
+        assert_eq!(tabs[0].name.as_deref(), Some("My build"));
+        assert_eq!(tabs[1].name, None);
+        // The same name again: nothing to write.
+        let rows = [named(1, "My build"), row(2, None)];
+        assert_eq!(kept.list(&rows, Some(1), &all, &all), None);
+        // Another name, and then none: the file follows.
+        let rows = [named(1, "Deploy"), row(2, None)];
+        let tabs = tabs_of(kept.list(&rows, Some(1), &all, &all));
+        assert_eq!(tabs[0].name.as_deref(), Some("Deploy"));
+        let rows = [named(1, " \t"), row(2, None)];
+        let tabs = tabs_of(kept.list(&rows, Some(1), &all, &all));
+        assert_eq!(tabs[0].name, None);
+        // A name of any length never makes its tab leave the file.
+        let rows = [named(1, &"n".repeat(500)), row(2, None)];
+        let tabs = tabs_of(kept.list(&rows, Some(1), &all, &all));
+        assert_eq!(tabs.len(), 2);
+        assert_eq!(tabs[0].name.as_deref().map(str::len), Some(40));
+        // The report of the last list again keeps the name (`again`).
+        assert!(kept.reported(1, "0f8fad5b-d9cb-469f-a165-70867728950e"));
+        assert_eq!(kept.again(&all, &all), None);
+        // The page's row reads with a name and with none.
+        let rows: Vec<Row> =
+            serde_json::from_str(r#"[{"id":1,"role":null,"name":"A"},{"id":2}]"#).unwrap();
+        assert_eq!(rows[0].name.as_deref(), Some("A"));
+        assert_eq!(rows[1].name, None);
+        // One place makes the name of a kept tab.
+        let here = code(include_str!("reopen.rs"));
+        let here = here.split("modtests{").next().unwrap();
+        assert!(here.contains("name:row.name.as_deref().and_then(crate::title::given),"));
+        assert!(here.contains("&&tab.name.as_deref().is_none_or(crate::title::given_ok)}"));
+    }
+
+    #[test]
+    fn a_kept_tab_gives_the_page_its_name_with_its_role() {
+        let mut named = tab("C:\\a", None, Some("host"));
+        named.name = Some("My build".to_owned());
+        let kept = Reopen::default();
+        kept.start(Some((vec![named, tab("C:\\b", None, None)], Some(0))));
+        let (plan, _) = kept.plan();
+        assert_eq!(
+            plan,
+            [
+                Seen {
+                    role: Some("host".to_owned()),
+                    name: Some("My build".to_owned()),
+                },
+                Seen {
+                    role: None,
+                    name: None,
+                }
+            ]
+        );
+        // As the page reads it: no name for a tab that has none, and never
+        // a folder.
+        assert_eq!(
+            serde_json::to_string(&plan).unwrap(),
+            r#"[{"role":"host","name":"My build"},{"role":null}]"#
+        );
     }
 }

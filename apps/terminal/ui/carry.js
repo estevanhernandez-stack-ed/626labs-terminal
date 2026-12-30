@@ -160,6 +160,7 @@
           title: tab.rawTitle ? String(tab.rawTitle).slice(0, TITLE) : null,
           role: tab.role || null,
           doc: doc || null,
+          name: tab.name || null,
         });
       });
     });

@@ -44,7 +44,16 @@ mod tests {
         ));
         // Only that listener calls it, so macOS never reaches the rule.
         assert_eq!(js.matches("rightClick(tab,e)").count(), 2);
-        assert_eq!(js.matches("\"contextmenu\"").count(), 1);
+        // A right click on a tab of the strip opens the tab's menu in the
+        // place of the web view's, and the field for a tab's name shows no
+        // menu at all.
+        assert!(js.contains(
+            "tabEl.addEventListener(\"contextmenu\",function(e){e.preventDefault();tabMenu(tab,e.clientX,e.clientY);});"
+        ));
+        assert!(js.contains(
+            "field.addEventListener(\"contextmenu\",function(e){e.preventDefault();e.stopPropagation();});"
+        ));
+        assert_eq!(js.matches("\"contextmenu\"").count(), 3);
         // The panel is not inside the shell's element, so it keeps its menu.
         let doc = packed(include_str!("../ui/doc.js"));
         assert!(!doc.contains("contextmenu"));
@@ -106,6 +115,8 @@ mod tests {
             "{label:\"Clear\",key:\"\",enabled:term.buffer.active.type!==\"alternate\",run:function(){term.clear();},}",
             "{label:\"Role:\"+window.Stage.roleName(tab),key:\"\",enabled:true,run:function(){roleMenu(tab,x,y);},}",
             "{label:\"Newwindow\",key:window.Keys.hint(\"window\"),enabled:true,run:newWindow,}",
+            // The tab's own name: the item opens the field in the tab.
+            "{label:tab.name?\"Renametab:\"+(tab.nameShown||tab.name):\"Namethistab\",key:\"\",enabled:true,run:function(){renameTab(tab);},}",
             "{label:\"Movetonewwindow\",key:\"\",enabled:mayMove(tab),run:function(){moveOut(tab);},}",
             // The second menu: the list's roles, then the way back to none.
             "varitems=window.Stage.roles().map(function(role){return{label:role.name,key:tab.role===role.id?\"On\":\"\",enabled:true,run:function(){showNotice(window.Stage.cast(tab,role.id));keepTabs();},};});",
@@ -119,7 +130,14 @@ mod tests {
         // And one item for each other window that the tab can move into,
         // made from Rust's list.
         assert_eq!(js.matches("label:\"").count(), 9);
-        assert_eq!(js.matches("label:").count(), 11);
+        // The item for the tab's name has one of two labels too.
+        assert_eq!(js.matches("label:").count(), 12);
+        // A double click on a tab opens the same field, but not on its
+        // close button.
+        assert!(js.contains(
+            "tabEl.addEventListener(\"dblclick\",function(e){if(e.target&&e.target.closest&&e.target.closest(\"button\"))return;renameTab(tab);});"
+        ));
+        assert_eq!(js.matches("renameTab(").count(), 3);
         assert_eq!(js.matches("label:\"Moveto\"+t.title,").count(), 1);
         // A role is set by the role menu, with a value of the list or null,
         // for a tab that moved here with the role it had, and for a tab of

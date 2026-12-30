@@ -176,8 +176,8 @@ fn rust_reads_the_place_of_a_drop_and_the_page_gives_none() {
     let windows = include_str!("windows.rs");
     let carry = &windows[windows.find("pub struct Carry {").expect("carry")..];
     let carry = &carry[..carry.find("\n}").expect("end")];
-    // The struct and its seven parts.
-    assert_eq!(carry.matches("pub ").count(), 8);
+    // The struct and its eight parts.
+    assert_eq!(carry.matches("pub ").count(), 9);
     for word in ["f64", "f32", "i32", "i64"] {
         assert!(!carry.contains(word), "{word}");
     }
@@ -362,7 +362,7 @@ fn the_carry_is_made_by_the_bundled_addon_inside_the_limit() {
         "vartext=addon.serialize(SCROLLBACK[i]===null?{}:{scrollback:SCROLLBACK[i]})+tail;"
     ));
     assert!(carry.contains(
-        "done({screen:screen,cols:tab.term.cols,rows:tab.term.rows,folder:tab.folder||\"\",title:tab.rawTitle?String(tab.rawTitle).slice(0,TITLE):null,role:tab.role||null,doc:doc||null,});"
+        "done({screen:screen,cols:tab.term.cols,rows:tab.term.rows,folder:tab.folder||\"\",title:tab.rawTitle?String(tab.rawTitle).slice(0,TITLE):null,role:tab.role||null,doc:doc||null,name:tab.name||null,});"
     ));
     // The addon is given back after each use.
     assert!(carry.contains("}finally{addon.dispose();}"));

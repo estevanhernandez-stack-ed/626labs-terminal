@@ -536,6 +536,17 @@ fn tab_title(
     mode.title(t)
 }
 
+/// The name that the person gave a tab, as the tab keeps it and as it
+/// shows (`title::given`): one line of plain text, cut to length. A name
+/// with nothing in it takes the name off. The name is kept as it is; only
+/// what shows is masked.
+#[tauri::command]
+fn tab_name(mode: State<'_, broadcast::Broadcast>, raw: String) -> title::Named {
+    let name = title::given(&raw);
+    let shown = name.as_deref().map(|n| mode.display(n));
+    title::Named { name, shown }
+}
+
 /// Text that only the page shows (a tab's folder and its tooltip), masked
 /// while broadcast mode is on.
 #[tauri::command]
@@ -1331,6 +1342,7 @@ fn main() {
             approval_decide,
             run_finished,
             tab_title,
+            tab_name,
             resumable,
             tab_resume,
             tab_reopen,
