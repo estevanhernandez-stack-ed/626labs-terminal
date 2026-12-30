@@ -296,9 +296,40 @@ html.frame-large .g-max::before { content: ""; position: absolute; left: 2px; to
 .stage-card.cast.faced:not(.now) .stage-mark { width: 36px; height: 36px; }
 .stage-card.intro .stage-who { background: var(--role); color: var(--bg-0); }
 .stage-card.intro .stage-name { font-size: 26px; }
-.stage-idle { display: none; margin: auto; padding-bottom: 14px; border-bottom: 5px solid var(--cyan); font-size: 48px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--fg-2); transition: opacity 600ms ease; animation: stage-fade 900ms ease backwards; }
-.stage.idle .stage-cards { display: none; }
-.stage.idle .stage-idle { display: block; }
+/* Stand by, an intermission: the fixed words, then a plate for each speaker
+   of the cast, and at the bottom one row of the last card. A plate is the
+   face of the pack in a ring of the role's colour, or the role's shape, and
+   the name on that colour. A shape stands in the middle of the square that
+   a face fills, so the names are on one line. A face breathes in 7s and the
+   line under the words moves in 9s, and neither under reduced motion. */
+.stage-idle { display: none; flex: 1 1 auto; min-height: 0; flex-direction: column; align-items: center; justify-content: center; gap: 26px; overflow: hidden; transition: opacity 600ms ease; animation: stage-fade 900ms ease backwards; }
+.stage-idle-word { flex: 0 0 auto; position: relative; padding-bottom: 19px; font-size: 48px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--fg-2); }
+.stage-idle-word::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 5px; border-radius: 3px; background: linear-gradient(90deg, var(--cyan), var(--magenta), var(--cyan)); background-size: 200% 100%; animation: stage-sweep 9000ms linear infinite; }
+.stage.idle .stage-cards { flex: 0 0 auto; }
+.stage.idle .stage-idle { display: flex; }
+.stage-plates { flex: 0 0 auto; display: flex; align-items: flex-start; justify-content: center; gap: 44px; max-width: 100%; --plate: 168px; }
+.stage-plates:empty { display: none; }
+.stage-plates.n3 { gap: 28px; --plate: 132px; }
+.stage-plates.n4 { gap: 20px; --plate: 108px; }
+.stage-plate { flex: 0 1 auto; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 14px; --role: #7f8ea3; }
+.stage-plate.r-host { --role: var(--cyan); }
+.stage-plate.r-driver { --role: #2ee6c9; }
+.stage-plate.r-builder { --role: var(--magenta); }
+.stage-plate.v-2 { --role: var(--voice-2, #ffc857); }
+.stage-plate-mark { flex: 0 0 auto; box-sizing: border-box; width: var(--plate); height: var(--plate); }
+.stage-plate:not(.faced) .stage-plate-mark { padding: calc(var(--plate) * 0.2); }
+.stage-plate:not(.faced) .stage-plate-mark::before { content: ""; display: block; width: 100%; height: 100%; background: var(--role); }
+.stage-plate.r-host:not(.faced):not(.v-2) .stage-plate-mark::before { clip-path: polygon(25% 3%, 75% 3%, 100% 50%, 75% 97%, 25% 97%, 0 50%); }
+.stage-plate.r-host.v-2:not(.faced) .stage-plate-mark::before { clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
+.stage-plate.r-driver:not(.faced) .stage-plate-mark::before { clip-path: polygon(0 0, 52% 0, 100% 50%, 52% 100%, 0 100%, 48% 50%); }
+.stage-plate.r-builder:not(.faced) .stage-plate-mark::before { clip-path: polygon(0 0, 38% 0, 38% 20%, 20% 20%, 20% 80%, 38% 80%, 38% 100%, 0 100%, 0 0, 62% 0, 62% 20%, 80% 20%, 80% 80%, 62% 80%, 62% 100%, 100% 100%, 100% 0, 62% 0); }
+.stage-plate.faced .stage-plate-mark { border: 5px solid var(--role); border-radius: 50%; overflow: hidden; animation: stage-plate 7000ms ease-in-out infinite alternate; }
+.stage-plate.faced:nth-child(even) .stage-plate-mark { animation-delay: -3500ms; }
+.stage-plate-face { display: block; width: 100%; height: 100%; }
+.stage-plate-name { max-width: 100%; padding: 4px 16px 6px; border-radius: 8px; background: var(--role); color: var(--bg-0); font-size: 26px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (prefers-reduced-motion: reduce) { .stage-plate.faced .stage-plate-mark { animation: none; } .stage-idle-word::after { animation: none; } }
+@media (max-height: 560px) { .stage-idle { gap: 14px; } .stage-plates { --plate: 112px; } .stage-plates.n3, .stage-plates.n4 { --plate: 92px; } .stage-plate { gap: 8px; } }
+@media (max-width: 560px) { .stage-plates, .stage-plates.n3, .stage-plates.n4 { gap: 16px; --plate: 112px; } .stage-plates.n3, .stage-plates.n4 { --plate: 72px; } }
 /* The state frame: a line around the Stage and one large word, in the
    colour of the state. The colour changes in 900ms. "Needs a human" also
    breathes, slowly, and not under reduced motion. */
@@ -354,6 +385,8 @@ html.frame-large .g-max::before { content: ""; position: absolute; left: 2px; to
 @keyframes stage-fade { from { opacity: 0; } }
 @keyframes stage-live { from { opacity: 0.35; } to { opacity: 1; } }
 @keyframes stage-breathe { from { opacity: 0.6; } to { opacity: 1; } }
+@keyframes stage-plate { to { transform: scale(1.05); } }
+@keyframes stage-sweep { to { background-position: 200% 0; } }
 @media (prefers-reduced-motion: reduce) {
   .stage-card { animation-name: stage-fade; }
   .stage-card.live::after { animation: none; }

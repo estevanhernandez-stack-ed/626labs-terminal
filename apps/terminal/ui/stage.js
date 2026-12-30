@@ -9,6 +9,10 @@
 // minutes the Stage says "Stand by". One key turns the Stage off and on
 // (keys.js); off, the tab shows as before.
 //
+// Stand by is an intermission, not an empty panel: under the words stands a
+// plate for each speaker of the cast (the face of the pack, or the role's
+// shape, and the name), and at the bottom one row of the last card.
+//
 // The work rail is the row at the top: each tool call of the agent is one
 // small cell, a shape for its kind. No command, no path and no tool name
 // comes here: Rust sends one of six kinds (stage_hook.rs). A cell dims when
@@ -127,6 +131,9 @@
   var MAX_KEPT = 12;
   // A face on a card is a square of this many pixels.
   var FACE = 96;
+  // A face on a plate of Stand by, and the most plates.
+  var PLATE = 336;
+  var MAX_PLATES = 4;
   // The Stage's picture comes and goes in this time.
   var SHOT_MS = 900;
   var packed = {};
@@ -191,10 +198,16 @@
     box.appendChild(figures[1]);
     layer.appendChild(box);
     var cards = el("div", "stage-cards");
+    // Stand by: the fixed words, then the plates of the cast. The cards come
+    // after it, so the last card's row is at the bottom.
     var idle = el("div", "stage-idle");
-    idle.textContent = "Stand by";
-    layer.appendChild(cards);
+    var idleWord = el("div", "stage-idle-word");
+    idleWord.textContent = "Stand by";
+    var plates = el("div", "stage-plates");
+    idle.appendChild(idleWord);
+    idle.appendChild(plates);
     layer.appendChild(idle);
+    layer.appendChild(cards);
     host.appendChild(layer);
     tab.stage = {
       layer: layer,
@@ -228,6 +241,9 @@
       figured: false,
       shot: null,
       shotUntil: 0,
+      // The plates of Stand by, and what they were drawn from.
+      platesEl: plates,
+      plateKey: "",
     };
     all.push(tab);
   }
@@ -254,6 +270,8 @@
     s.levels = [];
     s.workSince = 0;
     s.workFor = 0;
+    s.platesEl.textContent = "";
+    s.plateKey = "";
     if (s.shot !== null) shot(s, null, null);
   }
 
@@ -596,7 +614,8 @@
   // the broadcast view). Every picture that was read is let go, and each
   // Stage's picture fades out: the pack can be another one now. Nothing is
   // drawn here. The view comes with a change of the mode: going off air the
-  // cards are forgotten next, so no picture is asked for then.
+  // cards are forgotten next, so no picture is asked for then. A plate of
+  // Stand by can have another face now: the next look draws the plates anew.
   function pack(list, read) {
     packed = {};
     kept = {};
@@ -612,6 +631,7 @@
         paintFace(c, null);
       });
       if (tab.stage.shot !== null) shot(tab.stage, null, null);
+      tab.stage.plateKey = null;
     });
   }
 
@@ -736,6 +756,69 @@
   function faceOf(role, voice) {
     var own = packName(nameOf(role, voice));
     return own !== null || voice === 1 ? own : packName(role);
+  }
+
+  // ---- Stand by.
+
+  // The speakers on a Stage's Stand by: the hosts of its own tab first, then
+  // each other role of the cast once. A tab with no role is on its own and
+  // has none. Every word here is of the fixed roles or the person's names.
+  function castOf(tab) {
+    var list = [];
+    if (roleOf(tab) === null) return list;
+    var have = {};
+    withAll(tab).forEach(function (other) {
+      var role = roleOf(other);
+      if (role === null || role === "unknown") return;
+      var count = voices(other) !== null ? 2 : 1;
+      for (var v = 0; v < count; v++) {
+        if (have[role + v] || list.length >= MAX_PLATES) continue;
+        have[role + v] = true;
+        list.push({ role: role, voice: v, name: nameOf(role, v), face: faceOf(role, v) });
+      }
+    });
+    return list;
+  }
+
+  // Draws the plates of Stand by: for each speaker the face of the pack in
+  // a ring, or the role's shape, and the name. A face that is not read yet
+  // shows as the shape, and a later look draws it. The plates are drawn
+  // again only when a speaker, a name or a face changed.
+  function paintPlates(tab) {
+    var s = tab.stage;
+    var list = castOf(tab);
+    var sources = list.map(function (who) {
+      var source = who.face !== null ? picture(who.face) : null;
+      if (source === null) who.face = null;
+      return source;
+    });
+    var key = list
+      .map(function (who) {
+        return who.role + who.voice + ":" + who.name + ":" + who.face;
+      })
+      .join("|");
+    if (key === s.plateKey) return;
+    s.plateKey = key;
+    s.platesEl.textContent = "";
+    list.forEach(function (who, i) {
+      // The one word in a plate's class is a role of the fixed table.
+      var plate = el("div", "stage-plate r-" + who.role);
+      plate.classList.toggle("v-2", who.voice > 0);
+      plate.classList.toggle("faced", sources[i] !== null);
+      var mark = el("div", "stage-plate-mark");
+      if (sources[i] !== null) {
+        var face = el("canvas", "stage-plate-face");
+        copy(sources[i], face, PLATE);
+        mark.appendChild(face);
+      }
+      var name = el("div", "stage-plate-name");
+      name.textContent = who.name;
+      plate.appendChild(mark);
+      plate.appendChild(name);
+      s.platesEl.appendChild(plate);
+    });
+    // Three or four plates are smaller.
+    for (var n = 1; n <= MAX_PLATES; n++) s.platesEl.classList.toggle("n" + n, list.length === n);
   }
 
   // A read picture, ready to draw, or null: not read yet, or refused. The
@@ -1030,7 +1113,9 @@
     paintFrame(s);
     paintPulse(s);
     var now = Date.now();
-    paintShot(s, s.layer.classList.contains("idle"), now);
+    var idle = s.layer.classList.contains("idle");
+    paintShot(s, idle, now);
+    if (idle) paintPlates(tab);
     var newest = s.cards.length - 1;
     s.cards.forEach(function (c, i) {
       // The role is the speaker's own, as it is now. A role that is not in
@@ -1050,7 +1135,7 @@
       c.el.classList.toggle("v-2", two && c.voice === 1);
       c.nameEl.textContent = named ? nameOf(role, c.voice) : "";
       paintFace(c, named ? faceOf(role, c.voice) : null);
-      c.el.classList.toggle("live", i === newest && !c.done);
+      c.el.classList.toggle("live", i === newest && !c.done && !idle);
     });
     fit(s);
   }
@@ -1076,18 +1161,22 @@
   // answers. A card older than those is one row. While the newest text is
   // cut, the rows go, the oldest first; then the other speaker's card is a
   // row; then it goes too. A text that is higher than the whole room shows
-  // its end, under a fade at the top.
+  // its end, under a fade at the top. At Stand by one row stays: the last
+  // card, under the plates.
   function fit(s) {
     var newest = s.cards.length - 1;
     if (newest < 0) return;
     var now = s.cards[newest];
-    var also = alsoOf(s);
+    var idle = s.layer.classList.contains("idle");
+    var also = idle ? -1 : alsoOf(s);
     s.cards.forEach(function (c, i) {
       c.el.classList.remove("out");
       c.el.classList.remove("long");
-      c.el.classList.toggle("now", i === newest || i === also);
+      c.el.classList.toggle("now", !idle && (i === newest || i === also));
       c.el.classList.toggle("also", i === also);
+      if (idle && i !== newest) c.el.classList.add("out");
     });
+    if (idle) return;
     for (var i = 0; i < newest && cut(now); i++) {
       if (i !== also) s.cards[i].el.classList.add("out");
     }
