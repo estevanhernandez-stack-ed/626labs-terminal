@@ -359,6 +359,29 @@ fn look(window: &tauri::Window) -> Option<Look> {
     })
 }
 
+/// The size that the readout shows (`ui/size.js`): the inside of the window
+/// in pixels of the screen, the two numbers that the file keeps. Nothing
+/// for a window that is small, or for a size that the file would not keep.
+pub fn readout(size: (u32, u32), away: bool) -> Option<(u32, u32)> {
+    let kept = Place {
+        x: 0,
+        y: 0,
+        width: size.0,
+        height: size.1,
+        maximized: false,
+    };
+    (!away && kept.good()).then_some(size)
+}
+
+/// The size of the window that called, for the readout. Any window may
+/// ask, the first one and a side window alike. It reads, and changes
+/// nothing: no file, no place.
+#[tauri::command(async)]
+pub fn window_size(window: tauri::Window) -> Option<(u32, u32)> {
+    let seen = look(&window)?;
+    readout(seen.size, seen.away)
+}
+
 /// The first window moved or changed its size. The file follows after
 /// `WRITE_GAP`, on a thread of its own.
 pub fn watch(window: &tauri::Window) {
@@ -822,7 +845,8 @@ mod tests {
                 .count(),
             1
         );
-        assert_eq!(main.matches("place::").count(), 3);
+        // The fourth is the readout's command (`size_page.rs`): it reads.
+        assert_eq!(main.matches("place::").count(), 4);
         let here = code(include_str!("place.rs"));
         assert!(here.contains(
             "pubfnwatch(window:&tauri::Window){ifwindow.label()!=crate::front::MAIN||off(){return;}"

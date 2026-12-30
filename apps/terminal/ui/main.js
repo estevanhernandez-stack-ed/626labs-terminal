@@ -1888,6 +1888,8 @@
     clearTimeout(timer);
     timer = setTimeout(function () {
       refit(active);
+      // The size readout (size.js) shows the cells of the tab in front.
+      if (active && !active.closed) window.SizeReadout.cells(active.term.cols, active.term.rows);
     }, 50);
   });
 

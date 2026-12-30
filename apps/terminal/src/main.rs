@@ -46,6 +46,8 @@ mod quiet;
 mod quote;
 mod resume;
 mod shell_report;
+#[cfg(test)]
+mod size_page;
 #[cfg(debug_assertions)]
 mod smoke;
 #[cfg(all(debug_assertions, target_os = "macos"))]
@@ -1161,6 +1163,7 @@ fn main() {
             frame::frame_state,
             frame::frame_drag,
             frame::frame_close,
+            place::window_size,
             stage_tally,
             mask_for_display,
             smoke_scenario,
