@@ -18,6 +18,24 @@ if ($env:LABS_ON_AIR -eq '1') {
         'PS ' + $name + ('>' * ($NestedPromptLevel + 1)) + ' '
     }
 }
+# A claude that the person starts in a plain tab opened on air gets the
+# Stage's hooks (stage.rs): the settings file goes first on its command line,
+# also with --continue and --resume, so a session that is taken up again
+# shows its cards. The function starts nothing by itself, and it adds one
+# flag and its file: the file is this program's own, and its name comes from
+# the tab's environment. A command line that has its own --settings stays as
+# it is. A function or an alias named claude from the person's profile stays
+# theirs. Not in a tab opened for a recipe: an approved command runs as it
+# was approved.
+if ($env:LABS_ON_AIR -eq '1' -and -not '@NONCE@' -and $env:LABS_STAGE_SETTINGS -and -not (Get-Command -Name claude -CommandType Function, Alias -ErrorAction Ignore)) {
+    function global:claude {
+        $real = Get-Command -Name claude -CommandType Application, ExternalScript -ErrorAction Ignore | Select-Object -First 1
+        if (-not $real) { throw 'claude was not found on PATH.' }
+        $more = @($args)
+        if ($env:LABS_STAGE_SETTINGS -and -not ($more -like '--settings*')) { $more = @('--settings', $env:LABS_STAGE_SETTINGS) + $more }
+        if ($MyInvocation.ExpectingInput) { $input | & $real @more } else { & $real @more }
+    }
+}
 # No nonce, no marks.
 if ('@NONCE@' -and $ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage' -and (Test-Path -LiteralPath 'Function:\PSConsoleHostReadLine')) {
     $global:__Lab626 = @{ Prompt = $function:prompt; Read = $function:PSConsoleHostReadLine; Busy = $false; Nonce = '@NONCE@' }

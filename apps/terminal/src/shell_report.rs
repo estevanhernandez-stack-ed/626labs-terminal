@@ -30,6 +30,16 @@
 //! and the init then gives it a prompt with the last folder name only. A
 //! plain tab opened on air runs the same init with an empty nonce, which
 //! leaves no marks.
+//!
+//! In that plain tab the init also defines a function `claude`. A session
+//! shows its cards on the Stage only when Claude Code has the Stage's
+//! settings file (`stage.rs`). A person who took a session up again with
+//! `claude --continue` left the flag out, and the Stage stayed dark for the
+//! whole show. The function puts `--settings` and the file first on the
+//! command line of the real program. It starts nothing by itself, it keeps a
+//! command line that has its own `--settings`, and it is not defined over a
+//! function or an alias of the person's profile. A tab opened for a recipe
+//! has no such function: there the approved command runs as it was approved.
 
 use std::ffi::OsString;
 
@@ -163,12 +173,70 @@ mod tests {
         // Before the wrapper takes the prompt, so the marks call the short one.
         let wrapper = script.find("Prompt=$function:prompt").expect("the wrapper");
         assert!(script.find(&prompt).unwrap() < wrapper);
-        assert_eq!(script.matches("LABS_ON_AIR").count(), 1);
+        // The second one is the gate of the function `claude`.
+        assert_eq!(script.matches("LABS_ON_AIR").count(), 2);
         // With no nonce there are no marks.
         assert!(script.contains("if(''-and$ExecutionContext"));
         let args = on_air_args();
         assert_eq!(args.len(), 3);
         assert_eq!(packed(args[2].to_str().unwrap()), script);
+    }
+
+    /// In a plain tab opened on air, a `claude` that the person starts gets
+    /// the Stage's settings file, also with `--continue` and `--resume`.
+    #[test]
+    fn on_air_a_claude_that_the_person_starts_gets_the_stage_s_settings() {
+        let script = packed(&init_script(""));
+        let function = packed(
+            r"if ($env:LABS_ON_AIR -eq '1' -and -not '' -and $env:LABS_STAGE_SETTINGS -and -not (Get-Command -Name claude -CommandType Function, Alias -ErrorAction Ignore)) {
+              function global:claude {
+              $real = Get-Command -Name claude -CommandType Application, ExternalScript -ErrorAction Ignore | Select-Object -First 1
+              if (-not $real) { throw 'claude was not found on PATH.' }
+              $more = @($args)
+              if ($env:LABS_STAGE_SETTINGS -and -not ($more -like '--settings*')) { $more = @('--settings', $env:LABS_STAGE_SETTINGS) + $more }
+              if ($MyInvocation.ExpectingInput) { $input | & $real @more } else { & $real @more }
+              } }",
+        );
+        assert_eq!(script.matches(&function).count(), 1);
+        // The variable is the one that a tab gets from the Stage.
+        assert_eq!(crate::stage::SETTINGS_VAR, "LABS_STAGE_SETTINGS");
+        assert_eq!(script.matches("LABS_STAGE_SETTINGS").count(), 3);
+        // The file's name comes from the tab's environment, and it is one
+        // argument: no text is built into a command line.
+        assert_eq!(script.matches("--settings").count(), 2);
+        assert!(script.contains("$more=@('--settings',$env:LABS_STAGE_SETTINGS)+$more"));
+        // The real program is started in one line, with the person's
+        // arguments as they were, and text from a pipe goes on to it.
+        assert_eq!(script.matches("&$real@more").count(), 2);
+        assert_eq!(script.matches("$real").count(), 4);
+        // The function starts nothing by itself, and builds no command text.
+        let whole = INIT.to_lowercase();
+        for word in [
+            "start-process",
+            "invoke-expression",
+            "iex ",
+            "invoke-command",
+            "[scriptblock]::create",
+            "start-job",
+            "-encodedcommand",
+        ] {
+            assert!(!whole.contains(word), "{word}");
+        }
+        assert_eq!(script.matches("functionglobal:claude{").count(), 1);
+        // A tab opened for a recipe has a nonce: the gate is then false, and
+        // an approved command runs as it was approved.
+        assert!(INIT.contains("-and -not '@NONCE@' -and $env:LABS_STAGE_SETTINGS"));
+        let recipe = packed(&init_script("00ff00ff00ff00ff00ff00ff00ff00ff"));
+        assert!(recipe.contains(
+            "if($env:LABS_ON_AIR-eq'1'-and-not'00ff00ff00ff00ff00ff00ff00ff00ff'-and$env:LABS_STAGE_SETTINGS"
+        ));
+        // After the short prompt, and before the wrapper of a recipe's tab.
+        let prompt = script
+            .find("functionglobal:prompt{$here=")
+            .expect("the prompt");
+        let wrapper = script.find("Prompt=$function:prompt").expect("the wrapper");
+        let at = script.find(&function).unwrap();
+        assert!(prompt < at && at < wrapper);
     }
 
     #[test]
