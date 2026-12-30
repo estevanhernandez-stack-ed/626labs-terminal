@@ -1782,7 +1782,7 @@ mod tests {
     fn a_window_ends_its_own_tabs_and_no_others() {
         let main = code(include_str!("main.rs"));
         assert!(main.contains(
-            "tauri::WindowEvent::Destroyed=>{letapp=window.app_handle();lettabs=app.state::<windows::Windows>().gone(window.label());fortabintabs{end_tab(app,&app.state::<Sessions>(),&app.state::<approval::Approvals>(),tab,);}app.state::<edit::Closings>().gone(window.label());app.state::<stage_inbox::Inbox>().frame().gone(window.label());}"
+            "tauri::WindowEvent::Destroyed=>{place::gone(window);letapp=window.app_handle();lettabs=app.state::<windows::Windows>().gone(window.label());fortabintabs{end_tab(app,&app.state::<Sessions>(),&app.state::<approval::Approvals>(),tab,);}app.state::<edit::Closings>().gone(window.label());app.state::<stage_inbox::Inbox>().frame().gone(window.label());}"
         ));
         // Every shell ends only when the app does.
         assert_eq!(main.matches("kill_all()").count(), 1);
