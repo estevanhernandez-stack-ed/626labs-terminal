@@ -90,7 +90,8 @@ pub fn unregister_toast_app_id() -> std::io::Result<()> {
 }
 
 /// The uninstall hook: removes what the Agent wrote to the registry (the Run
-/// key value, the toast sender and the Explorer menu entries). It keeps `%USERPROFILE%\.626labs\agent\`
+/// key value, the toast sender and the Explorer menu entries) and the
+/// Terminal's Start menu entry. It keeps `%USERPROFILE%\.626labs\agent\`
 /// and the machine key, so a reinstall resumes; Reset enrollment wipes them.
 /// Errors are ignored: an uninstall must not fail on a missing value.
 #[cfg(windows)]
@@ -99,6 +100,7 @@ pub fn remove_all() {
     let _ = unregister_toast_app_id();
     crate::shell_menu::remove();
     crate::menu_package::remove();
+    crate::start_menu::remove();
 }
 
 /// The uninstall path on macOS: removes the LaunchAgent file. It keeps the
@@ -348,6 +350,7 @@ mod tests {
         let body = &src[start..start + src[start..].find("\n}\n").unwrap()];
         assert!(body.contains("crate::shell_menu::remove();"), "{body}");
         assert!(body.contains("crate::menu_package::remove();"), "{body}");
+        assert!(body.contains("crate::start_menu::remove();"), "{body}");
     }
 
     /// The macOS twin: the LaunchAgent is written and removed from the places

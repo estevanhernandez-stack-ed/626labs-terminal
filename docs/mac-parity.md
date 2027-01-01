@@ -129,6 +129,7 @@ Five facts limit every row:
 
 | Feature | Windows | macOS | Difference or what it needs | Plain or connected | Proof | Item |
 |---|---|---|---|---|---|---|
+| Start menu entry (`start_menu.rs`) | "Terminal 626", made once by the Agent | not needed | The app itself is in Applications. | connected | none | 9 |
 | Classic right-click entries (`shell_menu.rs`) | Folder, background and drive entries | not done | macOS has no right-click entry. A Services entry is not built. | connected | none | 9 |
 | Menu package registration (`menu_package.rs`) | Windows 11 menu | not done | Windows only. The Mac entry points are in the last row of this table. | connected | none | - |
 | Explorer command DLL (`crates/shellext/`) | `IExplorerCommand` | not done | Windows only. No Finder Sync extension (it needs an Xcode project). | connected | none | - |
