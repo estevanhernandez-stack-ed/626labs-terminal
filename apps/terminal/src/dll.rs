@@ -58,8 +58,8 @@ mod tests {
     fn a_tab_sets_the_limit_before_its_console_opens() {
         let pty = squeezed(include_str!("pty.rs"));
         assert!(pty.contains("crate::dll::limit()?;letpair=native_pty_system()"));
-        // One place opens a console for a tab. The other two are tests.
-        assert_eq!(pty.matches("native_pty_system()").count(), 3);
+        // One place opens a console for a tab. The other three are tests.
+        assert_eq!(pty.matches("native_pty_system()").count(), 4);
         assert_eq!(pty.matches("crate::dll::limit()?;").count(), 1);
     }
 

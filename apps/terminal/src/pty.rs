@@ -283,7 +283,11 @@ fn start_folder(folder: Option<&str>) -> Result<PathBuf, String> {
 
 /// Reads a tab's output and sends it on as text, until the shell's end or a
 /// receiver that is gone. A character cut by a read waits for the next one.
-pub(crate) fn read_chunks<R: Read>(mut reader: R, tx: std::sync::mpsc::Sender<String>) {
+pub(crate) fn read_chunks<R: Read>(
+    mut reader: R,
+    tx: std::sync::mpsc::Sender<String>,
+    mut seen: impl FnMut(&str),
+) {
     let mut raw = [0u8; 8192];
     let mut pending: Vec<u8> = Vec::new();
     loop {
@@ -292,7 +296,11 @@ pub(crate) fn read_chunks<R: Read>(mut reader: R, tx: std::sync::mpsc::Sender<St
             Ok(n) => {
                 pending.extend_from_slice(&raw[..n]);
                 let data = decode_chunk(&mut pending);
-                if !data.is_empty() && tx.send(data).is_err() {
+                if data.is_empty() {
+                    continue;
+                }
+                seen(&data);
+                if tx.send(data).is_err() {
                     break;
                 }
             }
@@ -450,20 +458,54 @@ fn tab_command(
     } else {
         cmd.env_remove(ON_AIR);
     }
+    // A plain Command Prompt tells its folder from its prompt.
+    let is_cmd = shell
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("cmd"));
+    if is_cmd && args.is_empty() {
+        let own = cmd
+            .get_env(CMD_PROMPT)
+            .and_then(|p| p.to_str())
+            .map(str::to_owned);
+        cmd.env(CMD_PROMPT, cmd_prompt(own.as_deref()));
+    }
     cmd
 }
 
-/// The arguments of a tab: a PowerShell tab opened on air with none of its
-/// own gets the init that sets the short prompt (`shell_report.ps1`).
-fn tab_args(shell: &Path, args: &[OsString], on_air: bool) -> Vec<OsString> {
+/// The arguments of a tab: a PowerShell tab with none of its own gets the
+/// init (`shell_report.ps1`). It tells the shell's folder before each
+/// prompt, and on air it sets the short prompt: the init reads the mode from
+/// the tab's environment.
+fn tab_args(shell: &Path, args: &[OsString]) -> Vec<OsString> {
     let powershell = shell
         .file_stem()
         .and_then(|s| s.to_str())
         .is_some_and(|s| s == "pwsh" || s == "powershell");
-    if on_air && args.is_empty() && powershell {
-        crate::shell_report::on_air_args()
+    if args.is_empty() && powershell {
+        crate::shell_report::plain_args()
     } else {
         args.to_vec()
+    }
+}
+
+/// The variable that holds the prompt of a Command Prompt.
+const CMD_PROMPT: &str = "PROMPT";
+/// In a Command Prompt's prompt: the shell's folder as `OSC 9 ; 9 ; folder
+/// ST` (`folder_mark.rs`). `$E` is ESC and `$P` is the drive and the path.
+const CMD_HERE: &str = "$E]9;9;$P$E\\";
+/// The prompt of a Command Prompt that has none of its own.
+const CMD_USUAL: &str = "$P$G";
+
+/// The prompt of a Command Prompt tab: the person's own, or the usual one,
+/// after the part that tells the folder. A prompt that tells it already
+/// stays as it is.
+fn cmd_prompt(own: Option<&str>) -> String {
+    let own = own.filter(|p| !p.is_empty()).unwrap_or(CMD_USUAL);
+    if own.contains("]9;9;") {
+        own.to_owned()
+    } else {
+        format!("{CMD_HERE}{own}")
     }
 }
 
@@ -635,7 +677,7 @@ impl Sessions {
         // Read once: the tab keeps what it started with.
         let mode = app.state::<crate::broadcast::Broadcast>().inner().clone();
         let on_air = mode.is_on();
-        let args = tab_args(&shell, args, on_air);
+        let args = tab_args(&shell, args);
         // A zsh or bash tab takes its short prompt from start files.
         #[cfg(unix)]
         let (args, short) = {
@@ -702,7 +744,17 @@ impl Sessions {
         // One thread reads, one runs the output through broadcast mode's
         // mask (a quiet tab must still flush a held tail) and emits.
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || read_chunks(reader, tx));
+        // The folder that the shell says it is in is read here, from the
+        // text as the shell wrote it (`folder_mark.rs`).
+        let told = app.clone();
+        std::thread::spawn(move || {
+            let mut marks = crate::folder_mark::Reader::new(crate::folder_mark::this_host());
+            read_chunks(reader, tx, |text| {
+                if let Some(folder) = marks.push(text) {
+                    crate::note_folder(&told, id, &folder);
+                }
+            });
+        });
         std::thread::spawn(move || {
             crate::broadcast::pump(rx, mode, crate::broadcast::stream::Filter::new, |data| {
                 crate::windows::emit_tab(&app, id, "pty-output", Output { id, data })
@@ -1031,6 +1083,8 @@ mod tests {
     }
 
     /// Off air a tab gets none of the three: no variable and no short prompt.
+    /// The init of a PowerShell tab sets the short prompt only when the
+    /// tab's own environment says on air.
     #[test]
     fn a_tab_opened_off_air_gets_nothing_of_it() {
         let cmd = tab_command(Path::new("cmd.exe"), &std::env::temp_dir(), &[], &[], false);
@@ -1038,8 +1092,12 @@ mod tests {
         // The person's own value, or none. It is never printed.
         let theirs = shell_command(Path::new("cmd.exe"), &std::env::temp_dir(), &[], &[]);
         assert!(cmd.get_env("CLAUDE_CODE_HIDE_CWD") == theirs.get_env("CLAUDE_CODE_HIDE_CWD"));
-        for shell in ["pwsh.exe", "powershell.exe", "cmd.exe", "zsh", "bash"] {
-            assert!(tab_args(Path::new(shell), &[], false).is_empty(), "{shell}");
+        for shell in ["pwsh.exe", "powershell.exe"] {
+            let cmd = tab_command(Path::new(shell), &std::env::temp_dir(), &[], &[], false);
+            assert!(cmd.get_env("LABS_ON_AIR").is_none(), "{shell}");
+            let init = tab_args(Path::new(shell), &[]);
+            let init = init[2].to_str().unwrap();
+            assert!(init.starts_with("if ($env:LABS_ON_AIR -eq '1') {\nfunction global:prompt {"));
         }
     }
 
@@ -1106,18 +1164,62 @@ mod tests {
         }
     }
 
+    /// On air and off air: the init reads the mode from the tab's own
+    /// environment, so the arguments are the same.
     #[test]
-    fn only_a_plain_powershell_tab_on_air_gets_the_prompt_init() {
+    fn only_a_plain_powershell_tab_gets_the_init() {
         for shell in ["pwsh.exe", "powershell.exe", "pwsh"] {
-            let got = tab_args(Path::new(shell), &[], true);
-            assert!(got == crate::shell_report::on_air_args(), "{shell}");
+            let got = tab_args(Path::new(shell), &[]);
+            assert!(got == crate::shell_report::plain_args(), "{shell}");
+            // With no nonce: a plain tab leaves no marks of a command.
+            assert!(got == crate::shell_report::shell_args(""), "{shell}");
         }
-        for shell in ["cmd.exe", "zsh", "bash", "fish"] {
-            assert!(tab_args(Path::new(shell), &[], true).is_empty(), "{shell}");
+        for shell in ["cmd.exe", "zsh", "bash", "fish", "pwsh-preview.exe"] {
+            assert!(tab_args(Path::new(shell), &[]).is_empty(), "{shell}");
         }
         // A result tab's arguments already hold the init.
         let own = crate::shell_report::shell_args("00ff");
-        assert!(tab_args(Path::new("pwsh.exe"), &own, true) == own);
+        assert!(tab_args(Path::new("pwsh.exe"), &own) == own);
+    }
+
+    #[test]
+    fn a_command_prompt_tells_its_folder_from_its_prompt() {
+        // ESC ] 9 ; 9 ; the drive and the path, then ESC and a backslash.
+        assert_eq!(CMD_HERE, "$E]9;9;$P$E\\");
+        assert_eq!(cmd_prompt(None), "$E]9;9;$P$E\\$P$G");
+        assert_eq!(cmd_prompt(Some("")), "$E]9;9;$P$E\\$P$G");
+        // The person's own prompt stays, after the part that tells.
+        assert_eq!(cmd_prompt(Some("$T $P$G")), "$E]9;9;$P$E\\$T $P$G");
+        // One that tells the folder already is not told twice.
+        let own = "$e]9;9;$P$e\\$P$G";
+        assert_eq!(cmd_prompt(Some(own)), own);
+
+        let dir = Path::new("C:\\x");
+        let prompt = |shell: &str, args: &[OsString], on_air: bool| {
+            let cmd = tab_command(Path::new(shell), dir, args, &[], on_air);
+            cmd.get_env(CMD_PROMPT).map(|p| p.to_owned())
+        };
+        let theirs = CommandBuilder::new("x")
+            .get_env(CMD_PROMPT)
+            .map(|p| p.to_owned());
+        let want = cmd_prompt(theirs.as_deref().and_then(|p| p.to_str()));
+        for shell in ["cmd.exe", "C:\\Windows\\System32\\cmd.exe", "CMD.EXE"] {
+            for on_air in [false, true] {
+                assert!(
+                    prompt(shell, &[], on_air) == Some(want.clone().into()),
+                    "{shell}"
+                );
+            }
+            // A Command Prompt that was given a command keeps its prompt.
+            assert!(
+                prompt(shell, &["/c".into(), "ver".into()], false) == theirs,
+                "{shell}"
+            );
+        }
+        // No other shell gets the variable changed.
+        for shell in ["pwsh.exe", "powershell.exe", "zsh", "bash", "cmder.exe"] {
+            assert!(prompt(shell, &[], false) == theirs, "{shell}");
+        }
     }
 
     /// The mode is read once, when the tab starts, and both helpers get it.
@@ -1128,7 +1230,7 @@ mod tests {
         let packed: String = source.split_whitespace().collect();
         for once in [
             "leton_air=mode.is_on();",
-            "letargs=tab_args(&shell,args,on_air);",
+            "letargs=tab_args(&shell,args);",
             "letcmd=tab_command(&shell,&dir,&args,&set,on_air);",
         ] {
             assert_eq!(packed.matches(once).count(), 1, "{once}");
@@ -1399,5 +1501,219 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A reader that gives its bytes a few at a time, as a slow shell does.
+    struct Drip {
+        bytes: Vec<u8>,
+        at: usize,
+        step: usize,
+    }
+
+    impl Read for Drip {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.step.min(self.bytes.len() - self.at).min(buf.len());
+            buf[..n].copy_from_slice(&self.bytes[self.at..self.at + n]);
+            self.at += n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn the_reader_sees_each_piece_that_goes_to_the_window() {
+        #[cfg(windows)]
+        let here = "C:\\work\\caf\u{e9}";
+        #[cfg(unix)]
+        let here = "/work/caf\u{e9}";
+        let text = format!("one\r\n\x1b]9;9;{here}\x1b\\PS> tw\u{f6}");
+        for step in [1, 2, 3, 7, 8192] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let drip = Drip {
+                bytes: text.clone().into_bytes(),
+                at: 0,
+                step,
+            };
+            let mut marks = crate::folder_mark::Reader::new(None);
+            let mut seen = String::new();
+            let mut folders = Vec::new();
+            read_chunks(drip, tx, |piece| {
+                // A piece with no whole character yet is not a piece.
+                assert!(!piece.is_empty());
+                seen.push_str(piece);
+                folders.extend(marks.push(piece));
+            });
+            // The same text, whole characters only, and nothing taken out.
+            let sent: Vec<String> = rx.iter().collect();
+            assert!(sent.iter().all(|piece| !piece.is_empty()), "step {step}");
+            assert_eq!(sent.concat(), text, "step {step}");
+            assert_eq!(seen, text, "step {step}");
+            // The folder is read across the edges of the pieces.
+            assert_eq!(folders, vec![here.to_owned()], "step {step}");
+        }
+        // A window that is gone ends the read, after the piece was seen.
+        let (tx, rx) = std::sync::mpsc::channel();
+        drop(rx);
+        let mut pieces = 0;
+        let drip = Drip {
+            bytes: b"abcdef".to_vec(),
+            at: 0,
+            step: 2,
+        };
+        read_chunks(drip, tx, |_| pieces += 1);
+        assert_eq!(pieces, 1);
+    }
+
+    /// What one real shell wrote, and the folders that it told.
+    #[cfg(windows)]
+    struct Told {
+        raw: String,
+        folders: Vec<String>,
+    }
+
+    /// Starts a real shell on ConPTY as a tab does and reads until it is
+    /// quiet. Then types each line, and reads until quiet again.
+    #[cfg(windows)]
+    fn real_tab(shell: &Shell, args: &[OsString], dir: &Path, lines: &[String]) -> Told {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 120,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("ConPTY opens");
+        let cmd = tab_command(&shell.path, dir, args, &[], false);
+        let mut child = pair.slave.spawn_command(cmd).expect("the shell starts");
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let mut writer = pair.master.take_writer().unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut told = Told {
+            raw: String::new(),
+            folders: Vec::new(),
+        };
+        let mut marks = crate::folder_mark::Reader::new(None);
+        let mut pending = Vec::new();
+        let mut answered = 0;
+        // Reads until nothing came for a while, and answers the cursor
+        // question as xterm does.
+        let mut quiet = |told: &mut Told, writer: &mut Box<dyn Write + Send>| {
+            let deadline = Instant::now() + Duration::from_secs(90);
+            let mut last = Instant::now();
+            let mut any = false;
+            while Instant::now() < deadline
+                && !(any && last.elapsed() > Duration::from_millis(2500))
+            {
+                if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(100)) {
+                    pending.extend_from_slice(&chunk);
+                    let text = decode_chunk(&mut pending);
+                    told.folders.extend(marks.push(&text));
+                    told.raw.push_str(&text);
+                    while told.raw.matches("\x1b[6n").count() > answered {
+                        writer.write_all(b"\x1b[1;1R").unwrap();
+                        answered += 1;
+                    }
+                    any = true;
+                    last = Instant::now();
+                }
+            }
+        };
+        quiet(&mut told, &mut writer);
+        for line in lines {
+            writer.write_all(format!("{line}\r").as_bytes()).unwrap();
+            writer.flush().unwrap();
+            quiet(&mut told, &mut writer);
+        }
+        let _ = child.kill();
+        told
+    }
+
+    /// The text of raw output with its escape sequences taken out.
+    #[cfg(windows)]
+    fn shown(raw: &str) -> String {
+        let mut out = String::new();
+        let mut chars = raw.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c != '\x1b' {
+                out.push(c);
+                continue;
+            }
+            match chars.next() {
+                Some('[') => {
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// The real thing: each shell of this machine on ConPTY, started as a
+    /// plain tab, with the profile of whoever runs it. Nothing is typed into
+    /// a shell that keeps a history. Run it with
+    /// `cargo test -p terminal real_shells_tell -- --ignored --nocapture`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "starts real shells with the profile of whoever runs it"]
+    fn real_shells_tell_their_folder() {
+        let start = tempfile_dir("told-start");
+        let next = tempfile_dir("told-next");
+        let same = |a: &str, b: &Path| {
+            a.trim_end_matches('\\')
+                .eq_ignore_ascii_case(b.to_string_lossy().trim_end_matches('\\'))
+        };
+        for shell in shells_here() {
+            let is_cmd = shell.id == "cmd";
+            // What the person saw before: a start with no init.
+            let before = (!is_cmd).then(|| real_tab(&shell, &[], &start, &[]));
+            let mut args = tab_args(&shell.path, &[]);
+            let line = if is_cmd {
+                format!("cd /d {}", next.display())
+            } else {
+                // The history file of the person who runs this stays as it is.
+                let init = args[2].to_str().unwrap().to_owned();
+                args[2] =
+                    format!("Set-PSReadLineOption -HistorySaveStyle SaveNothing\n{init}").into();
+                format!("Set-Location -LiteralPath '{}'", next.display())
+            };
+            let told = real_tab(&shell, &args, &start, &[line]);
+            println!("== {}", shell.label);
+            println!("   folders: {:?}", told.folders);
+            println!("   shown: {:?}", shown(&told.raw));
+            if let Some(before) = &before {
+                println!("   shown with no init: {:?}", shown(&before.raw));
+                assert!(before.folders.is_empty(), "{:?}", before.folders);
+            }
+            let first = told.folders.first().expect("a folder at the first prompt");
+            let last = told.folders.last().unwrap();
+            assert!(same(first, &start), "{first:?}");
+            assert!(same(last, &next), "{last:?}");
+            // The mark itself is not text on the screen.
+            assert!(!shown(&told.raw).contains("9;9;"), "{}", shell.label);
+        }
+        let _ = fs::remove_dir_all(&start);
+        let _ = fs::remove_dir_all(&next);
     }
 }

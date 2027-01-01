@@ -442,7 +442,7 @@ mod tests {
     /// The output of a fake reader through the pump, as the window gets it.
     fn through(bytes: &[u8], mode: &Broadcast) -> String {
         let (tx, rx) = channel();
-        crate::pty::read_chunks(Cursor::new(bytes.to_vec()), tx);
+        crate::pty::read_chunks(Cursor::new(bytes.to_vec()), tx, |_| {});
         let mut got = String::new();
         pump(rx, mode.clone(), stream::Filter::new, |s| {
             got.push_str(&s);
