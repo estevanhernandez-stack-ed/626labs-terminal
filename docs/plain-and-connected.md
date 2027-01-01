@@ -19,6 +19,7 @@ How to read the table:
 | Paste, and an image on the clipboard sent as a key | plain | full run | code | `paste`, `paste-image`, `text-box`; `paste::tests` | The image goes to the program as Ctrl+V on macOS and as Alt+V on Windows. The program must read the clipboard itself. |
 | Open at a folder (`--dir`), one window | plain | yes | code | `dir`, `second-launch` | One window only. A second launch adds a tab. |
 | Open a folder or a Markdown file from Finder | plain | yes | not on Windows (see the next row) | `open-folder`, `open-md`, `open-event` (a bundle run) | The app is never the default for either. |
+| Start menu entry "Terminal 626" | connected | not on macOS (the app is in Applications) | yes, code | `apps/agent/src/start_menu.rs` tests | The Agent makes the entry, once. |
 | Explorer menu "Open in 626 Terminal" | connected | not on macOS | yes, code | `apps/agent/src/shell_menu.rs` tests | The Agent writes the menu. |
 | Tab title from the folder and from the program | plain | yes | code | `dir`; `title::tests` | The folder is where the tab started. A `cd` does not change it. |
 | Tab mark, and the Dock bounce or taskbar flash | plain | yes (bounce needs eyes) | code | `attention::tests` | No sound and no system notification. |

@@ -55,6 +55,7 @@ pub mod settings;
 pub mod shell_menu;
 #[cfg(all(debug_assertions, target_os = "macos"))]
 pub mod smoke;
+pub mod start_menu;
 pub mod startup;
 pub mod timed;
 pub mod tray;
@@ -750,7 +751,8 @@ fn watch_inbox(app: AppHandle) {
 
 /// Every 5 s: notice sessions that ended on their own (logged, saved) and
 /// keep the tray's count true.
-/// Sets "Open in 626 Terminal" in Explorer's menu, off the main thread:
+/// Sets the Terminal's Start menu entry (quick, so first), and
+/// "Open in 626 Terminal" in Explorer's menu, off the main thread:
 /// Windows can take seconds to register the package. The package carries the
 /// entry on the Windows 11 menu, for a folder, a folder's background and a
 /// Markdown file. The
@@ -758,6 +760,7 @@ fn watch_inbox(app: AppHandle) {
 /// register.
 fn sync_explorer_menu() {
     std::thread::spawn(|| {
+        start_menu::sync();
         let packaged = menu_package::sync();
         shell_menu::sync(packaged);
     });
@@ -1277,6 +1280,10 @@ mod tests {
         let code = &src[..src.find("\nmod tests {").unwrap()];
         assert_eq!(code.matches("menu_package::sync(").count(), 1);
         assert_eq!(code.matches("shell_menu::sync(").count(), 1);
+        // The Start menu entry goes with them: off the main thread, and never
+        // from a debug build.
+        assert!(body.contains("start_menu::sync();"), "{body}");
+        assert_eq!(code.matches("start_menu::sync(").count(), 1);
     }
 
     /// A debug build would point Explorer's menu at the build folder.
