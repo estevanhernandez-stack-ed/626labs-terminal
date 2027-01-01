@@ -1205,7 +1205,14 @@ mod tests {
             .get_env(CMD_PROMPT)
             .map(|p| p.to_owned());
         let want = cmd_prompt(theirs.as_deref().and_then(|p| p.to_str()));
-        for shell in ["cmd.exe", "C:\\Windows\\System32\\cmd.exe", "CMD.EXE"] {
+        // A path with backslashes is a path only on Windows, where Command
+        // Prompt is.
+        let mut shells = vec!["cmd.exe", "CMD.EXE"];
+        if cfg!(windows) {
+            shells.push("C:\\Windows\\System32\\cmd.exe");
+        }
+        assert_eq!(shells.len(), if cfg!(windows) { 3 } else { 2 });
+        for shell in shells {
             for on_air in [false, true] {
                 assert!(
                     prompt(shell, &[], on_air) == Some(want.clone().into()),
