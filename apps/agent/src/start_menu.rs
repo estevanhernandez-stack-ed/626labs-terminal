@@ -61,6 +61,7 @@ mod win {
     use std::path::{Path, PathBuf};
     use windows::core::{Interface, HSTRING, PCWSTR};
     use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+    use windows::Win32::Storage::FileSystem::GetLongPathNameW;
     use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile,
@@ -97,6 +98,18 @@ mod win {
     pub(super) fn text(buf: &[u16]) -> String {
         let end = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
         String::from_utf16_lossy(&buf[..end])
+    }
+
+    /// `path` with no short names (`RUNNER~1`). Windows puts the long form in
+    /// a shortcut, so the two sides of a comparison must both be long. A path
+    /// that is gone stays as it is.
+    pub(super) fn long(path: &Path) -> PathBuf {
+        let mut buf = [0u16; 1024];
+        let n = unsafe { GetLongPathNameW(PCWSTR(wide(path).as_ptr()), Some(&mut buf)) } as usize;
+        if n == 0 || n >= buf.len() {
+            return path.to_owned();
+        }
+        PathBuf::from(text(&buf[..n]))
     }
 
     /// The user's own Programs folder in the Start menu.
@@ -154,7 +167,8 @@ mod win {
             disk.Load(PCWSTR(name.as_ptr()), STGM_READWRITE)?;
             let (mut buf, mut index) = ([0u16; 1024], 0);
             link.GetIconLocation(&mut buf, &mut index)?;
-            if !same(&text(&buf), &agent.to_string_lossy()) {
+            let icon = long(Path::new(&text(&buf)));
+            if !same(&icon.to_string_lossy(), &agent.to_string_lossy()) {
                 return Ok(());
             }
             link.SetIconLocation(PCWSTR(wide(terminal).as_ptr()), 0)?;
@@ -200,7 +214,8 @@ mod win {
     pub(super) fn sync_at(p: &Places) -> io::Result<()> {
         let _com = Com::start();
         let file = p.folder.join(format!("{NAME}.lnk"));
-        let terminal = p.terminal.to_string_lossy();
+        let (exe, agent) = (long(p.terminal), long(p.agent));
+        let terminal = exe.to_string_lossy();
         // A file that cannot be read as a shortcut is not ours: an error, and
         // it stays.
         let target = match file.try_exists()? {
@@ -208,8 +223,8 @@ mod win {
             false => None,
         };
         match step(target.as_deref(), made_for(p.key).as_deref(), &terminal) {
-            Step::Write => write(&file, p.terminal, p.home)?,
-            Step::Keep => repair(&file, p.terminal, p.agent)?,
+            Step::Write => write(&file, &exe, p.home)?,
+            Step::Keep => repair(&file, &exe, &agent)?,
             Step::Leave => return Ok(()),
         }
         remember(p.key, &terminal)
@@ -219,7 +234,7 @@ mod win {
     pub(super) fn remove_at(folder: &Path, key: &str, terminal: &Path) {
         let _com = Com::start();
         let file = folder.join(format!("{NAME}.lnk"));
-        if read(&file).is_ok_and(|t| same(&t, &terminal.to_string_lossy())) {
+        if read(&file).is_ok_and(|t| same(&t, &long(terminal).to_string_lossy())) {
             let _ = std::fs::remove_file(&file);
         }
         forget(key);
@@ -384,11 +399,11 @@ mod tests {
         fn the_first_start_makes_it_and_a_deleted_one_stays_away() {
             let s = Scratch::new("first");
             s.sync("terminal.exe").unwrap();
-            assert_eq!(s.target(), s.at("terminal.exe"));
+            assert_eq!(s.target(), long(&s.at("terminal.exe")));
             let _com = Com::start();
             let seen = see(&s.file());
-            assert_eq!(Path::new(&seen.icon), s.at("terminal.exe"));
-            assert_eq!(Path::new(&seen.folder), s.dir.path());
+            assert_eq!(Path::new(&seen.icon), long(&s.at("terminal.exe")));
+            assert_eq!(long(Path::new(&seen.folder)), long(s.dir.path()));
             assert_eq!(seen.app_id, "");
 
             std::fs::remove_file(s.file()).unwrap();
@@ -426,7 +441,7 @@ mod tests {
 
             s.sync("terminal.exe").unwrap();
             let seen = see(&s.file());
-            assert_eq!(Path::new(&seen.icon), s.at("terminal.exe"));
+            assert_eq!(Path::new(&seen.icon), long(&s.at("terminal.exe")));
             assert_eq!(seen.app_id, "");
             assert_eq!(seen.hotkey, 0x0654);
         }
@@ -436,7 +451,7 @@ mod tests {
             let s = Scratch::new("moved");
             s.sync("other.exe").unwrap();
             s.sync("terminal.exe").unwrap();
-            assert_eq!(s.target(), s.at("terminal.exe"));
+            assert_eq!(s.target(), long(&s.at("terminal.exe")));
 
             let t = Scratch::new("theirs");
             {
@@ -444,7 +459,7 @@ mod tests {
                 write(&t.file(), &t.at("other.exe"), t.dir.path()).unwrap();
             }
             t.sync("terminal.exe").unwrap();
-            assert_eq!(t.target(), t.at("other.exe"));
+            assert_eq!(t.target(), long(&t.at("other.exe")));
             remove_at(&t.at("menu"), &t.key, &t.at("terminal.exe"));
             assert!(t.file().exists());
         }
