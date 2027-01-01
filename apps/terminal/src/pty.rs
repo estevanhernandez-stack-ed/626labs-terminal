@@ -1186,6 +1186,8 @@ mod tests {
     fn a_command_prompt_tells_its_folder_from_its_prompt() {
         // ESC ] 9 ; 9 ; the drive and the path, then ESC and a backslash.
         assert_eq!(CMD_HERE, "$E]9;9;$P$E\\");
+        // The variable that Command Prompt reads its prompt from.
+        assert_eq!(CMD_PROMPT, "PROMPT");
         assert_eq!(cmd_prompt(None), "$E]9;9;$P$E\\$P$G");
         assert_eq!(cmd_prompt(Some("")), "$E]9;9;$P$E\\$P$G");
         // The person's own prompt stays, after the part that tells.

@@ -349,6 +349,14 @@ mod tests {
         assert_eq!(read(&format!("\x1b[9;9;{HOME}\x07")), None);
         assert_eq!(read(&format!("]9;9;{HOME}\x07")), None);
         assert_eq!(read(&format!("9;9;{HOME}\x07")), None);
+        // A title ends with BEL or with ESC and a backslash. The output
+        // after it is plain text again, so the quick way out of `push`
+        // holds for it.
+        for end in ["\x07", "\x1b\\"] {
+            let mut reader = Reader::new(None);
+            assert_eq!(reader.push(&format!("\x1b]0;a title{end}")), None);
+            assert!(matches!(reader.at, At::Text), "{end:?}");
+        }
     }
 
     #[test]
