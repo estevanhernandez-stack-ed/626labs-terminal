@@ -284,7 +284,11 @@ mod tests {
             (Some(OLD), Some(HERE), Step::Leave),
             (Some(OLD), None, Step::Leave),
         ] {
-            assert_eq!(step(target, made_for, HERE), want, "{target:?} {made_for:?}");
+            assert_eq!(
+                step(target, made_for, HERE),
+                want,
+                "{target:?} {made_for:?}"
+            );
         }
         assert_eq!(step(Some(&HERE.to_uppercase()), None, HERE), Step::Keep);
     }
