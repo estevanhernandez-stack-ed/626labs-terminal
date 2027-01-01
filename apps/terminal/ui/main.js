@@ -1056,12 +1056,19 @@
     accent: "--st-accent",
     accent2: "--st-accent-2",
     voice2: "--st-voice-2",
+    driver: "--st-driver",
     on: "--st-on",
+    track: "--st-track",
   };
   var THEME_PX = {
     workText: "--st-work-text",
     workCell: "--st-work-cell",
     workPulse: "--st-work-pulse",
+  };
+  // The time of the Stage's own fade. Never under 600 ms: that is the
+  // least for a change of brightness on a stream.
+  var THEME_MS = {
+    fade: "--st-fade",
   };
   function stageTheme(look) {
     var root = document.documentElement;
@@ -1074,6 +1081,11 @@
       var n = look ? look[key] : null;
       if (typeof n === "number" && n >= 20 && n <= 40 && Math.floor(n) === n) root.style.setProperty(THEME_PX[key], n + "px");
       else root.style.removeProperty(THEME_PX[key]);
+    });
+    Object.keys(THEME_MS).forEach(function (key) {
+      var n = look ? look[key] : null;
+      if (typeof n === "number" && n >= 600 && n <= 2000 && Math.floor(n) === n) root.style.setProperty(THEME_MS[key], n + "ms");
+      else root.style.removeProperty(THEME_MS[key]);
     });
   }
 
