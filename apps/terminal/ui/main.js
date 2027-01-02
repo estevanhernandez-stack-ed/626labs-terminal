@@ -220,7 +220,8 @@
     }
     var mark = tab.mark;
     // A bell says more than "this tab opened behind": it gets its own mark.
-    if (signal === "bell" && mark && mark.what === "opened") mark = null;
+    // So does the word of the session's own hook.
+    if (signal !== "working" && mark && mark.what === "opened") mark = null;
     invoke("tab_attention", {
       mark: mark,
       signal: signal,
@@ -1862,6 +1863,19 @@
   on("stage", function (event) {
     var p = event.payload;
     if (p && typeof p.tab === "number") window.Stage.card(byId(p.tab), p);
+  });
+
+  // What the session in a tab does now, as its own hooks say it
+  // (tab_state.rs): one of three words. Rust checked the tab's token. The
+  // rule for the mark is in attention.rs.
+  on("tab-state", function (event) {
+    var p = event.payload;
+    var tab = p && typeof p.tab === "number" ? byId(p.tab) : null;
+    if (!tab) return;
+    if (p.state === "working") {
+      tab.workedAt = Date.now();
+      if (tab.mark !== null && !tab.heldDoc) attention(tab, "working");
+    } else if (p.state === "asks" || p.state === "done") attention(tab, p.state);
   });
 
   on("broadcast", function (event) {

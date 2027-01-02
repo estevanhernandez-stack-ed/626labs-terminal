@@ -69,6 +69,8 @@ mod stream_windows;
 #[cfg(test)]
 mod strip_page;
 mod tab_move;
+mod tab_state;
+mod tab_state_inbox;
 mod tabmenu;
 mod title;
 mod vendor;
@@ -1362,6 +1364,8 @@ fn main() {
             );
             // The reader of the hook's drops; it first clears what is left.
             stage_inbox::start(app.handle().clone());
+            // The reader of the tab states, on air and off air.
+            tab_state_inbox::start(app.handle().clone());
             // The one window. On air it opens without taking the keyboard.
             front::open_main(app)?;
             // The link waits for `ui_ready`; this starts it anyway after 15 s.

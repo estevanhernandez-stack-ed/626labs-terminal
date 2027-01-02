@@ -79,7 +79,8 @@
 //! - nothing from the Lab, the page or the pipe reaches it: the page sends
 //!   a place in the list, and gets neither the id nor the line.
 //!
-//! The hook writes only on air, so off air no id is learned. A tab that got
+//! The hook writes the id only on air, so off air no id is learned (off air
+//! it writes the tab's state alone, `tab_state.rs`). A tab that got
 //! the line keeps its id for the next start. The person stops it by closing
 //! the tab or by taking its role away.
 

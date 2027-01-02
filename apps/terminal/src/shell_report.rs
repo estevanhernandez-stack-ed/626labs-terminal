@@ -35,8 +35,9 @@
 //! A tab opened while broadcast mode is on has `LABS_ON_AIR=1` (`pty.rs`),
 //! and the init then gives it a prompt with the last folder name only.
 //!
-//! In that plain tab the init also defines a function `claude`. A session
-//! shows its cards on the Stage only when Claude Code has the Stage's
+//! In a plain tab, on air or off air, the init also defines a function
+//! `claude`. A session tells the tab's state (`tab_state.rs`), and on air
+//! shows its cards on the Stage, only when Claude Code has the Terminal's
 //! settings file (`stage.rs`). A person who took a session up again with
 //! `claude --continue` left the flag out, and the Stage stayed dark for the
 //! whole show. The function puts `--settings` and the file first on the
@@ -179,8 +180,8 @@ mod tests {
         // Before the wrapper takes the prompt, so the marks call the short one.
         let wrapper = script.find("Prompt=$function:prompt").expect("the wrapper");
         assert!(script.find(&prompt).unwrap() < wrapper);
-        // The second one is the gate of the function `claude`.
-        assert_eq!(script.matches("LABS_ON_AIR").count(), 2);
+        // The function `claude` does not ask for the mode.
+        assert_eq!(script.matches("LABS_ON_AIR").count(), 1);
         // With no nonce there are no marks.
         assert!(script.contains("if(''-and$ExecutionContext"));
         let args = plain_args();
@@ -238,13 +239,14 @@ mod tests {
         assert_eq!(packed(args[2].to_str().unwrap()), script);
     }
 
-    /// In a plain tab opened on air, a `claude` that the person starts gets
-    /// the Stage's settings file, also with `--continue` and `--resume`.
+    /// In a plain tab, on air or off air, a `claude` that the person starts
+    /// gets the Terminal's settings file, also with `--continue` and
+    /// `--resume`.
     #[test]
-    fn on_air_a_claude_that_the_person_starts_gets_the_stage_s_settings() {
+    fn a_claude_that_the_person_starts_in_a_plain_tab_gets_the_terminal_s_settings() {
         let script = packed(&init_script(""));
         let function = packed(
-            r"if ($env:LABS_ON_AIR -eq '1' -and -not '' -and $env:LABS_STAGE_SETTINGS -and -not (Get-Command -Name claude -CommandType Function, Alias -ErrorAction Ignore)) {
+            r"if (-not '' -and $env:LABS_STAGE_SETTINGS -and -not (Get-Command -Name claude -CommandType Function, Alias -ErrorAction Ignore)) {
               function global:claude {
               $real = Get-Command -Name claude -CommandType Application, ExternalScript -ErrorAction Ignore | Select-Object -First 1
               if (-not $real) { throw 'claude was not found on PATH.' }
@@ -281,11 +283,13 @@ mod tests {
         assert_eq!(script.matches("functionglobal:claude{").count(), 1);
         // A tab opened for a recipe has a nonce: the gate is then false, and
         // an approved command runs as it was approved.
-        assert!(INIT.contains("-and -not '@NONCE@' -and $env:LABS_STAGE_SETTINGS"));
+        assert!(INIT.contains("\nif (-not '@NONCE@' -and $env:LABS_STAGE_SETTINGS -and -not ("));
         let recipe = packed(&init_script("00ff00ff00ff00ff00ff00ff00ff00ff"));
-        assert!(recipe.contains(
-            "if($env:LABS_ON_AIR-eq'1'-and-not'00ff00ff00ff00ff00ff00ff00ff00ff'-and$env:LABS_STAGE_SETTINGS"
-        ));
+        assert!(recipe
+            .contains("}if(-not'00ff00ff00ff00ff00ff00ff00ff00ff'-and$env:LABS_STAGE_SETTINGS"));
+        // The gate does not ask for the mode: the function is there off air
+        // too, and the hooks then tell the tab's state (`tab_state.rs`).
+        assert!(!function.contains("LABS_ON_AIR"));
         // After the short prompt, and before the wrapper of a recipe's tab.
         let prompt = script
             .find("functionglobal:prompt{$here=")

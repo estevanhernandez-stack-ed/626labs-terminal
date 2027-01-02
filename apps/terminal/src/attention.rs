@@ -10,6 +10,12 @@
 //! "working" can. A bell right after work is a question. A bell long after
 //! work is a session that is done.
 //!
+//! A session that runs with the Terminal's hooks says it in words
+//! (`tab_state.rs`): it asks, or its turn is done. That word sets the mark's
+//! kind with no timing, and at once: a turn that ended is marked when it
+//! ends, not 60 s later. The bell rule stays for every tab, so a tab with no
+//! hooks is marked as before.
+//!
 //! The window keeps one mark for each tab and asks this module for the next
 //! mark on each signal. A new mark while the person is elsewhere flashes the
 //! taskbar button once on Windows and bounces the Dock icon once on macOS
@@ -34,6 +40,11 @@ pub enum Signal {
     Working,
     /// The person chose the tab, clicked in it or pressed a key in it.
     Touched,
+    /// The session's own hook says that it waits for a permission or an
+    /// answer.
+    Asks,
+    /// The session's own hook says that its turn ended.
+    Done,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +63,15 @@ pub struct Mark {
     /// When the bell that set the mark rang, in ms.
     pub at: u64,
     pub kind: Kind,
+}
+
+/// The mark that a hook's word gives. A mark of the same kind keeps its
+/// time: the second word for one question is not a new question.
+fn told(mark: Option<Mark>, kind: Kind, now: u64) -> Mark {
+    match mark {
+        Some(m) if m.kind == kind => m,
+        _ => Mark { at: now, kind },
+    }
 }
 
 /// The mark after `signal`. `seen` is true when the person looks at this
@@ -77,6 +97,13 @@ pub fn next(
                 kind: if fresh { Kind::Asks } else { Kind::Done },
             })
         }),
+        // A word of the session in the tab that the person looks at needs
+        // no mark either.
+        Signal::Asks | Signal::Done if seen => mark,
+        // The session says what it is: its word wins over a mark of the
+        // other kind, whoever set that one.
+        Signal::Asks => Some(told(mark, Kind::Asks, now)),
+        Signal::Done => Some(told(mark, Kind::Done, now)),
         Signal::Working => match mark {
             Some(m) if now.saturating_sub(m.at) >= GRACE_MS => None,
             other => other,
@@ -188,6 +215,75 @@ mod tests {
     }
 
     #[test]
+    fn the_session_s_own_word_sets_the_kind_with_no_timing() {
+        // Whenever the title last said "working", or never.
+        for worked in [None, Some(T), Some(T - 3_600_000)] {
+            assert_eq!(next(None, Signal::Asks, T, false, worked), ASKS);
+            assert_eq!(next(None, Signal::Done, T, false, worked), DONE);
+        }
+    }
+
+    #[test]
+    fn the_session_s_word_wins_over_a_mark_of_the_other_kind() {
+        // A bell long after work set "done"; the hook says that it asks.
+        assert_eq!(
+            next(DONE, Signal::Asks, T + 200, false, None),
+            Some(Mark {
+                at: T + 200,
+                kind: Kind::Asks
+            })
+        );
+        // The question was answered from another place, and the turn ended.
+        assert_eq!(
+            next(ASKS, Signal::Done, T + 9000, false, Some(T)),
+            Some(Mark {
+                at: T + 9000,
+                kind: Kind::Done
+            })
+        );
+    }
+
+    #[test]
+    fn a_second_word_of_the_same_kind_keeps_the_mark_and_its_time() {
+        // The notification of a question comes about 6 s after the question.
+        assert_eq!(next(ASKS, Signal::Asks, T + 6000, false, None), ASKS);
+        // The idle notification comes 60 s after the turn's end.
+        assert_eq!(next(DONE, Signal::Done, T + 60_000, false, None), DONE);
+    }
+
+    #[test]
+    fn a_word_in_the_tab_in_view_leaves_the_mark_as_it_is() {
+        for signal in [Signal::Asks, Signal::Done] {
+            assert_eq!(next(None, signal, T, true, Some(T)), None);
+            assert_eq!(next(ASKS, signal, T + 1, true, None), ASKS);
+            assert_eq!(next(DONE, signal, T + 1, true, None), DONE);
+        }
+    }
+
+    #[test]
+    fn a_tool_s_start_beside_the_question_does_not_clear_it() {
+        // The two hooks of one tool call run at the same moment, and their
+        // drops can come in either order.
+        let asked = next(None, Signal::Asks, T, false, None);
+        assert_eq!(asked, ASKS);
+        for after in [0, 250, GRACE_MS - 1] {
+            assert_eq!(
+                next(asked, Signal::Working, T + after, false, Some(T + after)),
+                ASKS,
+                "{after}"
+            );
+        }
+        // The work that follows the answer clears it.
+        assert_eq!(
+            next(asked, Signal::Working, T + GRACE_MS, false, None),
+            None
+        );
+        // A bell after the word changes nothing, and a touch clears it.
+        assert_eq!(next(asked, Signal::Bell, T + 1, false, None), ASKS);
+        assert_eq!(next(asked, Signal::Touched, T + 1, false, None), None);
+    }
+
+    #[test]
     fn the_window_and_rust_agree_on_the_names() {
         // main.js sends the signal names and reads the kind's name. serde is
         // checked through the same derives that Tauri uses.
@@ -197,6 +293,8 @@ mod tests {
             ("bell", Signal::Bell),
             ("working", Signal::Working),
             ("touched", Signal::Touched),
+            ("asks", Signal::Asks),
+            ("done", Signal::Done),
         ] {
             let de: StrDeserializer<Error> = name.into_deserializer();
             assert_eq!(Signal::deserialize(de), Ok(signal), "{name}");

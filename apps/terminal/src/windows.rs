@@ -1651,9 +1651,10 @@ mod tests {
             assert!(!src.contains("TAURI__.event"), "{name}");
         }
         // The events that the page hears. Two of them are for files over
-        // the window and files dropped on it (`file_drop.rs`), and two for
-        // the tabs that need the person (`needs.rs`).
-        assert_eq!(page.matches("on(\"").count(), 14);
+        // the window and files dropped on it (`file_drop.rs`), two for the
+        // tabs that need the person (`needs.rs`), and one for what a tab's
+        // session says it does (`tab_state.rs`).
+        assert_eq!(page.matches("on(\"").count(), 15);
         assert_eq!(page.matches("listen(\"").count(), 4);
     }
 

@@ -3,11 +3,16 @@
 //! code. It reads the hook's JSON on stdin and writes one drop file in
 //! `.626labs\terminal\stage\inbox\`.
 //!
-//! It writes only while the stored broadcast mode is on. A message's text is
-//! masked before it reaches the disk. A tool's raw name is never written,
-//! only its kind. Nothing from stdin is part of a path. It always exits 0 and
-//! prints nothing, so Claude Code goes on as before; any failure means no
-//! drop.
+//! It writes that drop only while the stored broadcast mode is on. A
+//! message's text is masked before it reaches the disk. A tool's raw name is
+//! never written, only its kind. Nothing from stdin is part of a path. It
+//! always exits 0 and prints nothing, so Claude Code goes on as before; any
+//! failure means no drop.
+//!
+//! On air and off air it also writes the tab's state, for an event that
+//! tells one: one of three fixed words in `.626labs\terminal\stage\state\`
+//! (`tab_state.rs`). That drop holds no text of the session, so off air no
+//! agent text reaches the disk.
 //!
 //! A drop also holds the session's id, when it has the shape that `claude`
 //! takes. It is for the tab's own next start (`reopen.rs`), and no card
@@ -252,8 +257,9 @@ fn read_capped(mut input: impl Read) -> Option<Vec<u8>> {
 }
 
 /// One hook run with its inputs passed in. The order: stdin (read to its end
-/// in every case), the tab and the token, the profile folder, the stored
-/// mode, the drop, the write. A step that fails ends it with nothing written.
+/// in every case), the tab and the token, the profile folder, the tab's
+/// state, the stored mode, the drop, the write. A step that fails ends it
+/// with nothing more written. The answer is the Stage's drop.
 fn handle(
     tab: Option<&str>,
     token: Option<&str>,
@@ -266,12 +272,23 @@ fn handle(
     let tab = parse_tab(tab?)?;
     let token = token.filter(|t| token_shape(t))?;
     let profile = profile?;
+    let input = input?;
+    // The tab's state, on air and off air: one fixed word, and no text of
+    // the session (`tab_state.rs`).
+    if let Some(state) = crate::tab_state::from_input(&input) {
+        let told = crate::tab_state::Drop {
+            v: 1,
+            tab,
+            token: token.to_owned(),
+            state,
+        };
+        let _ = crate::tab_state::write(profile, &told, &file_stem(tab, now_ms, random));
+    }
     let stored = file::read(profile);
     // Off air no agent text reaches the disk.
     if !stored.on() {
         return None;
     }
-    let input = input?;
     let drop = drop_for(&input, tab, token, &Aliases::new(stored.aliases()))?;
     let inbox = stage_dir::make(profile, &INBOX).ok()?;
     write_drop(&inbox, &drop, now_ms, random).ok()
@@ -852,6 +869,258 @@ mod tests {
         let _ = std::fs::remove_dir_all(&profile);
     }
 
+    fn state_of(profile: &Path) -> PathBuf {
+        crate::tab_state::INBOX
+            .iter()
+            .fold(profile.to_path_buf(), |p, part| p.join(part))
+    }
+
+    /// The tab's word as its drop holds it.
+    fn word(state: &str) -> String {
+        format!(
+            r#"{{"v":1,"tab":7,"token":"{}","state":"{state}"}}"#,
+            token()
+        )
+    }
+
+    /// A turn's end, with text in every field that can hold some.
+    fn stop() -> Vec<u8> {
+        input(
+            "Stop",
+            serde_json::json!({
+                "stop_hook_active": false,
+                "last_assistant_message": r"SECRET-MESSAGE in C:\Users\example\work",
+                "background_tasks": ["SECRET-TASK"],
+            }),
+        )
+    }
+
+    fn run_with(profile: &Path, input: &[u8]) -> Option<PathBuf> {
+        handle(Some("7"), Some(&token()), Some(profile), input, 5, RANDOM)
+    }
+
+    #[test]
+    fn off_air_a_turn_s_end_writes_one_word_and_no_text() {
+        for (tag, stored) in [
+            ("w-off", Some(r#"{"on": false, "aliases": []}"#)),
+            ("w-broken", Some("{ broken")),
+            ("w-missing", None),
+        ] {
+            let profile = stored.map_or_else(|| temp(tag), |s| profile(tag, s));
+            assert_eq!(run_with(&profile, &stop()), None, "{tag}");
+            let folder = state_of(&profile);
+            assert_eq!(names(&folder), ["7-5-001abcff.json"], "{tag}");
+            assert_eq!(
+                std::fs::read_to_string(folder.join("7-5-001abcff.json")).unwrap(),
+                word("done"),
+                "{tag}"
+            );
+            // The Stage's inbox is not even made: the word's folder is alone.
+            assert!(!inbox_of(&profile).exists(), "{tag}");
+            assert_eq!(names(folder.parent().unwrap()), ["state"], "{tag}");
+            let _ = std::fs::remove_dir_all(&profile);
+        }
+    }
+
+    #[test]
+    fn off_air_each_event_writes_its_word_or_nothing_and_never_its_text() {
+        let events = [
+            (
+                "UserPromptSubmit",
+                serde_json::json!({"prompt": "SECRET-PROMPT"}),
+                Some("working"),
+            ),
+            (
+                "PreToolUse",
+                serde_json::json!({"tool_name": "Bash", "tool_use_id": "toolu_01", "tool_input": {"command": "SECRET-COMMAND"}}),
+                Some("working"),
+            ),
+            (
+                "PreToolUse",
+                serde_json::json!({"tool_name": "AskUserQuestion", "tool_input": {"questions": ["SECRET-QUESTION"]}}),
+                Some("asks"),
+            ),
+            (
+                "PostToolUse",
+                serde_json::json!({"tool_name": "Bash", "tool_response": "SECRET-OUTPUT", "duration_ms": 12}),
+                Some("working"),
+            ),
+            (
+                "PostToolUseFailure",
+                serde_json::json!({"tool_name": "Bash", "error": "SECRET-ERROR"}),
+                Some("working"),
+            ),
+            (
+                "PermissionRequest",
+                serde_json::json!({"tool_name": "Bash", "tool_input": {"command": "SECRET-COMMAND"}}),
+                Some("asks"),
+            ),
+            (
+                "Notification",
+                serde_json::json!({"message": "SECRET-NOTE", "title": "SECRET-TITLE", "notification_type": "permission_prompt"}),
+                Some("asks"),
+            ),
+            (
+                "Notification",
+                serde_json::json!({"message": "SECRET-NOTE", "notification_type": "idle_prompt"}),
+                Some("done"),
+            ),
+            (
+                "Notification",
+                serde_json::json!({"message": "SECRET-NOTE", "notification_type": "auth_success"}),
+                None,
+            ),
+            (
+                "MessageDisplay",
+                serde_json::json!({"message_id": ID, "index": 0, "final": true, "delta": "SECRET-TEXT\n"}),
+                None,
+            ),
+            (
+                "SessionStart",
+                serde_json::json!({"source": "startup"}),
+                None,
+            ),
+            ("SessionEnd", serde_json::json!({"reason": "other"}), None),
+        ];
+        for (n, (event, more, state)) in events.into_iter().enumerate() {
+            let profile = profile(&format!("each-{n}"), r#"{"on": false}"#);
+            assert_eq!(run_with(&profile, &input(event, more)), None, "{event}");
+            match state {
+                Some(state) => {
+                    let folder = state_of(&profile);
+                    assert_eq!(names(&folder), ["7-5-001abcff.json"], "{event}");
+                    let text = std::fs::read_to_string(folder.join("7-5-001abcff.json")).unwrap();
+                    assert_eq!(text, word(state), "{event}");
+                    for no in ["SECRET", "made-up", "example", "Bash", "toolu"] {
+                        assert!(!text.contains(no), "{event}: {no}");
+                    }
+                }
+                None => assert!(wrote_nothing(&profile), "{event}"),
+            }
+            let _ = std::fs::remove_dir_all(&profile);
+        }
+    }
+
+    #[test]
+    fn on_air_a_tool_s_start_writes_the_stage_s_drop_and_the_tab_s_word() {
+        let profile = profile("both", r#"{"on": true}"#);
+        let tool = input(
+            "PreToolUse",
+            serde_json::json!({"tool_name": "Bash", "tool_input": {"command": "SECRET-COMMAND"}}),
+        );
+        let path = run_with(&profile, &tool).unwrap();
+        assert_eq!(path, inbox_of(&profile).join("7-5-001abcff.json"));
+        assert_eq!(
+            Some(std::fs::read_to_string(&path).unwrap()),
+            want(r#""event":"toolStart","kind":"run""#)
+        );
+        let state = state_of(&profile);
+        assert_eq!(names(&state), ["7-5-001abcff.json"]);
+        assert_eq!(
+            std::fs::read_to_string(state.join("7-5-001abcff.json")).unwrap(),
+            word("working")
+        );
+        let _ = std::fs::remove_dir_all(&profile);
+        // A message on air makes its card and tells no state.
+        let profile = self::profile("card-only", r#"{"on": true}"#);
+        assert!(run_in(&profile, Some("7"), Some(&token())).is_some());
+        assert!(!state_of(&profile).exists());
+        let _ = std::fs::remove_dir_all(&profile);
+        // A word on air with no card: the event is not the Stage's.
+        let profile = self::profile("word-only", r#"{"on": true}"#);
+        let asked = input(
+            "PermissionRequest",
+            serde_json::json!({"tool_name": "Bash"}),
+        );
+        assert_eq!(run_with(&profile, &asked), None);
+        assert_eq!(
+            std::fs::read_to_string(state_of(&profile).join("7-5-001abcff.json")).unwrap(),
+            word("asks")
+        );
+        assert!(!inbox_of(&profile).exists());
+        let _ = std::fs::remove_dir_all(&profile);
+    }
+
+    /// The Stage's drop does not wait on the tab's word.
+    #[test]
+    fn on_air_a_full_state_folder_does_not_stop_the_stage_s_drop() {
+        let profile = profile("full-state", r#"{"on": true}"#);
+        let state = stage_dir::make(&profile, &crate::tab_state::INBOX).unwrap();
+        for n in 0..crate::tab_state::MAX_FILES {
+            std::fs::write(state.join(format!("9-1-{n:08x}.json")), b"{}").unwrap();
+        }
+        let tool = input("PreToolUse", serde_json::json!({"tool_name": "Bash"}));
+        assert!(run_with(&profile, &tool).is_some());
+        assert_eq!(names(&state).len(), crate::tab_state::MAX_FILES);
+        assert_eq!(names(&inbox_of(&profile)), ["7-5-001abcff.json"]);
+        let _ = std::fs::remove_dir_all(&profile);
+    }
+
+    #[test]
+    fn a_bad_token_no_tab_or_too_much_input_writes_no_word() {
+        let profile = profile("bad-word", r#"{"on": false}"#);
+        let good = token();
+        let upper = good.to_uppercase();
+        let long = format!("{good}0");
+        for bad in [
+            None,
+            Some(""),
+            Some(&good[..63]),
+            Some(long.as_str()),
+            Some(upper.as_str()),
+        ] {
+            assert_eq!(
+                handle(Some("7"), bad, Some(&profile), &stop()[..], 5, RANDOM),
+                None
+            );
+        }
+        for tab in [None, Some(""), Some("-1"), Some("7a"), Some("..\\7")] {
+            assert_eq!(
+                handle(tab, Some(&good), Some(&profile), &stop()[..], 5, RANDOM),
+                None,
+                "{tab:?}"
+            );
+        }
+        assert_eq!(
+            handle(Some("7"), Some(&good), None, &stop()[..], 5, RANDOM),
+            None
+        );
+        // An input over the cap is dropped whole: its event is not read.
+        let big = input(
+            "Stop",
+            serde_json::json!({"last_assistant_message": "x".repeat(MAX_STDIN as usize)}),
+        );
+        assert_eq!(run_with(&profile, &big), None);
+        assert!(wrote_nothing(&profile));
+        let _ = std::fs::remove_dir_all(&profile);
+    }
+
+    #[test]
+    fn the_word_is_written_before_the_mode_is_read_and_the_card_only_after() {
+        let hook = code(include_str!("stage_hook.rs"));
+        let handle = &hook[hook.find("fnhandle(").unwrap()..hook.find("pubfnrun()").unwrap()];
+        assert!(handle.contains(
+            "letprofile=profile?;letinput=input?;\
+             ifletSome(state)=crate::tab_state::from_input(&input){\
+             lettold=crate::tab_state::Drop{v:1,tab,token:token.to_owned(),state,};\
+             let_=crate::tab_state::write(profile,&told,&file_stem(tab,now_ms,random));}\
+             letstored=file::read(profile);if!stored.on(){returnNone;}\
+             letdrop=drop_for(&input,tab,token,&Aliases::new(stored.aliases()))?;"
+        ));
+        assert_eq!(hook.matches("crate::tab_state::").count(), 3);
+        // The tab and the token are checked first.
+        let word = handle.find("crate::tab_state::from_input").unwrap();
+        assert!(handle.find("lettab=parse_tab(tab?)?;").unwrap() < word);
+        assert!(
+            handle
+                .find("lettoken=token.filter(|t|token_shape(t))?;")
+                .unwrap()
+                < word
+        );
+        // Off air the run ends before the Stage's folder is made.
+        assert!(handle.find("if!stored.on()").unwrap() < handle.find("stage_dir::make(").unwrap());
+    }
+
     /// The hook's code, with no comments and no tests, and no spaces.
     fn code(source: &str) -> String {
         // Not at the first `cfg(test)`: in some files that is near the top.
@@ -933,6 +1202,7 @@ mod tests {
     fn the_hook_prints_nothing() {
         for (name, source) in [
             ("stage_hook.rs", include_str!("stage_hook.rs")),
+            ("tab_state.rs", include_str!("tab_state.rs")),
             ("stage_dir.rs", include_str!("broadcast/stage_dir.rs")),
             ("file.rs", include_str!("broadcast/file.rs")),
             ("mask.rs", include_str!("broadcast/mask.rs")),
