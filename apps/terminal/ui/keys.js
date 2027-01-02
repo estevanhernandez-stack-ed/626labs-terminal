@@ -20,6 +20,7 @@
       broadcast: "Ctrl+Shift+B",
       stage: "Ctrl+Shift+S",
       window: "Ctrl+Shift+N",
+      needs: "Ctrl+Shift+A",
       save: "Ctrl+S",
       back: "Alt+Left",
       forward: "Alt+Right",
@@ -32,6 +33,7 @@
       broadcast: "Cmd+Shift+B",
       stage: "Cmd+Shift+S",
       window: "Cmd+N",
+      needs: "Cmd+Shift+A",
       save: "Cmd+S",
       back: "Cmd+[",
       forward: "Cmd+]",
@@ -61,6 +63,7 @@
         if (k === "b" && e.shiftKey) return "broadcast";
         if (k === "s" && e.shiftKey) return "stage";
         if (k === "s" && !e.shiftKey) return "save";
+        if (k === "a" && e.shiftKey) return "needs";
       }
     }
     if (e.altKey && !e.ctrlKey && !e.shiftKey) {
@@ -82,6 +85,7 @@
       if (k === "m") return "panel";
       if (k === "b") return "broadcast";
       if (k === "s") return "stage";
+      if (k === "a") return "needs";
       // With Shift the key can be reported as the brace.
       if (k === "[" || k === "{") return "prev";
       if (k === "]" || k === "}") return "next";
