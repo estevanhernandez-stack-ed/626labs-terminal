@@ -37,6 +37,11 @@
     </div>
     <div class="notice" id="notice" role="status" hidden></div>
     <main id="term"></main>
+    <!-- main.js shows the desk here: every tab of every window (desk.js). -->
+    <section class="desk" id="desk" aria-label="Desk: every tab of every window" hidden>
+      <header class="desk-bar"><span class="desk-title">Desk</span><span class="desk-sum" id="desk-sum" aria-live="polite"></span><button type="button" class="desk-btn" id="desk-refresh">Refresh</button><button type="button" class="desk-btn" id="desk-close">Close</button></header>
+      <div class="desk-rows" id="desk-rows"></div>
+    </section>
     <!-- size.js shows the window's size here while it changes. -->
     <div class="size-readout" id="size-readout" aria-hidden="true" hidden><span class="size-px" id="size-px"></span><span class="size-cells" id="size-cells"></span></div>
     <script src="smoke.js"></script>
@@ -48,6 +53,7 @@
     <script src="vendor/addon-webgl.js"></script>
     <script src="keys.js"></script>
     <script src="needs.js"></script>
+    <script src="desk.js"></script>
     <script src="tabmenu.js"></script>
     <script src="link.js"></script>
     <script src="frame.js"></script>

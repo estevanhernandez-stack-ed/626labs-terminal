@@ -483,13 +483,13 @@ fn the_page_asks_for_a_name_and_rust_does_the_rest() {
     let carry = code(include_str!("../../ui/carry.js"));
     assert!(carry.contains("name:tab.name||null,agent:tab.agent||null,});"));
     // The key, the tab's menu and the menu of the + button.
-    assert!(js.contains("elseif(which===\"needs\")goNeeds();elseif(which===\"agent\")agentTab();}"));
+    assert!(js.contains("elseif(which===\"needs\")goNeeds();elseif(which===\"agent\")agentTab();elseif(which===\"desk\")toggleDesk();}"));
     assert_eq!(js.matches("agentTab").count(), 4);
     let keys = code(include_str!("../../ui/keys.js"));
     assert!(keys.contains("agent:\"Ctrl+Shift+E\","));
     assert!(keys.contains("agent:\"Cmd+Shift+E\","));
     assert!(keys.contains(
-        "if(k===\"g\"&&e.shiftKey)return\"changes\";if(k===\"e\"&&e.shiftKey)return\"agent\";}}"
+        "if(k===\"g\"&&e.shiftKey)return\"changes\";if(k===\"e\"&&e.shiftKey)return\"agent\";if(k===\"d\"&&e.shiftKey)return\"desk\";}}"
     ));
     assert!(keys.contains("if(k===\"g\")return\"changes\";if(k===\"e\")return\"agent\";"));
     assert_eq!(keys.matches("return\"agent\";").count(), 2);

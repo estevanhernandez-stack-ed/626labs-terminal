@@ -71,6 +71,9 @@
   function showTitle(tab, t) {
     tab.view = t;
     if (t.working === true) tab.workedAt = Date.now();
+    // Since when the session works, for the desk (desk.js).
+    if (t.working !== true) tab.workingSince = null;
+    else if (typeof tab.workingSince !== "number") tab.workingSince = Date.now();
     drawTab(tab);
     // The session went on by itself: the mark comes off (rule in Rust). A
     // file that waits for the person keeps it.
@@ -699,7 +702,7 @@
   }
 
   // The actions of the window that a shell must not get (keys.js).
-  var TAB_ACTIONS = ["new", "close", "next", "prev", "broadcast", "stage", "window", "needs", "agent"];
+  var TAB_ACTIONS = ["new", "close", "next", "prev", "broadcast", "stage", "window", "needs", "agent", "desk"];
 
   // Copies the selected text of a tab. xterm answers the page's own copy
   // event with its selection; the clipboard call is for a web view that
@@ -991,6 +994,7 @@
     else if (which === "window") newWindow();
     else if (which === "needs") goNeeds();
     else if (which === "agent") agentTab();
+    else if (which === "desk") toggleDesk();
   }
 
   // ---- The tabs that need the person (needs.js has the rule, needs.rs
@@ -1033,6 +1037,226 @@
     else invoke("needs_next").catch(function () {});
   }
   needsBtn.addEventListener("click", goNeeds);
+
+  // ---- The desk: every tab of every window on one view (desk.js has the
+  // rules, desk.rs the other windows). One key opens it. A card holds no
+  // text of a tab's program. Its name is the person's, an agent tab's or
+  // the folder's, never the title that a program set. The desk does not
+  // open on air.
+  var deskEl = document.getElementById("desk");
+  var deskRows = document.getElementById("desk-rows");
+  var deskSum = document.getElementById("desk-sum");
+  var DESK_ON_AIR = "The desk does not open on air.";
+  // The words of a time move on: the cards are drawn again this often.
+  var DESK_AGAIN_MS = 20000;
+  var deskSent = "";
+  var deskList = [];
+  var deskGit = {};
+  var deskSeq = 0;
+  var deskWalk = 0;
+  var deskAgain = null;
+  var deskFirst = false;
+
+  // One look every 250 ms, as for the tabs that need the person: Rust gets
+  // this window's cards only when they change. On air the report is empty,
+  // so the desk holds no name of a tab during a stream.
+  function deskLook() {
+    var said = broadcast.on ? [] : window.Desk.cards(tabs, active);
+    var key = JSON.stringify(said);
+    if (key === deskSent) return;
+    deskSent = key;
+    invoke("desk_report", { cards: said }).catch(function () {});
+  }
+  setInterval(deskLook, NEEDS_LOOK_MS);
+
+  function deskOpen() {
+    return !deskEl.hidden;
+  }
+
+  // Closes the view and forgets what it held. With focus the keyboard
+  // goes back to the tab in front.
+  function closeDesk(focus) {
+    if (!deskOpen()) return;
+    deskEl.hidden = true;
+    deskSeq += 1;
+    deskWalk += 1;
+    clearInterval(deskAgain);
+    deskAgain = null;
+    deskRows.textContent = "";
+    deskSum.textContent = "";
+    deskList = [];
+    deskGit = {};
+    if (focus && active && active.term) active.term.focus();
+  }
+
+  // A click on a card, or Enter on it: to that tab. A tab of this window
+  // comes in front here; for another window Rust brings that window
+  // forward and sends it "desk-go".
+  function deskGo(row, c) {
+    closeDesk(false);
+    if (!row.here) {
+      invoke("desk_go", { tab: c.tab }).catch(function () {});
+      return;
+    }
+    var tab = byId(c.tab);
+    if (tab && !tab.closed) activate(tab);
+    else if (active && active.term) active.term.focus();
+  }
+
+  // One card. Every text is set as text.
+  function deskCard(row, c, now) {
+    var el = document.createElement("button");
+    el.type = "button";
+    el.className = "desk-card" + (c.state ? " " + c.state : "") + (c.front ? " front" : "");
+    el.setAttribute("data-tab", String(c.tab));
+    var line = function (cls, text) {
+      var s = document.createElement("span");
+      s.className = cls;
+      s.textContent = text;
+      el.appendChild(s);
+      return s;
+    };
+    line("desk-name", c.name);
+    line("desk-state", window.Desk.words(c, now));
+    // The whole folder is the card's tooltip. Its last part is a line of
+    // its own only when the name does not say it already.
+    if (c.folder !== null) {
+      el.title = c.folder;
+      if (window.Desk.last(c.folder) !== c.name) line("desk-folder", window.Desk.last(c.folder));
+    }
+    var git = window.Desk.git(deskGit[window.Desk.keyOf(c)]);
+    if (git) line("desk-git", git);
+    if (c.percent !== null) {
+      line("desk-context", "Context " + c.percent + "%");
+      var fill = document.createElement("span");
+      fill.style.width = c.percent + "%";
+      line("desk-meter", "").appendChild(fill);
+      if (c.percent >= METER_HIGH) el.classList.add("meter-high");
+    }
+    el.addEventListener("click", function () {
+      deskGo(row, c);
+    });
+    return el;
+  }
+
+  // Draws the cards from what is held. The card that had the keyboard
+  // keeps it; at the first draw it goes to the first card that asks, or to
+  // this window's tab in front.
+  function drawDesk() {
+    var now = Date.now();
+    var at = document.activeElement;
+    var had = at && deskRows.contains(at) ? at.getAttribute("data-tab") : null;
+    deskSum.textContent = window.Desk.head(deskList);
+    deskRows.textContent = "";
+    deskList.forEach(function (row) {
+      var group = document.createElement("section");
+      group.className = "desk-window";
+      var name = document.createElement("h2");
+      name.className = "desk-window-name";
+      name.textContent = row.here ? row.title + " \u00b7 this window" : row.title;
+      group.appendChild(name);
+      var list = document.createElement("div");
+      list.className = "desk-cards";
+      row.cards.forEach(function (c) {
+        list.appendChild(deskCard(row, c, now));
+      });
+      group.appendChild(list);
+      deskRows.appendChild(group);
+    });
+    var to = null;
+    if (deskFirst) to = deskRows.querySelector(".desk-card.asks") || deskRows.querySelector(".desk-card.front") || deskRows.querySelector(".desk-card");
+    else if (had !== null && /^[0-9]+$/.test(had)) to = deskRows.querySelector('.desk-card[data-tab="' + had + '"]');
+    if (deskFirst && deskList.length) deskFirst = false;
+    if (to) to.focus();
+  }
+
+  // Asks git about each folder, one at a time: the branch and how many
+  // files changed (the changes view's own command, read only).
+  function deskFolders(walk, list, i) {
+    if (walk !== deskWalk || !deskOpen() || i >= list.length) return;
+    var f = list[i];
+    var next = function (g) {
+      if (walk !== deskWalk || !deskOpen()) return;
+      deskGit[f.key] = g;
+      drawDesk();
+      deskFolders(walk, list, i + 1);
+    };
+    invoke("changes_list", { folder: f.folder, agent: f.agent, scope: "work" }).then(next, function () {
+      next(null);
+    });
+  }
+
+  // Reads the list of every window. With git, the folders are asked about
+  // after it.
+  function readDesk(git) {
+    var seq = (deskSeq += 1);
+    invoke("desk_list").then(
+      function (list) {
+        if (seq !== deskSeq || !deskOpen()) return;
+        deskList = window.Desk.rows(list);
+        drawDesk();
+        if (git) deskFolders(deskWalk, window.Desk.folders(deskList), 0);
+      },
+      function (err) {
+        if (seq !== deskSeq || !deskOpen()) return;
+        closeDesk(true);
+        showNotice(String(err));
+      }
+    );
+  }
+
+  function openDesk() {
+    if (broadcast.on) {
+      showNotice(DESK_ON_AIR);
+      return;
+    }
+    deskEl.style.top = termHost.getBoundingClientRect().top + "px";
+    deskEl.hidden = false;
+    deskFirst = true;
+    deskGit = {};
+    deskWalk += 1;
+    // This window's cards as they are now, then the list.
+    var said = window.Desk.cards(tabs, active);
+    deskSent = JSON.stringify(said);
+    var read = function () {
+      readDesk(true);
+    };
+    invoke("desk_report", { cards: said }).then(read, read);
+    deskAgain = setInterval(function () {
+      if (deskOpen()) drawDesk();
+    }, DESK_AGAIN_MS);
+    document.getElementById("desk-close").focus();
+  }
+
+  function toggleDesk() {
+    if (deskOpen()) closeDesk(true);
+    else openDesk();
+  }
+
+  document.getElementById("desk-close").addEventListener("click", function () {
+    closeDesk(true);
+  });
+  document.getElementById("desk-refresh").addEventListener("click", function () {
+    if (!deskOpen()) return;
+    deskGit = {};
+    deskWalk += 1;
+    readDesk(true);
+  });
+  // Escape closes the desk, and the arrows go from card to card.
+  deskEl.addEventListener("keydown", function (e) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeDesk(true);
+      return;
+    }
+    var step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+    var cards = Array.prototype.slice.call(deskRows.querySelectorAll(".desk-card"));
+    if (step === 0 || !cards.length) return;
+    e.preventDefault();
+    var at = cards.indexOf(document.activeElement);
+    var to = cards[at === -1 ? 0 : (at + step + cards.length) % cards.length];
+    to.focus();
+  });
 
   // ---- A tab moves to a new window. Its shell goes on. Rust keeps what the
   // shell makes on the way and has the rules (windows.rs); the screen and
@@ -1279,6 +1503,8 @@
     window.Stage.pack(view.pictures, stagePicture);
     if (was === broadcast.on) return;
     window.Stage.mode(broadcast.on);
+    // The desk shows every window's folders: it goes with the change.
+    if (broadcast.on) closeDesk(false);
     // A confirm for a link shows an address: it goes with the change.
     tabs.forEach(function (t) {
       window.TabLink.close(t, false);
@@ -2091,6 +2317,16 @@
   on("needs-go", function () {
     var tab = window.Needs.next(tabs, active);
     if (tab) activate(tab);
+  });
+  // Some window's tabs changed: an open desk reads the list again.
+  on("desk-changed", function () {
+    if (deskOpen()) readDesk(false);
+  });
+  // A card of this window was chosen in another window's desk.
+  on("desk-go", function (event) {
+    closeDesk(false);
+    var tab = typeof event.payload === "number" ? byId(event.payload) : null;
+    if (tab && !tab.closed) activate(tab);
   });
   on("files-over", function (event) {
     document.body.classList.toggle("files-over", event.payload === true);

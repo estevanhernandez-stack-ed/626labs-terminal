@@ -23,6 +23,7 @@
       needs: "Ctrl+Shift+A",
       agent: "Ctrl+Shift+E",
       changes: "Ctrl+Shift+G",
+      desk: "Ctrl+Shift+D",
       save: "Ctrl+S",
       back: "Alt+Left",
       forward: "Alt+Right",
@@ -38,6 +39,7 @@
       needs: "Cmd+Shift+A",
       agent: "Cmd+Shift+E",
       changes: "Cmd+Shift+G",
+      desk: "Cmd+Shift+D",
       save: "Cmd+S",
       back: "Cmd+[",
       forward: "Cmd+]",
@@ -70,6 +72,7 @@
         if (k === "a" && e.shiftKey) return "needs";
         if (k === "g" && e.shiftKey) return "changes";
         if (k === "e" && e.shiftKey) return "agent";
+        if (k === "d" && e.shiftKey) return "desk";
       }
     }
     if (e.altKey && !e.ctrlKey && !e.shiftKey) {
@@ -94,6 +97,7 @@
       if (k === "a") return "needs";
       if (k === "g") return "changes";
       if (k === "e") return "agent";
+      if (k === "d") return "desk";
       // With Shift the key can be reported as the brace.
       if (k === "[" || k === "{") return "prev";
       if (k === "]" || k === "}") return "next";
