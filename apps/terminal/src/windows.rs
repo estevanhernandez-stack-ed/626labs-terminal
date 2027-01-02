@@ -1665,9 +1665,10 @@ mod tests {
         }
         // The events that the page hears. Two of them are for files over
         // the window and files dropped on it (`file_drop.rs`), two for the
-        // tabs that need the person (`needs.rs`), and one for what a tab's
-        // session says it does (`tab_state.rs`).
-        assert_eq!(page.matches("on(\"").count(), 15);
+        // tabs that need the person (`needs.rs`), one for what a tab's
+        // session says it does (`tab_state.rs`), and one for that session's
+        // numbers (`tab_meter.rs`).
+        assert_eq!(page.matches("on(\"").count(), 16);
         assert_eq!(page.matches("listen(\"").count(), 4);
     }
 

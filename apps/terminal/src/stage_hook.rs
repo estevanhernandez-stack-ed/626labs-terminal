@@ -132,7 +132,7 @@ pub struct Drop {
 }
 
 /// The tab's number from its variable: digits only.
-fn parse_tab(raw: &str) -> Option<u32> {
+pub(crate) fn parse_tab(raw: &str) -> Option<u32> {
     if !raw.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -140,7 +140,7 @@ fn parse_tab(raw: &str) -> Option<u32> {
 }
 
 /// Exactly 64 lower-case hex characters.
-fn token_shape(token: &str) -> bool {
+pub(crate) fn token_shape(token: &str) -> bool {
     token.len() == 64
         && token
             .bytes()
@@ -222,7 +222,7 @@ pub fn drop_for(input: &[u8], tab: u32, token: &str, aliases: &Aliases) -> Optio
 }
 
 /// `<tab>-<unix ms>-<8 random hex>`.
-fn file_stem(tab: u32, now_ms: u128, random: [u8; 4]) -> String {
+pub(crate) fn file_stem(tab: u32, now_ms: u128, random: [u8; 4]) -> String {
     format!("{tab}-{now_ms}-{:08x}", u32::from_be_bytes(random))
 }
 
@@ -248,7 +248,7 @@ pub fn write_drop(
 /// reads to the end in both cases and keeps nothing past the cap: Claude
 /// Code writes the whole input, and a pipe that closes early is an error on
 /// its side.
-fn read_capped(mut input: impl Read) -> Option<Vec<u8>> {
+pub(crate) fn read_capped(mut input: impl Read) -> Option<Vec<u8>> {
     let mut buf = Vec::new();
     let read = (&mut input).take(MAX_STDIN + 1).read_to_end(&mut buf);
     let _ = std::io::copy(&mut input, &mut std::io::sink());
@@ -283,6 +283,12 @@ fn handle(
             state,
         };
         let _ = crate::tab_state::write(profile, &told, &file_stem(tab, now_ms, random));
+    }
+    // A session that ended: its numbers go from the tab (`tab_meter.rs`).
+    // The drop holds no value and no text.
+    if crate::tab_meter::ended(&input) {
+        let gone = crate::tab_meter::Drop::of(tab, token, crate::tab_meter::Meter::default());
+        let _ = crate::tab_meter::write(profile, &gone, &file_stem(tab, now_ms, random));
     }
     let stored = file::read(profile);
     // Off air no agent text reaches the disk.
@@ -980,7 +986,7 @@ mod tests {
                 serde_json::json!({"source": "startup"}),
                 None,
             ),
-            ("SessionEnd", serde_json::json!({"reason": "other"}), None),
+            ("SubagentStop", serde_json::json!({}), None),
         ];
         for (n, (event, more, state)) in events.into_iter().enumerate() {
             let profile = profile(&format!("each-{n}"), r#"{"on": false}"#);
@@ -1042,6 +1048,56 @@ mod tests {
     }
 
     /// The Stage's drop does not wait on the tab's word.
+    /// The numbers of a session that ended go from its tab (`tab_meter.rs`):
+    /// one drop with no value and no text, on air and off air.
+    #[test]
+    fn a_session_s_end_writes_the_drop_that_takes_the_tab_s_numbers_away() {
+        let meter_of = |profile: &Path| {
+            crate::tab_meter::INBOX
+                .iter()
+                .fold(profile.to_path_buf(), |p, part| p.join(part))
+        };
+        for (tag, stored) in [
+            ("end-off", r#"{"on": false}"#),
+            ("end-on", r#"{"on": true}"#),
+        ] {
+            for reason in ["clear", "resume", "logout", "prompt_input_exit", "other"] {
+                let profile = profile(tag, stored);
+                let end = input(
+                    "SessionEnd",
+                    serde_json::json!({"reason": reason, "note": "SECRET-NOTE"}),
+                );
+                // It is no card of the Stage and no word of the tab.
+                assert_eq!(run_with(&profile, &end), None, "{tag} {reason}");
+                let folder = meter_of(&profile);
+                assert_eq!(names(&folder), ["7-5-001abcff.json"], "{tag} {reason}");
+                assert_eq!(
+                    std::fs::read_to_string(folder.join("7-5-001abcff.json")).unwrap(),
+                    format!(
+                        r#"{{"v":1,"tab":7,"token":"{}","percent":null,"cents":null,"model":null}}"#,
+                        token()
+                    )
+                );
+                assert!(!state_of(&profile).exists() && !inbox_of(&profile).exists());
+                let _ = std::fs::remove_dir_all(&profile);
+            }
+        }
+        // No other event writes there, and a bad token writes nothing.
+        let profile = profile("end-none", r#"{"on": true}"#);
+        for event in ["Stop", "SessionStart", "UserPromptSubmit", "SubagentStop"] {
+            let _ = run_with(&profile, &input(event, serde_json::json!({})));
+        }
+        let end = input("SessionEnd", serde_json::json!({"reason": "other"}));
+        assert_eq!(
+            handle(Some("7"), Some("ff"), Some(&profile), &end[..], 5, RANDOM),
+            None
+        );
+        assert!(!meter_of(&profile).exists());
+        let hook = code(include_str!("stage_hook.rs"));
+        assert_eq!(hook.matches("crate::tab_meter::").count(), 4);
+        let _ = std::fs::remove_dir_all(&profile);
+    }
+
     #[test]
     fn on_air_a_full_state_folder_does_not_stop_the_stage_s_drop() {
         let profile = profile("full-state", r#"{"on": true}"#);
@@ -1104,6 +1160,9 @@ mod tests {
              ifletSome(state)=crate::tab_state::from_input(&input){\
              lettold=crate::tab_state::Drop{v:1,tab,token:token.to_owned(),state,};\
              let_=crate::tab_state::write(profile,&told,&file_stem(tab,now_ms,random));}\
+             ifcrate::tab_meter::ended(&input){\
+             letgone=crate::tab_meter::Drop::of(tab,token,crate::tab_meter::Meter::default());\
+             let_=crate::tab_meter::write(profile,&gone,&file_stem(tab,now_ms,random));}\
              letstored=file::read(profile);if!stored.on(){returnNone;}\
              letdrop=drop_for(&input,tab,token,&Aliases::new(stored.aliases()))?;"
         ));
@@ -1203,6 +1262,7 @@ mod tests {
         for (name, source) in [
             ("stage_hook.rs", include_str!("stage_hook.rs")),
             ("tab_state.rs", include_str!("tab_state.rs")),
+            ("tab_meter.rs", include_str!("tab_meter.rs")),
             ("stage_dir.rs", include_str!("broadcast/stage_dir.rs")),
             ("file.rs", include_str!("broadcast/file.rs")),
             ("mask.rs", include_str!("broadcast/mask.rs")),

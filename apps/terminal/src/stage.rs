@@ -105,6 +105,7 @@ struct Hooks<'a> {
     user_prompt_submit: [Group<'a>; 1],
     permission_request: [Group<'a>; 1],
     notification: [Group<'a>; 1],
+    session_end: [Group<'a>; 1],
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -131,6 +132,11 @@ pub fn settings_json(exe: &str) -> serde_json::Result<Vec<u8>> {
             r#async: true,
         }],
     }];
+    // The one hook that Claude Code waits for, so that it runs before the
+    // session's program ends. It can decide nothing: Claude Code reads no
+    // answer of a hook for this event.
+    let mut at_end = group;
+    at_end[0].hooks[0].r#async = false;
     serde_json::to_vec(&Settings {
         hooks: Hooks {
             message_display: group,
@@ -141,6 +147,7 @@ pub fn settings_json(exe: &str) -> serde_json::Result<Vec<u8>> {
             user_prompt_submit: group,
             permission_request: group,
             notification: group,
+            session_end: at_end,
         },
     })
 }
@@ -263,26 +270,33 @@ mod tests {
     }
 
     #[test]
-    fn the_settings_are_exactly_eight_exec_form_hooks() {
+    fn the_settings_are_exactly_nine_exec_form_hooks() {
         let exe = r"C:\Users\example\App Data\terminal.exe";
         let group = concat!(
             r#"[{"hooks":[{"type":"command","#,
             r#""command":"C:\\Users\\example\\App Data\\terminal.exe","#,
             r#""args":["--stage-hook"],"async":true}]}]"#
         );
+        let end = group.replace(r#""async":true"#, r#""async":false"#);
         let want = format!(
             concat!(
                 r#"{{"hooks":{{"MessageDisplay":{g},"PreToolUse":{g},"PostToolUse":{g},"#,
                 r#""PostToolUseFailure":{g},"Stop":{g},"UserPromptSubmit":{g},"#,
-                r#""PermissionRequest":{g},"Notification":{g}}}}}"#
+                r#""PermissionRequest":{g},"Notification":{g},"SessionEnd":{e}}}}}"#
             ),
-            g = group
+            g = group,
+            e = end
         );
         let got = String::from_utf8(settings_json(exe).unwrap()).unwrap();
         assert_eq!(got, want);
-        // Every hook runs beside Claude Code and can decide nothing in it.
+        // Eight hooks run beside Claude Code and can decide nothing in it.
+        // The ninth is the session's end, which Claude Code waits for (it
+        // reads no answer of a hook for that event): started beside the
+        // program as it ends, it could be lost.
         assert_eq!(got.matches(r#""async":true"#).count(), 8);
-        assert_eq!(got.matches(r#""type":"command""#).count(), 8);
+        assert_eq!(got.matches(r#""async":false"#).count(), 1);
+        assert!(got.ends_with(r#""async":false}]}]}}"#));
+        assert_eq!(got.matches(r#""type":"command""#).count(), 9);
         assert!(!got.contains("matcher") && !got.contains("timeout"));
     }
 

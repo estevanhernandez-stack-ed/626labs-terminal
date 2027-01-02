@@ -92,6 +92,14 @@ body.files-over #term { box-shadow: inset 0 0 0 3px var(--cyan); }
    pause is grey, and both are in the tooltip in words. A busy bar moves. */
 .tab-progress { position: absolute; left: 0; top: 0; width: 0; height: 2px; background: var(--gradient); pointer-events: none; }
 .tab.progress-error .tab-progress { background: var(--magenta); }
+/* How full the context of the tab's Claude Code session is (tab_meter.rs):
+   a line on the lower edge, just above the tab's own border. It is there
+   only with a number. It glows, as the brand's lit parts do: teal, and
+   magenta with a stronger glow when little room is left. The glow is on
+   the tab with a number only, so a line with no length draws nothing. */
+.tab-meter { position: absolute; left: 0; bottom: 0; width: 0; height: 2px; background: var(--teal); pointer-events: none; }
+.tab.meter .tab-meter { box-shadow: 0 0 6px rgba(46, 230, 201, 0.6); }
+.tab.meter-high .tab-meter { background: var(--magenta); box-shadow: 0 0 8px 1px rgba(242, 47, 137, 0.75); }
 .tab.progress-paused .tab-progress { background: var(--fg-3); }
 .tab.progress-busy .tab-progress { width: 40%; animation: tab-progress 1.6s ease-in-out infinite; }
 @keyframes tab-progress { 0%, 100% { left: 0; } 50% { left: 60%; } }

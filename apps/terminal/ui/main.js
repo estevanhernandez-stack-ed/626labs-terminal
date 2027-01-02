@@ -47,8 +47,9 @@
       if (tab.titleSeq === 0 && !tab.nameShown) {
         tab.titleEl.textContent = name;
         tab.tabEl.title = where;
-        // A tab with a mark says it in its tooltip too.
-        if (tab.mark) drawTab(tab);
+        // A tab with a mark says it in its tooltip too, and so does a
+        // tab with a session's numbers.
+        if (tab.mark || tab.meter) drawTab(tab);
       } else {
         drawTab(tab);
       }
@@ -168,6 +169,44 @@
     var state = words ? ", " + words.toLowerCase() : t && t.working === true ? ", working" : "";
     if (more) state += ", progress " + more.toLowerCase();
     tab.tabEl.setAttribute("aria-label", name + state);
+    // The session's numbers come last, in the tooltip and for a reader.
+    var meter = meterWords(tab.meter, broadcast.on);
+    if (meter) {
+      tab.tabEl.title += " \u00b7 " + meter;
+      tab.tabEl.setAttribute("aria-label", name + state + ", " + meter.toLowerCase());
+    }
+  }
+
+  // The numbers of the tab's Claude Code session (tab_meter.rs), in our own
+  // words: how full the context is, what the session cost, the model. On
+  // air no sum of money is said.
+  function meterWords(m, onAir) {
+    if (!m) return "";
+    var parts = [];
+    if (m.percent !== null) parts.push("Context " + m.percent + "%");
+    if (m.cents !== null && !onAir) parts.push("$" + (m.cents / 100).toFixed(2));
+    if (m.model !== null) parts.push(m.model);
+    return parts.join(" \u00b7 ");
+  }
+
+  // Shows the numbers: a thin line on the tab's lower edge as long as the
+  // context is full, and the words in the tooltip. m is the `tab-meter`
+  // event, or null. With no value the session ended, and the line goes.
+  // Rust checked the ranges; a value of another kind is no value here.
+  var METER_HIGH = 80;
+  function showMeter(tab, m) {
+    var whole = function (v, top) {
+      return typeof v === "number" && isFinite(v) && v >= 0 && v <= top ? Math.round(v) : null;
+    };
+    var percent = m ? whole(m.percent, 100) : null;
+    var cents = m ? whole(m.cents, 99999999) : null;
+    var model = m && typeof m.model === "string" && /^[A-Za-z0-9][A-Za-z0-9 .()-]{0,39}$/.test(m.model) ? m.model : null;
+    var none = percent === null && cents === null && model === null;
+    tab.meter = none ? null : { percent: percent, cents: cents, model: model };
+    tab.meterEl.style.width = percent === null ? "" : percent + "%";
+    tab.tabEl.classList.toggle("meter", percent !== null);
+    tab.tabEl.classList.toggle("meter-high", percent !== null && percent >= METER_HIGH);
+    drawTab(tab);
   }
 
   // The words for a tab's progress: our own, never the program's.
@@ -1255,6 +1294,9 @@
       if (tab.closed) return;
       if (broadcast.on) clearPictures(tab);
       fontFor(tab);
+      // On air the page holds no cost; off air the words come back whole
+      // with the next numbers.
+      if (tab.meter) showMeter(tab, broadcast.on ? { percent: tab.meter.percent, model: tab.meter.model } : tab.meter);
       if (tab.folder !== undefined) shownFolder(tab);
       if (tab.rawTitle !== undefined) retitle(tab);
       if (tab.name) nameTab(tab, tab.name, false);
@@ -1375,9 +1417,12 @@
     closeEl.textContent = "\u00d7";
     var progressEl = document.createElement("span");
     progressEl.className = "tab-progress";
+    var meterEl = document.createElement("span");
+    meterEl.className = "tab-meter";
     tabEl.appendChild(titleEl);
     tabEl.appendChild(closeEl);
     tabEl.appendChild(progressEl);
+    tabEl.appendChild(meterEl);
     tabList.appendChild(tabEl);
 
     var tab = {
@@ -1392,6 +1437,8 @@
       progressEl: progressEl,
       progress: null,
       progressSeq: 0,
+      meterEl: meterEl,
+      meter: null, // the session's numbers (tab_meter.rs)
       hostWord: null, // the console host that Rust reported (host.rs)
       closed: false,
       touched: false,
@@ -1935,6 +1982,7 @@
   function markExited(tab) {
     tab.exited = true;
     showProgress(tab, null);
+    showMeter(tab, null);
     tab.term.write("\r\n[process exited]\r\n");
   }
 
@@ -1985,6 +2033,15 @@
       tab.workedAt = Date.now();
       if (tab.mark !== null && !tab.heldDoc) attention(tab, "working");
     } else if (p.state === "asks" || p.state === "done") attention(tab, p.state);
+  });
+
+  // The numbers of a tab's session, from the person's own status line
+  // (tab_meter.rs). A tab whose shell ended takes none.
+  on("tab-meter", function (event) {
+    var p = event.payload;
+    var tab = p && typeof p.tab === "number" ? byId(p.tab) : null;
+    if (!tab || tab.exited) return;
+    showMeter(tab, p);
   });
 
   on("broadcast", function (event) {
