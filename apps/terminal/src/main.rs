@@ -69,6 +69,8 @@ mod stage_rail;
 mod stream_windows;
 #[cfg(test)]
 mod strip_page;
+mod tab_meter;
+mod tab_meter_inbox;
 mod tab_move;
 mod tab_state;
 mod tab_state_inbox;
@@ -1358,6 +1360,15 @@ fn main() {
         stage_hook::run();
         return;
     }
+    // The status line's numbers for a tab: no window either
+    // (`tab_meter.rs`).
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == tab_meter::FLAG)
+    {
+        tab_meter::run();
+        return;
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     // A restart after an update, or the first run after an install.
     #[cfg(target_os = "macos")]
@@ -1408,6 +1419,7 @@ fn main() {
             stage_inbox::start(app.handle().clone());
             // The reader of the tab states, on air and off air.
             tab_state_inbox::start(app.handle().clone());
+            tab_meter_inbox::start(app.handle().clone());
             // The one window. On air it opens without taking the keyboard.
             front::open_main(app)?;
             // The link waits for `ui_ready`; this starts it anyway after 15 s.
