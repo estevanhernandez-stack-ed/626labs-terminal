@@ -1,0 +1,363 @@
+// The Changes view of the panel: the files of the tab's folder that are
+// not committed, and the diff of each file that the person opens. Loaded
+// before doc.js, which makes one for each tab (`DocChanges.make`) and
+// shows it in the place of the Markdown text.
+//
+// The view only shows. Rust runs git (`changes_list` and `changes_file`,
+// see changes.rs) and gives plain data: names, counts and lines. No HTML
+// comes from Rust for this view, and every text here is set with
+// textContent. A file's path goes back to Rust as Rust gave it, and Rust
+// checks it again.
+(function () {
+  "use strict";
+
+  // How often the list is read again while the view shows.
+  var RELOAD_MS = 5000;
+  // The diffs open at once. One more closes the one that was opened first.
+  var MAX_OPEN = 6;
+  var STATES = {
+    modified: ["M", "Modified"],
+    added: ["A", "Added"],
+    deleted: ["D", "Deleted"],
+    renamed: ["R", "Renamed"],
+    new: ["N", "New"],
+    conflict: ["!", "Conflict"],
+  };
+  var SIGNS = { added: "+", removed: "\u2212", context: "", note: "" };
+  var READING = "Reading the changes.";
+  var CLEAN = "Nothing to commit. The folder is the same as the last commit.";
+  var EMPTY = "No commit yet, and no file.";
+  var MORE = "The first 300 files. There are more.";
+  var STALE = " The list is the last one read.";
+  var CUT = "The first 5,000 lines. This file has more.";
+  var FOLDER = "A folder with a repository of its own. It has no diff here.";
+
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  function counted(n) {
+    return n === 1 ? "1 file" : n + " files";
+  }
+
+  function sums(added, removed) {
+    return "+" + added + " \u2212" + removed;
+  }
+
+  // A state that this file knows, whatever was sent.
+  function stateOf(f) {
+    return Object.prototype.hasOwnProperty.call(STATES, f.state) ? f.state : "modified";
+  }
+
+  // What stands at the end of a file's row.
+  function tally(f) {
+    if (f.folder) return "folder";
+    if (f.binary) return "binary";
+    if (typeof f.added === "number" && typeof f.removed === "number") return sums(f.added, f.removed);
+    return f.state === "new" ? "new" : "";
+  }
+
+  // The line over the list: the branch, the files and the sums.
+  function summary(listing) {
+    var parts = [listing.branch || "No branch", counted(listing.files.length)];
+    if (listing.added || listing.removed) parts.push(sums(listing.added, listing.removed));
+    return parts.join(" \u00b7 ");
+  }
+
+  // The folder part of a path and the name, for two tones.
+  function split(path) {
+    var at = path.lastIndexOf("/", path.length - 2);
+    return [path.slice(0, at + 1), path.slice(at + 1)];
+  }
+
+  function make(tab, parts) {
+    var root = el("div", "chg");
+    root.hidden = true;
+    var bar = el("div", "chg-bar");
+    var sum = el("span", "chg-sum");
+    sum.setAttribute("role", "status");
+    var again = el("button", "chg-refresh", "Refresh");
+    again.type = "button";
+    again.title = "Read the changes again";
+    bar.appendChild(sum);
+    bar.appendChild(again);
+    var note = el("div", "chg-note");
+    note.setAttribute("role", "status");
+    note.hidden = true;
+    var rows = el("div", "chg-rows");
+    rows.setAttribute("role", "list");
+    rows.setAttribute("aria-label", "Files that are not committed");
+    root.appendChild(bar);
+    root.appendChild(note);
+    root.appendChild(rows);
+
+    var listing = null;
+    var seq = 0;
+    var busy = false;
+    var entries = {}; // by path
+    var open = []; // paths, the one opened first is first
+    var wantsRow = false; // the focus waits on Refresh for the first row
+
+    function say(text) {
+      note.textContent = text || "";
+      note.hidden = !text;
+    }
+
+    function drawDiff(entry, diff) {
+      var box = entry.diff;
+      box.textContent = "";
+      if (diff.note) box.appendChild(el("div", "chg-diff-note", diff.note));
+      (diff.hunks || []).forEach(function (hunk) {
+        box.appendChild(el("div", "chg-hunk", hunk.head));
+        (hunk.lines || []).forEach(function (l) {
+          var kind = Object.prototype.hasOwnProperty.call(SIGNS, l.kind) ? l.kind : "context";
+          var line = el("div", "chg-line " + kind);
+          line.appendChild(el("span", "chg-no", typeof l.old === "number" ? String(l.old) : ""));
+          line.appendChild(el("span", "chg-no", typeof l.new === "number" ? String(l.new) : ""));
+          line.appendChild(el("span", "chg-sign", SIGNS[kind]));
+          line.appendChild(el("span", "chg-text", String(l.text)));
+          box.appendChild(line);
+        });
+      });
+      if (diff.cut) box.appendChild(el("div", "chg-diff-note", CUT));
+    }
+
+    // Reads one open file's diff. The same answer as the last is not
+    // drawn again, so the place in the text holds.
+    function loadFile(path) {
+      var entry = entries[path];
+      if (!entry || open.indexOf(path) === -1) return;
+      var f = entry.file;
+      if (f.folder) {
+        entry.last = null;
+        drawDiff(entry, { note: FOLDER });
+        return;
+      }
+      var mine = ++entry.seq;
+      parts
+        .invoke("changes_file", {
+          folder: tab.folder || null,
+          path: f.path,
+          orig: f.orig || null,
+          // Nothing of the file is committed: Rust reads the file itself.
+          fresh: f.state === "new" || !!(listing && listing.initial),
+        })
+        .then(
+          function (diff) {
+            if (tab.closed || mine !== entry.seq || open.indexOf(path) === -1) return;
+            var key = JSON.stringify(diff);
+            if (key === entry.last) return;
+            entry.last = key;
+            drawDiff(entry, diff);
+          },
+          function (err) {
+            if (tab.closed || mine !== entry.seq || open.indexOf(path) === -1) return;
+            entry.last = null;
+            drawDiff(entry, { note: String(err) });
+          }
+        );
+    }
+
+    function close(path) {
+      var at = open.indexOf(path);
+      if (at === -1) return;
+      open.splice(at, 1);
+      var entry = entries[path];
+      if (!entry) return;
+      entry.seq += 1;
+      entry.last = null;
+      entry.diff.hidden = true;
+      entry.diff.textContent = "";
+      entry.row.setAttribute("aria-expanded", "false");
+    }
+
+    function toggle(path) {
+      var entry = entries[path];
+      if (!entry) return;
+      if (open.indexOf(path) !== -1) {
+        close(path);
+        return;
+      }
+      open.push(path);
+      if (open.length > MAX_OPEN) close(open[0]);
+      entry.diff.hidden = false;
+      entry.row.setAttribute("aria-expanded", "true");
+      loadFile(path);
+    }
+
+    function makeEntry(path) {
+      var item = el("div", "chg-file");
+      item.setAttribute("role", "listitem");
+      var row = el("button", "chg-row");
+      row.type = "button";
+      var letter = el("span", "chg-state");
+      var where = el("span", "chg-path");
+      var dir = el("span", "chg-dir");
+      var name = el("span", "chg-name");
+      var from = el("span", "chg-from");
+      where.appendChild(dir);
+      where.appendChild(name);
+      where.appendChild(from);
+      var count = el("span", "chg-count");
+      row.appendChild(letter);
+      row.appendChild(where);
+      row.appendChild(count);
+      var diff = el("div", "chg-diff");
+      item.appendChild(row);
+      item.appendChild(diff);
+      row.addEventListener("click", function () {
+        toggle(path);
+      });
+      // A diff that was open before the list was read again stays open.
+      var shown = open.indexOf(path) !== -1;
+      diff.hidden = !shown;
+      row.setAttribute("aria-expanded", shown ? "true" : "false");
+      return {
+        el: item,
+        row: row,
+        letter: letter,
+        dir: dir,
+        name: name,
+        from: from,
+        count: count,
+        diff: diff,
+        file: null,
+        seq: 0,
+        last: null,
+      };
+    }
+
+    function paint(entry, f) {
+      var state = stateOf(f);
+      entry.file = f;
+      entry.row.className = "chg-row " + state;
+      entry.letter.textContent = STATES[state][0];
+      entry.letter.title = STATES[state][1];
+      entry.letter.setAttribute("aria-label", STATES[state][1]);
+      var two = split(String(f.shown));
+      entry.dir.textContent = two[0];
+      entry.name.textContent = two[1];
+      entry.from.textContent = f.origShown ? "from " + f.origShown : "";
+      entry.from.hidden = !f.origShown;
+      entry.count.textContent = tally(f);
+    }
+
+    function draw(got) {
+      listing = got;
+      sum.textContent = summary(got);
+      sum.title = String(got.repo);
+      var n = got.files.length;
+      say(n === 0 ? (got.initial ? EMPTY : CLEAN) : got.more ? MORE : "");
+      var next = {};
+      var want = got.files.map(function (f) {
+        var entry = entries[f.path] || makeEntry(f.path);
+        paint(entry, f);
+        next[f.path] = entry;
+        return entry.el;
+      });
+      // A file that left the list takes its open diff with it.
+      open = open.filter(function (path) {
+        return !!next[path];
+      });
+      entries = next;
+      var same = rows.children.length === want.length;
+      for (var i = 0; same && i < want.length; i++) same = rows.children[i] === want[i];
+      if (same) return;
+      // The rows changed: the row with the focus keeps it, and the place in
+      // the list holds.
+      var had = document.activeElement;
+      var at = rows.scrollTop;
+      rows.textContent = "";
+      want.forEach(function (item) {
+        rows.appendChild(item);
+      });
+      rows.scrollTop = at;
+      if (had && rows.contains(had)) had.focus();
+      // The view was shown before its list came: the focus goes on to the
+      // first row, unless the person moved it.
+      if (wantsRow && document.activeElement === again && want.length) want[0].firstChild.focus();
+      wantsRow = false;
+    }
+
+    function load() {
+      if (busy) return;
+      busy = true;
+      var mine = ++seq;
+      if (!listing) sum.textContent = READING;
+      parts.invoke("changes_list", { folder: tab.folder || null }).then(
+        function (got) {
+          busy = false;
+          if (tab.closed || mine !== seq) return;
+          draw(got);
+          open.slice().forEach(loadFile);
+        },
+        function (err) {
+          busy = false;
+          if (tab.closed || mine !== seq) return;
+          if (!listing) sum.textContent = "";
+          say(String(err) + (listing ? STALE : ""));
+        }
+      );
+    }
+
+    again.addEventListener("click", load);
+    // The arrow keys go from row to row.
+    rows.addEventListener("keydown", function (e) {
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      var row = e.target && e.target.closest ? e.target.closest(".chg-row") : null;
+      if (!row) return;
+      var all = Array.prototype.slice.call(rows.querySelectorAll(".chg-row"));
+      var to = all[all.indexOf(row) + (e.key === "ArrowDown" ? 1 : -1)];
+      if (!to) return;
+      e.preventDefault();
+      to.focus();
+    });
+
+    return {
+      el: root,
+      show: function () {
+        root.hidden = false;
+        load();
+      },
+      hide: function () {
+        root.hidden = true;
+      },
+      // The regular look, for the tab in front.
+      tick: function () {
+        if (!root.hidden && parts.shown()) load();
+      },
+      // Broadcast mode changed: what shows was read before the change. It
+      // goes at once, and an answer that is on its way is dropped. The
+      // diffs that were open come back with the new list.
+      again: function () {
+        seq += 1;
+        busy = false;
+        listing = null;
+        entries = {};
+        rows.textContent = "";
+        sum.textContent = "";
+        say("");
+        if (!root.hidden) load();
+      },
+      focus: function () {
+        var first = rows.querySelector(".chg-row");
+        wantsRow = !first;
+        (first || again).focus();
+      },
+    };
+  }
+
+  // `active` gives the tab in front. Only its view is read again.
+  function init(active) {
+    setInterval(function () {
+      var tab = active();
+      if (!tab || tab.closed || document.hidden || !tab.doc) return;
+      tab.doc.changes.tick();
+    }, RELOAD_MS);
+  }
+
+  window.DocChanges = { make: make, init: init };
+})();

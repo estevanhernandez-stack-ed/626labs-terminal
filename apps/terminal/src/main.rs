@@ -9,6 +9,7 @@ mod broadcast;
 mod browse;
 #[cfg(test)]
 mod capture_pin;
+mod changes;
 mod connected;
 mod display;
 mod dll;
@@ -480,6 +481,37 @@ fn doc_pick(
             .map(|l| Some(shown_doc(&mode, l)))
             .map_err(|r| r.message().to_owned()),
     }
+}
+
+/// The files of a tab's folder that are not committed, for the panel's
+/// Changes view. Rust runs git with fixed arguments and reads the result:
+/// see `changes.rs`. Read only. With broadcast mode on, the names show
+/// masked.
+#[tauri::command(async)]
+fn changes_list(
+    mode: State<'_, broadcast::Broadcast>,
+    folder: Option<String>,
+) -> Result<changes::Listing, String> {
+    changes::list(folder.as_deref())
+        .map(|list| mode.changes(list))
+        .map_err(|r| r.message().to_owned())
+}
+
+/// One file's changes against the last commit, as lines. `path` is a path
+/// inside the repository, as `changes_list` gave it; its text is checked
+/// again. With broadcast mode on, every line is masked, as the text of a
+/// Markdown file is.
+#[tauri::command(async)]
+fn changes_file(
+    mode: State<'_, broadcast::Broadcast>,
+    folder: Option<String>,
+    path: String,
+    orig: Option<String>,
+    fresh: bool,
+) -> Result<changes::Diff, String> {
+    changes::file(folder.as_deref(), &path, orig.as_deref(), fresh)
+        .map(|diff| mode.diff(diff))
+        .map_err(|r| r.message().to_owned())
 }
 
 /// When the open file last changed and its length, or nothing when it is
@@ -1383,6 +1415,8 @@ fn main() {
             doc_edit_save,
             doc_edit_both,
             doc_unsaved,
+            changes_list,
+            changes_file,
             ui_ready,
             agent_link_status,
             connected::connected_terminal,

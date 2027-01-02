@@ -503,6 +503,48 @@ html.frame-large .g-max::before { content: ""; position: absolute; left: 2px; to
 .doc-open-file { height: 26px; padding: 0 0.7rem; border: 1px solid var(--border-2); background: var(--bg-0); color: var(--fg-1); border-radius: 4px; font-family: var(--font-display); font-size: 0.8rem; cursor: pointer; }
 .doc-open-file:hover, .doc-open-file:focus-visible { border-color: var(--cyan); outline: none; }
 .doc-btn.doc-quote-add { width: auto; padding: 0 0.4rem; font-family: var(--font-display); font-size: 0.72rem; }
+/* The panel's second view, Changes (changes.js): the files that are not
+   committed, and each open file's diff. Text only, in the page's own
+   colours; a sign stands beside each changed line, so the colour is not the
+   only mark. */
+.doc-btn.doc-changes-on { width: auto; padding: 0 0.4rem; font-family: var(--font-display); font-size: 0.72rem; }
+.doc-btn.doc-changes-on[aria-pressed="true"] { border-color: var(--teal); color: var(--teal); }
+.doc.changes .doc-body, .doc.changes .doc-back, .doc.changes .doc-forward, .doc.changes .doc-edit-on, .doc.changes .doc-quote-add, .doc.changes .doc-copy, .doc.changes .doc-files { display: none; }
+.chg { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.chg[hidden] { display: none; }
+.chg-bar { flex: 0 0 auto; display: flex; align-items: center; gap: 0.5rem; min-height: 24px; padding: 0.3rem 0.6rem; border-bottom: 1px solid var(--border-1); }
+.chg-sum { flex: 1 1 auto; min-width: 0; font-size: 0.78rem; color: var(--fg-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chg-refresh { flex: 0 0 auto; height: 24px; padding: 0 0.6rem; border: 1px solid var(--border-2); border-radius: 4px; background: var(--bg-0); color: var(--fg-1); font-family: var(--font-display); font-size: 0.72rem; cursor: pointer; }
+.chg-refresh:hover, .chg-refresh:focus-visible { border-color: var(--cyan); outline: none; }
+.chg-note { flex: 0 0 auto; padding: 0.45rem 0.75rem; font-size: 0.8rem; color: var(--fg-2); }
+.chg-note[hidden] { display: none; }
+.chg-rows { flex: 1 1 auto; min-height: 0; overflow: auto; padding-bottom: 0.5rem; color-scheme: dark; }
+.chg-row { display: flex; align-items: baseline; gap: 0.5rem; width: 100%; padding: 0.22rem 0.6rem; border: 0; border-left: 2px solid transparent; background: none; color: var(--fg-1); font-family: var(--font-display); font-size: 0.8rem; text-align: left; cursor: pointer; }
+.chg-row:hover { background: rgba(255, 255, 255, 0.06); }
+.chg-row:focus-visible { outline: none; border-left-color: var(--cyan); background: rgba(23, 212, 250, 0.1); }
+.chg-row[aria-expanded="true"] { background: rgba(255, 255, 255, 0.04); }
+.chg-state { flex: 0 0 1.1rem; font-family: var(--font-mono); font-weight: 700; text-align: center; color: var(--cyan); }
+.chg-row.added .chg-state, .chg-row.new .chg-state { color: var(--teal); }
+.chg-row.deleted .chg-state, .chg-row.conflict .chg-state { color: var(--magenta); }
+.chg-path { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.chg-dir { color: var(--fg-3); }
+.chg-row.deleted .chg-name { text-decoration: line-through; }
+.chg-from { display: block; font-size: 0.72rem; color: var(--fg-3); }
+.chg-from[hidden] { display: none; }
+.chg-count { flex: 0 0 auto; font-family: var(--font-mono); font-size: 0.72rem; color: var(--fg-2); white-space: nowrap; }
+.chg-diff { margin: 0 0 0.4rem; border-top: 1px solid var(--border-1); border-bottom: 1px solid var(--border-1); background: var(--bg-0); font-family: var(--font-mono); font-size: 0.74rem; line-height: 1.45; user-select: text; -webkit-user-select: text; }
+.chg-diff[hidden] { display: none; }
+.chg-diff-note { padding: 0.35rem 0.75rem; font-family: var(--font-display); font-size: 0.78rem; color: var(--fg-2); user-select: none; -webkit-user-select: none; }
+.chg-hunk { padding: 0.15rem 0.6rem; color: var(--fg-3); background: rgba(23, 212, 250, 0.07); white-space: pre-wrap; overflow-wrap: anywhere; user-select: none; -webkit-user-select: none; }
+.chg-line { display: flex; }
+.chg-no { flex: 0 0 4ch; padding-right: 0.5ch; text-align: right; color: var(--fg-3); user-select: none; -webkit-user-select: none; }
+.chg-sign { flex: 0 0 2ch; text-align: center; font-weight: 700; user-select: none; -webkit-user-select: none; }
+.chg-text { flex: 1 1 auto; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
+.chg-line.added { background: rgba(46, 230, 201, 0.12); }
+.chg-line.added .chg-sign { color: var(--teal); }
+.chg-line.removed { background: rgba(242, 47, 137, 0.14); }
+.chg-line.removed .chg-sign { color: var(--magenta); }
+.chg-line.note .chg-text { color: var(--fg-3); font-family: var(--font-display); }
 /* The editor (edit.js): a text box in the place of the formatted text. */
 .doc-btn.doc-edit-on { width: auto; padding: 0 0.4rem; font-family: var(--font-display); font-size: 0.72rem; }
 .doc-btn.doc-edit-on[aria-pressed="true"] { border-color: var(--teal); color: var(--teal); }
@@ -553,7 +595,8 @@ html.frame-large .g-max::before { content: ""; position: absolute; left: 2px; to
    file's name keeps its room. Each keeps its name for a screen reader. */
 .doc { container: doc / inline-size; }
 @container doc (max-width: 380px) {
-  .doc-btn.doc-edit-on, .doc-btn.doc-quote-add, .doc-btn.doc-copy { width: 22px; padding: 0; font-size: 0; }
+  .doc-btn.doc-edit-on, .doc-btn.doc-quote-add, .doc-btn.doc-copy, .doc-btn.doc-changes-on { width: 22px; padding: 0; font-size: 0; }
+  .doc-btn.doc-changes-on::before { content: "\00b1"; font-size: 0.85rem; line-height: 1; }
   .doc-btn.doc-edit-on::before, .doc-btn.doc-quote-add::before, .doc-btn.doc-copy::before { font-size: 0.85rem; line-height: 1; }
   .doc-btn.doc-edit-on::before { content: "\270e"; }
   .doc-btn.doc-quote-add::before { content: "\201c"; font-size: 1.1rem; }

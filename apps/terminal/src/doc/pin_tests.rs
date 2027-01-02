@@ -132,7 +132,7 @@ fn diagrams_are_drawn_in_strict_mode_from_the_bundled_file_only() {
     let page = packed(include_str!("../../ui/index.html"));
     assert!(!page.contains("mermaid"));
     assert!(page.contains(
-        "<scriptsrc=\"diagram.js\"></script><scriptsrc=\"clip.js\"></script><scriptsrc=\"quote.js\"></script><scriptsrc=\"code.js\"></script><scriptsrc=\"edit.js\"></script><scriptsrc=\"doc.js\"></script><scriptsrc=\"paths.js\"></script><scriptsrc=\"main.js\"></script>"
+        "<scriptsrc=\"diagram.js\"></script><scriptsrc=\"clip.js\"></script><scriptsrc=\"quote.js\"></script><scriptsrc=\"code.js\"></script><scriptsrc=\"edit.js\"></script><scriptsrc=\"changes.js\"></script><scriptsrc=\"doc.js\"></script><scriptsrc=\"paths.js\"></script><scriptsrc=\"main.js\"></script>"
     ));
     let conf = include_str!("../../tauri.conf.json");
     assert!(conf.contains("\"csp\": \"default-src 'self'; script-src 'self' "));
@@ -210,14 +210,15 @@ fn the_window_loads_the_panel_and_hears_the_launch() {
 #[test]
 fn the_hide_key_and_the_widths_are_the_ones_in_the_notes() {
     let doc = packed(include_str!("../../ui/doc.js"));
-    // Ctrl+Shift+M, taken before the shell sees it. The panel asks keys.js
-    // for the key's name; the whole Windows table is here.
+    // Ctrl+Shift+M, taken before the shell sees it, and Ctrl+Shift+G for
+    // the Changes view. The panel asks keys.js for the key's name; the whole
+    // Windows table is here.
     assert!(doc.contains(
-        "document.addEventListener(\"keydown\",function(e){if(window.Keys.of(e)!==\"panel\")return;e.preventDefault();e.stopPropagation();"
+        "document.addEventListener(\"keydown\",function(e){varwhat=window.Keys.of(e);if(what!==\"panel\"&&what!==\"changes\")return;e.preventDefault();e.stopPropagation();"
     ));
     let keys = packed(include_str!("../../ui/keys.js"));
     assert!(keys.contains(
-        "functionwindows(e){if(!isKey(e))returne.ctrlKey?\"open-path\":null;if(e.type!==\"keydown\")returnnull;vark=String(e.key).toLowerCase();if(e.ctrlKey&&!e.altKey){if(e.shiftKey&&k===\"t\")return\"new\";if(e.shiftKey&&k===\"w\")return\"close\";if(e.shiftKey&&k===\"n\"&&!e.metaKey)return\"window\";if(e.key===\"Tab\")returne.shiftKey?\"prev\":\"next\";if(!e.metaKey){if(k===\"c\")returne.shiftKey?\"copy\":\"copy-or-interrupt\";if(k===\"v\"&&!e.shiftKey)return\"paste\";if(k===\"m\"&&e.shiftKey)return\"panel\";if(k===\"b\"&&e.shiftKey)return\"broadcast\";if(k===\"s\"&&e.shiftKey)return\"stage\";if(k===\"s\"&&!e.shiftKey)return\"save\";if(k===\"a\"&&e.shiftKey)return\"needs\";}}if(e.altKey&&!e.ctrlKey&&!e.shiftKey){if(e.key===\"ArrowLeft\")return\"back\";if(e.key===\"ArrowRight\")return\"forward\";}returnnull;}"
+        "functionwindows(e){if(!isKey(e))returne.ctrlKey?\"open-path\":null;if(e.type!==\"keydown\")returnnull;vark=String(e.key).toLowerCase();if(e.ctrlKey&&!e.altKey){if(e.shiftKey&&k===\"t\")return\"new\";if(e.shiftKey&&k===\"w\")return\"close\";if(e.shiftKey&&k===\"n\"&&!e.metaKey)return\"window\";if(e.key===\"Tab\")returne.shiftKey?\"prev\":\"next\";if(!e.metaKey){if(k===\"c\")returne.shiftKey?\"copy\":\"copy-or-interrupt\";if(k===\"v\"&&!e.shiftKey)return\"paste\";if(k===\"m\"&&e.shiftKey)return\"panel\";if(k===\"b\"&&e.shiftKey)return\"broadcast\";if(k===\"s\"&&e.shiftKey)return\"stage\";if(k===\"s\"&&!e.shiftKey)return\"save\";if(k===\"a\"&&e.shiftKey)return\"needs\";if(k===\"g\"&&e.shiftKey)return\"changes\";}}if(e.altKey&&!e.ctrlKey&&!e.shiftKey){if(e.key===\"ArrowLeft\")return\"back\";if(e.key===\"ArrowRight\")return\"forward\";}returnnull;}"
     ));
     // Windows gets that table: Rust says the platform, and the Windows
     // table holds until it says macOS.
@@ -584,7 +585,7 @@ fn a_quote_reaches_the_shell_through_rust_only() {
     assert!(doc.contains(
         "quoteBtn.addEventListener(\"click\",function(){hideCopy(doc);hideList(doc);quotes.add(doc.view);});"
     ));
-    assert!(doc.contains("doc.quoteBtn.disabled=!view||doc.editing;"));
+    assert!(doc.contains("doc.quoteBtn.disabled=!view||doc.editing||doc.changing;"));
     // Paste mode comes from the terminal's own state, as true or false.
     let main = include_str!("../../ui/main.js");
     assert!(!main.contains("doc_quote"));
