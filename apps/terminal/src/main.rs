@@ -3,6 +3,7 @@
 mod agent_link;
 #[cfg(target_os = "macos")]
 mod agent_start;
+mod agent_tab;
 mod approval;
 mod attention;
 mod broadcast;
@@ -489,13 +490,16 @@ fn doc_pick(
 /// those that are not committed, or with the scope `branch` those of the
 /// whole branch. Rust runs git with fixed arguments and reads the result:
 /// see `changes.rs`. Read only. With broadcast mode on, the names show
-/// masked.
+/// masked. For an agent tab, `agent` is its name and the folder that is read
+/// is its worktree (`agent_tab::seat`).
 #[tauri::command(async)]
 fn changes_list(
     mode: State<'_, broadcast::Broadcast>,
     folder: Option<String>,
+    agent: Option<String>,
     scope: changes::Scope,
 ) -> Result<changes::Listing, String> {
+    let folder = agent_tab::seat(folder, agent.as_deref()).map_err(|r| r.message().to_owned())?;
     changes::list(folder.as_deref(), scope)
         .map(|list| mode.changes(list))
         .map_err(|r| r.message().to_owned())
@@ -510,11 +514,13 @@ fn changes_list(
 fn changes_file(
     mode: State<'_, broadcast::Broadcast>,
     folder: Option<String>,
+    agent: Option<String>,
     path: String,
     orig: Option<String>,
     fresh: bool,
     base: Option<String>,
 ) -> Result<changes::Diff, String> {
+    let folder = agent_tab::seat(folder, agent.as_deref()).map_err(|r| r.message().to_owned())?;
     changes::file(
         folder.as_deref(),
         &path,
@@ -524,6 +530,42 @@ fn changes_file(
     )
     .map(|diff| mode.diff(diff))
     .map_err(|r| r.message().to_owned())
+}
+
+/// Where a new agent tab opens, for the tab in `folder`: the top of its
+/// repository (`agent_tab.rs`). The name is checked first. Nothing opens
+/// here: the page then asks for a tab in that folder, as for any tab.
+#[tauri::command(async)]
+fn agent_place(folder: Option<String>, name: String) -> Result<String, String> {
+    agent_tab::place(folder.as_deref(), &name)
+        .map(|top| top.to_string_lossy().into_owned())
+        .map_err(|r| r.message().to_owned())
+}
+
+/// Puts the one line of an agent tab into the prompt of its shell:
+/// `claude --worktree <name>`, fixed text and a checked name
+/// (`agent_tab.rs`). Nothing here presses Enter: the person sends the line,
+/// or not. It counts as typing, so it is refused while a request in that
+/// tab waits.
+#[tauri::command]
+fn agent_line(
+    sessions: State<'_, Sessions>,
+    approvals: State<'_, approval::Approvals>,
+    id: u32,
+    name: String,
+) -> Result<(), String> {
+    let line = agent_tab::line(&name).ok_or(agent_tab::Refusal::Name.message())?;
+    let free = approvals
+        .0
+        .lock()
+        .map_err(|_| "approvals are unavailable")?
+        .may_type(id);
+    if !free {
+        return Err(approval::TYPING_HELD.to_owned());
+    }
+    sessions
+        .write(id, line.as_bytes())
+        .map_err(|_| "That tab has no shell.".to_owned())
 }
 
 /// When the open file last changed and its length, or nothing when it is
@@ -1431,6 +1473,8 @@ fn main() {
             doc_unsaved,
             changes_list,
             changes_file,
+            agent_place,
+            agent_line,
             ui_ready,
             agent_link_status,
             connected::connected_terminal,

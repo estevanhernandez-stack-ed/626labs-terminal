@@ -660,7 +660,7 @@
   }
 
   // The actions of the window that a shell must not get (keys.js).
-  var TAB_ACTIONS = ["new", "close", "next", "prev", "broadcast", "stage", "window", "needs"];
+  var TAB_ACTIONS = ["new", "close", "next", "prev", "broadcast", "stage", "window", "needs", "agent"];
 
   // Copies the selected text of a tab. xterm answers the page's own copy
   // event with its selection; the clipboard call is for a web view that
@@ -810,6 +810,12 @@
           },
         },
         {
+          label: "New agent tab",
+          key: window.Keys.hint("agent"),
+          enabled: true,
+          run: agentTab,
+        },
+        {
           label: "New window",
           key: window.Keys.hint("window"),
           enabled: true,
@@ -852,6 +858,89 @@
     );
   }
 
+  // "New agent tab" (agent_tab.rs): a tab for one Claude Code session that
+  // works in a git worktree of its own. The person gives a name in a field
+  // beside the tabs. Rust checks the name and finds the top of this tab's
+  // repository; the new tab opens there, with the name, and Rust puts
+  // `claude --worktree <name>` in its prompt. Nothing presses Enter: the
+  // person sends the line, or not. Escape, an empty field or a click
+  // elsewhere opens nothing. A name that an open agent tab of this window
+  // has opens no second tab: that tab comes to the front.
+  var AGENT_OPEN = "An agent tab with that name is open. It is in front now.";
+  var agentAsk = null;
+  function agentTab() {
+    if (agentAsk) {
+      agentAsk.focus();
+      return;
+    }
+    var folder = active && active.folder ? active.folder : null;
+    var slot = document.createElement("div");
+    slot.className = "agent-ask";
+    var field = document.createElement("input");
+    field.type = "text";
+    field.maxLength = 40;
+    field.spellcheck = false;
+    field.placeholder = "Agent name";
+    field.setAttribute("aria-label", "Name of the new agent tab");
+    slot.appendChild(field);
+    var strip = document.getElementById("tabs");
+    strip.insertBefore(slot, document.getElementById("new-tab"));
+    agentAsk = field;
+    var asked = false;
+    var end = function () {
+      if (agentAsk !== field) return;
+      agentAsk = null;
+      if (slot.parentNode) slot.parentNode.removeChild(slot);
+    };
+    var back = function () {
+      end();
+      if (active && !active.closed && !(active.bar && active.bar.pending)) active.term.focus();
+    };
+    var take = function () {
+      var name = field.value;
+      if (asked) return;
+      if (!name) {
+        back();
+        return;
+      }
+      var same = tabs.filter(function (t) {
+        return !t.closed && t.agent === name;
+      })[0];
+      if (same) {
+        end();
+        activate(same);
+        showNotice(AGENT_OPEN);
+        return;
+      }
+      asked = true;
+      invoke("agent_place", { folder: folder, name: name }).then(
+        function (place) {
+          if (agentAsk !== field) return;
+          end();
+          newTab(String(place), { agent: name });
+        },
+        function (err) {
+          asked = false;
+          if (agentAsk !== field) return;
+          showNotice(String(err));
+          field.focus();
+          field.select();
+        }
+      );
+    };
+    field.addEventListener("keydown", function (e) {
+      if (e.key === "Enter") take();
+      else if (e.key === "Escape") back();
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    field.addEventListener("blur", function () {
+      if (!asked) end();
+    });
+    field.focus();
+  }
+
   function runKey(which) {
     if (which === "new") newTab(null);
     else if (which === "close") {
@@ -862,6 +951,7 @@
     else if (which === "stage") flipStage();
     else if (which === "window") newWindow();
     else if (which === "needs") goNeeds();
+    else if (which === "agent") agentTab();
   }
 
   // ---- The tabs that need the person (needs.js has the rule, needs.rs
@@ -1012,6 +1102,8 @@
   function settle(tab, carry) {
     // The person moved it: it never closes by itself.
     touch(tab);
+    // An agent tab is one in its new window too. Rust checked the name.
+    if (carry.agent) tab.agent = String(carry.agent);
     // Rust checked the name (`fits`); it says again how the name shows.
     if (carry.name) {
       tab.name = String(carry.name);
@@ -1537,6 +1629,14 @@
     }
 
     var shell = shellPick.value || null;
+    // An agent tab (agent_tab.rs): it starts with the name that the person
+    // gave, and its Changes view reads the worktree of that name.
+    var agent = opts && typeof opts.agent === "string" ? opts.agent : null;
+    if (agent !== null) {
+      tab.agent = agent;
+      tab.name = agent;
+      nameTab(tab, agent, false);
+    }
     // A tab of the last run asks by its place in the list: Rust has its
     // folder and its shell (reopen.rs). Its role is the one it had, and so
     // is the name that the person gave it: Rust read both from the file.
@@ -1567,6 +1667,15 @@
         tab.pictures = pictures(term, res.host);
         tab.hostWord = res.host;
         showFolder(tab, res.folder);
+        // The one line of an agent tab, for the person to send.
+        if (agent !== null) {
+          invoke("agent_line", { id: tab.id, name: agent }).then(
+            function () {},
+            function (err) {
+              showNotice(String(err));
+            }
+          );
+        }
         pending = pending.filter(function (p) {
           if (p.id === tab.id) {
             term.write(p.data);
@@ -1964,6 +2073,26 @@
 
   document.getElementById("new-tab").addEventListener("click", function () {
     newTab(null);
+  });
+  // A right click on the button gives the two kinds of new tab.
+  document.getElementById("new-tab").addEventListener("contextmenu", function (e) {
+    e.preventDefault();
+    window.TabMenu.open(
+      e.clientX,
+      e.clientY,
+      [
+        {
+          label: "New tab",
+          key: window.Keys.hint("new"),
+          enabled: true,
+          run: function () {
+            newTab(null);
+          },
+        },
+        { label: "New agent tab", key: window.Keys.hint("agent"), enabled: true, run: agentTab },
+      ],
+      function () {}
+    );
   });
   document.getElementById("open-doc").addEventListener("click", function () {
     if (active) window.DocPanel.pick(active);

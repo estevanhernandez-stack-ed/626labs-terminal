@@ -21,6 +21,7 @@
       stage: "Ctrl+Shift+S",
       window: "Ctrl+Shift+N",
       needs: "Ctrl+Shift+A",
+      agent: "Ctrl+Shift+E",
       changes: "Ctrl+Shift+G",
       save: "Ctrl+S",
       back: "Alt+Left",
@@ -35,6 +36,7 @@
       stage: "Cmd+Shift+S",
       window: "Cmd+N",
       needs: "Cmd+Shift+A",
+      agent: "Cmd+Shift+E",
       changes: "Cmd+Shift+G",
       save: "Cmd+S",
       back: "Cmd+[",
@@ -67,6 +69,7 @@
         if (k === "s" && !e.shiftKey) return "save";
         if (k === "a" && e.shiftKey) return "needs";
         if (k === "g" && e.shiftKey) return "changes";
+        if (k === "e" && e.shiftKey) return "agent";
       }
     }
     if (e.altKey && !e.ctrlKey && !e.shiftKey) {
@@ -90,6 +93,7 @@
       if (k === "s") return "stage";
       if (k === "a") return "needs";
       if (k === "g") return "changes";
+      if (k === "e") return "agent";
       // With Shift the key can be reported as the brace.
       if (k === "[" || k === "{") return "prev";
       if (k === "]" || k === "}") return "next";

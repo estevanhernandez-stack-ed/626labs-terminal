@@ -132,6 +132,10 @@ pub struct Carry {
     /// `title::given`.
     #[serde(default)]
     pub name: Option<String>,
+    /// The name of an agent tab (`agent_tab.rs`), which says where its
+    /// worktree is.
+    #[serde(default)]
+    pub agent: Option<String>,
 }
 
 impl Carry {
@@ -155,6 +159,7 @@ impl Carry {
             && role_ok
             && short(&self.doc, 2048)
             && self.name.as_deref().is_none_or(crate::title::given_ok)
+            && self.agent.as_deref().is_none_or(crate::agent_tab::name_ok)
     }
 }
 
@@ -890,6 +895,7 @@ mod tests {
             role: Some("host".into()),
             doc: None,
             name: None,
+            agent: None,
         }
     }
 
@@ -1253,6 +1259,13 @@ mod tests {
         for bad in ["", " Build", "Build ", "a  b", "a\nb", "a\u{202E}b"] {
             assert!(!with(&|c| c.name = Some(bad.into())), "{bad:?}");
         }
+        // An agent tab's name, only as `agent_tab.rs` takes one.
+        assert!(with(&|c| c.agent = Some("fix-login".into())));
+        assert!(with(&|c| c.agent = Some("a".repeat(40))));
+        for bad in ["", "-a", "a b", "a/b", "..", "a\rb", "a;b"] {
+            assert!(!with(&|c| c.agent = Some(bad.into())), "{bad:?}");
+        }
+        assert!(!with(&|c| c.agent = Some("a".repeat(41))));
         // The page's names, and nothing more than these parts.
         let json = serde_json::to_value(carry()).unwrap();
         let mut keys: Vec<&str> = json
@@ -1264,7 +1277,7 @@ mod tests {
         keys.sort_unstable();
         assert_eq!(
             keys,
-            ["cols", "doc", "folder", "name", "role", "rows", "screen", "title"]
+            ["agent", "cols", "doc", "folder", "name", "role", "rows", "screen", "title"]
         );
         assert_eq!(
             serde_json::from_value::<Carry>(json.clone()).unwrap(),

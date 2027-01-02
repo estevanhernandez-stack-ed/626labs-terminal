@@ -228,6 +228,7 @@
       parts
         .invoke("changes_file", {
           folder: tab.folder || null,
+          agent: tab.agent || null,
           path: f.path,
           orig: f.orig || null,
           // Nothing of the file is committed: Rust reads the file itself.
@@ -377,7 +378,7 @@
       busy = true;
       var mine = ++seq;
       if (!listing) sum.textContent = READING;
-      parts.invoke("changes_list", { folder: tab.folder || null, scope: scope }).then(
+      parts.invoke("changes_list", { folder: tab.folder || null, agent: tab.agent || null, scope: scope }).then(
         function (got) {
           busy = false;
           if (tab.closed || mine !== seq) return;

@@ -76,9 +76,15 @@ fn each_way_to_a_new_tab_says_who_asked() {
         "returnnewTab(null,{reopen:i,role:kept?kept.role:null,name:kept?kept.name:null});"
     ));
     assert!(js.contains("if(tabs.length===1)newTab(null);"));
+    // The person: the menu of the + button, and a new agent tab, after the
+    // person gave its name (`agent_tab.rs`).
+    assert!(js.contains(
+        "{label:\"Newtab\",key:window.Keys.hint(\"new\"),enabled:true,run:function(){newTab(null);},}"
+    ));
+    assert!(js.contains("end();newTab(String(place),{agent:name});"));
     // The smoke run's own, and the function itself.
     assert!(js.contains("returnnewTab(folder||null,opts);"));
-    assert_eq!(js.matches("newTab(").count(), 11);
+    assert_eq!(js.matches("newTab(").count(), 13);
 }
 
 #[test]

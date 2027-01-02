@@ -53,7 +53,11 @@ mod tests {
         assert!(js.contains(
             "field.addEventListener(\"contextmenu\",function(e){e.preventDefault();e.stopPropagation();});"
         ));
-        assert_eq!(js.matches("\"contextmenu\"").count(), 3);
+        // The + button has a menu of its own: the two kinds of new tab.
+        assert!(js.contains(
+            "document.getElementById(\"new-tab\").addEventListener(\"contextmenu\",function(e){e.preventDefault();window.TabMenu.open("
+        ));
+        assert_eq!(js.matches("\"contextmenu\"").count(), 4);
         // The panel is not inside the shell's element, so it keeps its menu.
         let doc = packed(include_str!("../ui/doc.js"));
         assert!(!doc.contains("contextmenu"));
@@ -128,10 +132,17 @@ mod tests {
         // window, and "No role" of the second menu. The broadcast item's
         // label is one of two fixed texts.
         // And one item for each other window that the tab can move into,
-        // made from Rust's list.
-        assert_eq!(js.matches("label:\"").count(), 9);
+        // made from Rust's list. "New agent tab" is here and in the menu of
+        // the + button, which also has "New tab".
+        assert!(js.contains(
+            "{label:\"Newagenttab\",key:window.Keys.hint(\"agent\"),enabled:true,run:agentTab,}"
+        ));
+        assert!(js.contains(
+            "{label:\"Newagenttab\",key:window.Keys.hint(\"agent\"),enabled:true,run:agentTab},"
+        ));
+        assert_eq!(js.matches("label:\"").count(), 12);
         // The item for the tab's name has one of two labels too.
-        assert_eq!(js.matches("label:").count(), 12);
+        assert_eq!(js.matches("label:").count(), 15);
         // A double click on a tab opens the same field, but not on its
         // close button.
         assert!(js.contains(
