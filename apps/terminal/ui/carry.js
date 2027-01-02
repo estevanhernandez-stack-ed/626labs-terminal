@@ -161,6 +161,7 @@
           role: tab.role || null,
           doc: doc || null,
           name: tab.name || null,
+          agent: tab.agent || null,
         });
       });
     });

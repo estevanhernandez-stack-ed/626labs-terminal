@@ -482,8 +482,9 @@ mod tests {
     }
 
     /// The writes to a tab's shell, in all of the program: the approved line,
-    /// Resume in a tab of its own, what the person types or pastes, and Quote
-    /// to tab. A new one must say what guards it.
+    /// Resume in a tab of its own, what the person types or pastes, Quote to
+    /// tab, and the one line of an agent tab, which has no line end
+    /// (`agent_tab.rs`). A new one must say what guards it.
     #[test]
     fn an_approved_line_has_one_writer_and_two_callers() {
         let link = code(include_str!("agent_link.rs"));
@@ -505,10 +506,11 @@ mod tests {
         assert!(open.contains(".unwrap_or_else(||crate::pty::approval_args(shell));"));
 
         let main = code(include_str!("main.rs"));
-        assert_eq!(main.matches(".write(").count(), 2);
+        assert_eq!(main.matches(".write(").count(), 3);
         for write in [
             "sessions.write(id,data.as_bytes())",
             ".write(id,made.text.as_bytes())",
+            ".write(id,line.as_bytes())",
         ] {
             assert!(main.contains(write), "{write}");
         }
@@ -519,8 +521,9 @@ mod tests {
         assert!(main.contains("agent_link::send_line(&sessions,spawned.id,&line)"));
     }
 
-    /// The approved line is written as it is, so each of the person's two
-    /// writes asks the machine first, and writes nothing under a waiting bar.
+    /// The approved line is written as it is, so each of the person's
+    /// writes asks the machine first, and writes nothing under a waiting bar:
+    /// the keys, a quote, and the one line of an agent tab.
     #[test]
     fn the_persons_writes_ask_before_they_reach_a_shell() {
         let main = code(include_str!("main.rs"));
@@ -528,10 +531,12 @@ mod tests {
             ".may_type(id);if!free{returnOk(());}}sessions.write(id,data.as_bytes())",
             ".may_type(id);if!free{returnErr(approval::TYPING_HELD.to_owned());}\
              sessions.write(id,made.text.as_bytes())",
+            ".may_type(id);if!free{returnErr(approval::TYPING_HELD.to_owned());}\
+             sessions.write(id,line.as_bytes())",
         ] {
             assert!(main.contains(guarded), "{guarded}");
         }
-        assert_eq!(main.matches(".may_type(").count(), 2);
+        assert_eq!(main.matches(".may_type(").count(), 3);
         assert!(!main.contains("on_typed("));
         // The bar says so while it waits for the person.
         let ui = include_str!("../ui/main.js");

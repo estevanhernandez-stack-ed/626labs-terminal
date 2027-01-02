@@ -1060,10 +1060,10 @@ fn the_name_is_checked_before_anything_and_a_new_file_starts_no_git() {
     // The commands give what the mask has seen, and the refusal's words.
     let main = code(MAIN);
     assert!(main.contains(
-        "fnchanges_list(mode:State<'_,broadcast::Broadcast>,folder:Option<String>,scope:changes::Scope,)->Result<changes::Listing,String>{changes::list(folder.as_deref(),scope).map(|list|mode.changes(list)).map_err(|r|r.message().to_owned())}"
+        "fnchanges_list(mode:State<'_,broadcast::Broadcast>,folder:Option<String>,agent:Option<String>,scope:changes::Scope,)->Result<changes::Listing,String>{letfolder=agent_tab::seat(folder,agent.as_deref()).map_err(|r|r.message().to_owned())?;changes::list(folder.as_deref(),scope).map(|list|mode.changes(list)).map_err(|r|r.message().to_owned())}"
     ));
     assert!(main.contains(
-        "fnchanges_file(mode:State<'_,broadcast::Broadcast>,folder:Option<String>,path:String,orig:Option<String>,fresh:bool,base:Option<String>,)->Result<changes::Diff,String>{changes::file(folder.as_deref(),&path,orig.as_deref(),fresh,base.as_deref(),).map(|diff|mode.diff(diff)).map_err(|r|r.message().to_owned())}"
+        "fnchanges_file(mode:State<'_,broadcast::Broadcast>,folder:Option<String>,agent:Option<String>,path:String,orig:Option<String>,fresh:bool,base:Option<String>,)->Result<changes::Diff,String>{letfolder=agent_tab::seat(folder,agent.as_deref()).map_err(|r|r.message().to_owned())?;changes::file(folder.as_deref(),&path,orig.as_deref(),fresh,base.as_deref(),).map(|diff|mode.diff(diff)).map_err(|r|r.message().to_owned())}"
     ));
     assert_eq!(main.matches("changes::list(").count(), 1);
     assert_eq!(main.matches("changes::file(").count(), 1);
@@ -1461,10 +1461,10 @@ fn the_view_shows_text_only_and_asks_rust_for_everything() {
     }
     assert_eq!(page.matches("invoke(").count(), 2);
     assert!(
-        page.contains("parts.invoke(\"changes_list\",{folder:tab.folder||null,scope:scope}).then(")
+        page.contains("parts.invoke(\"changes_list\",{folder:tab.folder||null,agent:tab.agent||null,scope:scope}).then(")
     );
     assert!(page.contains(
-        "parts.invoke(\"changes_file\",{folder:tab.folder||null,path:f.path,orig:f.orig||null,fresh:f.state===\"new\"||!!(listing&&listing.initial),base:base,}).then("
+        "parts.invoke(\"changes_file\",{folder:tab.folder||null,agent:tab.agent||null,path:f.path,orig:f.orig||null,fresh:f.state===\"new\"||!!(listing&&listing.initial),base:base,}).then("
     ));
     // A class name comes from this file's own lists, never from the data.
     assert!(page.contains(
@@ -1738,7 +1738,7 @@ fn one_key_shows_the_view_and_no_shell_gets_it() {
     assert!(keys.contains("changes:\"Ctrl+Shift+G\","));
     assert!(keys.contains("changes:\"Cmd+Shift+G\","));
     assert!(keys.contains(
-        "if(k===\"a\"&&e.shiftKey)return\"needs\";if(k===\"g\"&&e.shiftKey)return\"changes\";}}"
+        "if(k===\"a\"&&e.shiftKey)return\"needs\";if(k===\"g\"&&e.shiftKey)return\"changes\";if(k===\"e\"&&e.shiftKey)return\"agent\";}}"
     ));
     assert!(keys.contains("if(k===\"a\")return\"needs\";if(k===\"g\")return\"changes\";"));
     assert_eq!(keys.matches("return\"changes\";").count(), 2);

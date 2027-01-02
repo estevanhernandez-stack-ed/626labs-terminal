@@ -218,7 +218,7 @@ fn the_hide_key_and_the_widths_are_the_ones_in_the_notes() {
     ));
     let keys = packed(include_str!("../../ui/keys.js"));
     assert!(keys.contains(
-        "functionwindows(e){if(!isKey(e))returne.ctrlKey?\"open-path\":null;if(e.type!==\"keydown\")returnnull;vark=String(e.key).toLowerCase();if(e.ctrlKey&&!e.altKey){if(e.shiftKey&&k===\"t\")return\"new\";if(e.shiftKey&&k===\"w\")return\"close\";if(e.shiftKey&&k===\"n\"&&!e.metaKey)return\"window\";if(e.key===\"Tab\")returne.shiftKey?\"prev\":\"next\";if(!e.metaKey){if(k===\"c\")returne.shiftKey?\"copy\":\"copy-or-interrupt\";if(k===\"v\"&&!e.shiftKey)return\"paste\";if(k===\"m\"&&e.shiftKey)return\"panel\";if(k===\"b\"&&e.shiftKey)return\"broadcast\";if(k===\"s\"&&e.shiftKey)return\"stage\";if(k===\"s\"&&!e.shiftKey)return\"save\";if(k===\"a\"&&e.shiftKey)return\"needs\";if(k===\"g\"&&e.shiftKey)return\"changes\";}}if(e.altKey&&!e.ctrlKey&&!e.shiftKey){if(e.key===\"ArrowLeft\")return\"back\";if(e.key===\"ArrowRight\")return\"forward\";}returnnull;}"
+        "functionwindows(e){if(!isKey(e))returne.ctrlKey?\"open-path\":null;if(e.type!==\"keydown\")returnnull;vark=String(e.key).toLowerCase();if(e.ctrlKey&&!e.altKey){if(e.shiftKey&&k===\"t\")return\"new\";if(e.shiftKey&&k===\"w\")return\"close\";if(e.shiftKey&&k===\"n\"&&!e.metaKey)return\"window\";if(e.key===\"Tab\")returne.shiftKey?\"prev\":\"next\";if(!e.metaKey){if(k===\"c\")returne.shiftKey?\"copy\":\"copy-or-interrupt\";if(k===\"v\"&&!e.shiftKey)return\"paste\";if(k===\"m\"&&e.shiftKey)return\"panel\";if(k===\"b\"&&e.shiftKey)return\"broadcast\";if(k===\"s\"&&e.shiftKey)return\"stage\";if(k===\"s\"&&!e.shiftKey)return\"save\";if(k===\"a\"&&e.shiftKey)return\"needs\";if(k===\"g\"&&e.shiftKey)return\"changes\";if(k===\"e\"&&e.shiftKey)return\"agent\";}}if(e.altKey&&!e.ctrlKey&&!e.shiftKey){if(e.key===\"ArrowLeft\")return\"back\";if(e.key===\"ArrowRight\")return\"forward\";}returnnull;}"
     ));
     // Windows gets that table: Rust says the platform, and the Windows
     // table holds until it says macOS.
@@ -599,14 +599,15 @@ fn a_quote_reaches_the_shell_through_rust_only() {
 
     // Rust: the text is built first, the machine is asked (it marks the tab
     // as typed in, or refuses under a waiting bar), and then the bytes go to
-    // the shell. Two places write what the window
-    // asks for: the keys, and this. Resume writes its fixed line with
+    // the shell. Three places write what the window
+    // asks for: the keys, this, and the one line of an agent tab
+    // (`agent_tab.rs`). Resume writes its fixed line with
     // `send_line`, and so does a tab of the last run (`reopen.rs`).
     let rust = packed(include_str!("../main.rs"));
     assert!(rust.contains(
         "fndoc_quote(sessions:State<'_,Sessions>,approvals:State<'_,approval::Approvals>,id:u32,folder:Option<String>,bracketed:bool,quotes:Vec<quote::Quote>,)->Result<quote::Form,String>{letmade=quote::build(folder.as_deref(),&quotes,bracketed).map_err(|r|r.message().to_owned())?;letfree=approvals.0.lock().map_err(|_|\"approvalsareunavailable\")?.may_type(id);if!free{returnErr(approval::TYPING_HELD.to_owned());}sessions.write(id,made.text.as_bytes()).map_err(|_|\"Thattabhasnoshell.\".to_owned())?;Ok(made.form)}"
     ));
-    assert_eq!(rust.matches("sessions.write(").count(), 2);
+    assert_eq!(rust.matches("sessions.write(").count(), 3);
     assert_eq!(rust.matches("send_line(").count(), 2);
     assert_eq!(rust.matches("quote::build(").count(), 1);
 }

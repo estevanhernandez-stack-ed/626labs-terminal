@@ -384,7 +384,10 @@ mod tests {
              drawTab(tab);if(keep)keepTabs();},function(){});}"
         ));
         assert_eq!(js.matches("\"tab_name\"").count(), 1);
-        assert_eq!(js.matches("tab.name=").count(), 3);
+        // The fourth: an agent tab starts with the name that the person
+        // gave it (`agent_tab.rs`).
+        assert!(js.contains("tab.agent=agent;tab.name=agent;nameTab(tab,agent,false);"));
+        assert_eq!(js.matches("tab.name=").count(), 4);
         assert_eq!(
             js.matches("tab.nameShown=").count() - js.matches("tab.nameShown==").count(),
             1
@@ -431,7 +434,10 @@ mod tests {
         ));
         // Only the field's own text becomes a name: no title of a program
         // and no text of the screen.
-        assert_eq!(js.matches("nameTab(tab,").count(), 5);
+        // The name of an agent tab is the text of its own field, which
+        // Rust checked (`agent_tab.rs`).
+        assert_eq!(js.matches("nameTab(tab,agent,false)").count(), 1);
+        assert_eq!(js.matches("nameTab(tab,").count(), 6);
         assert_eq!(js.matches("nameTab(tab,field.value,true)").count(), 1);
         assert_eq!(js.matches("nameTab(tab,tab.name,false)").count(), 3);
         // The Stage's page has no part in it.

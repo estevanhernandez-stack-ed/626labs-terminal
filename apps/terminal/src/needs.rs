@@ -351,7 +351,7 @@ mod tests {
         let page = code(PAGE);
         // A window action: the key stops in the page.
         assert!(page.contains(
-            "varTAB_ACTIONS=[\"new\",\"close\",\"next\",\"prev\",\"broadcast\",\"stage\",\"window\",\"needs\"];"
+            "varTAB_ACTIONS=[\"new\",\"close\",\"next\",\"prev\",\"broadcast\",\"stage\",\"window\",\"needs\",\"agent\"];"
         ));
         assert!(page.contains("elseif(which===\"needs\")goNeeds();"));
         // This window first, then another. With no such tab, nothing.
