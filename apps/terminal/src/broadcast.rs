@@ -345,6 +345,7 @@ impl Broadcast {
             let aliases = self.aliases();
             list.repo = mask::mask_text(&list.repo, &aliases);
             list.branch = list.branch.map(|b| mask::mask_text(&b, &aliases));
+            list.base = list.base.map(|b| mask::mask_text(&b, &aliases));
             for file in &mut list.files {
                 file.shown = mask::mask_text(&file.shown, &aliases);
                 file.orig_shown = file

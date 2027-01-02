@@ -3,6 +3,10 @@
 // before doc.js, which makes one for each tab (`DocChanges.make`) and
 // shows it in the place of the Markdown text.
 //
+// The view has two scopes. "Not committed" is the folder against the last
+// commit. "Branch" is the folder against the commit where the branch left
+// the default branch: all that the branch changed, committed or not.
+//
 // The view only shows. Rust runs git (`changes_list` and `changes_file`,
 // see changes.rs) and gives plain data: names, counts and lines. No HTML
 // comes from Rust for this view, and every text here is set with
@@ -24,6 +28,11 @@
     conflict: ["!", "Conflict"],
   };
   var SIGNS = { added: "+", removed: "\u2212", context: "", note: "" };
+  // The two scopes: the word for Rust, the button's word and its tooltip.
+  var SCOPES = [
+    ["work", "Not committed", "What is not committed, against the last commit"],
+    ["branch", "Branch", "All that this branch changed, against the default branch"],
+  ];
   var READING = "Reading the changes.";
   var CLEAN = "Nothing to commit. The folder is the same as the last commit.";
   var EMPTY = "No commit yet, and no file.";
@@ -60,9 +69,11 @@
     return f.state === "new" ? "new" : "";
   }
 
-  // The line over the list: the branch, the files and the sums.
+  // The line over the list: the branch, what it is compared with in the
+  // branch scope, the files and the sums.
   function summary(listing) {
-    var parts = [listing.branch || "No branch", counted(listing.files.length)];
+    var branch = listing.branch || "No branch";
+    var parts = [listing.base ? branch + " against " + listing.base : branch, counted(listing.files.length)];
     if (listing.added || listing.removed) parts.push(sums(listing.added, listing.removed));
     return parts.join(" \u00b7 ");
   }
@@ -77,13 +88,16 @@
     var root = el("div", "chg");
     root.hidden = true;
     var bar = el("div", "chg-bar");
-    var sum = el("span", "chg-sum");
-    sum.setAttribute("role", "status");
+    var scopes = el("div", "chg-scopes");
+    scopes.setAttribute("role", "group");
+    scopes.setAttribute("aria-label", "What the folder is compared with");
     var again = el("button", "chg-refresh", "Refresh");
     again.type = "button";
     again.title = "Read the changes again";
-    bar.appendChild(sum);
+    bar.appendChild(scopes);
     bar.appendChild(again);
+    var sum = el("div", "chg-sum");
+    sum.setAttribute("role", "status");
     var note = el("div", "chg-note");
     note.setAttribute("role", "status");
     note.hidden = true;
@@ -91,6 +105,7 @@
     rows.setAttribute("role", "list");
     rows.setAttribute("aria-label", "Files that are not committed");
     root.appendChild(bar);
+    root.appendChild(sum);
     root.appendChild(note);
     root.appendChild(rows);
 
@@ -100,6 +115,7 @@
     var entries = {}; // by path
     var open = []; // paths, the one opened first is first
     var wantsRow = false; // the focus waits on Refresh for the first row
+    var scope = SCOPES[0][0];
 
     function say(text) {
       note.textContent = text || "";
@@ -136,6 +152,9 @@
         drawDiff(entry, { note: FOLDER });
         return;
       }
+      // The branch scope compares with the commit that the list named.
+      var base = scope === "branch" ? (listing && listing.baseId) || null : null;
+      if (scope === "branch" && !base) return;
       var mine = ++entry.seq;
       parts
         .invoke("changes_file", {
@@ -144,6 +163,7 @@
           orig: f.orig || null,
           // Nothing of the file is committed: Rust reads the file itself.
           fresh: f.state === "new" || !!(listing && listing.initial),
+          base: base,
         })
         .then(
           function (diff) {
@@ -250,7 +270,8 @@
       sum.textContent = summary(got);
       sum.title = String(got.repo);
       var n = got.files.length;
-      say(n === 0 ? (got.initial ? EMPTY : CLEAN) : got.more ? MORE : "");
+      var none = got.initial ? EMPTY : got.base ? "Nothing differs from " + got.base + "." : CLEAN;
+      say(n === 0 ? none : got.more ? MORE : "");
       var next = {};
       var want = got.files.map(function (f) {
         var entry = entries[f.path] || makeEntry(f.path);
@@ -287,7 +308,7 @@
       busy = true;
       var mine = ++seq;
       if (!listing) sum.textContent = READING;
-      parts.invoke("changes_list", { folder: tab.folder || null }).then(
+      parts.invoke("changes_list", { folder: tab.folder || null, scope: scope }).then(
         function (got) {
           busy = false;
           if (tab.closed || mine !== seq) return;
@@ -302,6 +323,39 @@
         }
       );
     }
+
+    // What shows goes at once, and an answer that is on its way is dropped.
+    function clear() {
+      seq += 1;
+      busy = false;
+      listing = null;
+      entries = {};
+      rows.textContent = "";
+      sum.textContent = "";
+      say("");
+    }
+
+    // One button for each scope. The word that goes to Rust is one of this
+    // file's own two.
+    var scopeButtons = SCOPES.map(function (s) {
+      var b = el("button", "chg-scope", s[1]);
+      b.type = "button";
+      b.title = s[2];
+      b.setAttribute("aria-pressed", s[0] === scope ? "true" : "false");
+      b.addEventListener("click", function () {
+        if (scope === s[0]) return;
+        scope = s[0];
+        scopeButtons.forEach(function (other) {
+          other.setAttribute("aria-pressed", other === b ? "true" : "false");
+        });
+        // A diff of the other scope is another diff: none stays open.
+        open = [];
+        clear();
+        load();
+      });
+      scopes.appendChild(b);
+      return b;
+    });
 
     again.addEventListener("click", load);
     // The arrow keys go from row to row.
@@ -333,13 +387,7 @@
       // goes at once, and an answer that is on its way is dropped. The
       // diffs that were open come back with the new list.
       again: function () {
-        seq += 1;
-        busy = false;
-        listing = null;
-        entries = {};
-        rows.textContent = "";
-        sum.textContent = "";
-        say("");
+        clear();
         if (!root.hidden) load();
       },
       focus: function () {
