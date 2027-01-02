@@ -793,12 +793,18 @@
     panel.appendChild(body);
     // The quotes for the tab: a list under the text, made by quote.js. It
     // stays when another file shows, so one message can hold a review of
-    // several files.
+    // several files. A change from the Changes view goes into the same
+    // list. When the list is empty again, the focus goes to the view on
+    // show.
     var quotes = window.DocQuote.make(tab, {
       body: body,
       invoke: hooks.invoke,
       bracketed: hooks.bracketed,
       focusShell: hooks.focusShell,
+      focus: function () {
+        if (doc.changing) changes.focus();
+        else body.focus();
+      },
       say: function (text, ok) {
         if (ok) note(doc, text);
         else setStatus(doc, text);
@@ -842,6 +848,9 @@
       shown: function () {
         return doc.shown && doc.changing;
       },
+      quote: function (piece) {
+        quotes.put(piece);
+      },
     });
     panel.insertBefore(changes.el, quotes.el);
     tab.pane.appendChild(divider);
@@ -883,6 +892,7 @@
       edit: edit,
       editing: false,
       changes: changes,
+      quotes: quotes,
       changesBtn: changesBtn,
       changing: false,
       copyBar: copyBar,
@@ -1120,9 +1130,11 @@
     },
     // Broadcast mode changed: the file shows again, masked or not. A file
     // being edited keeps its text box (editing is off while the mode is on).
+    // The quotes go: each holds a name and text that showed before.
     refresh: function (tab) {
       // An open confirm changes at once, not when the file is read again.
       if (tab.doc) paintWeb(tab.doc);
+      if (tab.doc) tab.doc.quotes.empty();
       if (tab.doc && tab.doc.view && !tab.doc.editing) reload(tab);
       if (tab.doc) tab.doc.changes.again();
     },

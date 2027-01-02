@@ -7,6 +7,10 @@
 // commit. "Branch" is the folder against the commit where the branch left
 // the default branch: all that the branch changed, committed or not.
 //
+// Each change of a diff has a Quote button. It hands the change's lines,
+// with git's signs, to the panel's list of quotes (quote.js), which sends
+// them to Rust with the person's comment. This script writes to no shell.
+//
 // The view only shows. Rust runs git (`changes_list` and `changes_file`,
 // see changes.rs) and gives plain data: names, counts and lines. No HTML
 // comes from Rust for this view, and every text here is set with
@@ -28,6 +32,9 @@
     conflict: ["!", "Conflict"],
   };
   var SIGNS = { added: "+", removed: "\u2212", context: "", note: "" };
+  // The signs of a quote are git's own, in plain letters.
+  var MARKS = { added: "+", removed: "-", context: " " };
+  var QUOTE_TIP = "Quote this change for the tab. With lines selected in it, only those lines.";
   // The two scopes: the word for Rust, the button's word and its tooltip.
   var SCOPES = [
     ["work", "Not committed", "What is not committed, against the last commit"],
@@ -46,6 +53,52 @@
     if (cls) e.className = cls;
     if (text !== undefined) e.textContent = text;
     return e;
+  }
+
+  // The lines of one change that a quote takes: from the first to the last
+  // line that the selection holds some text of, or every line when it
+  // holds none. Whole lines only.
+  function picked(drawn) {
+    var sel = window.getSelection();
+    var range = sel && sel.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0) : null;
+    var first = -1;
+    var last = -1;
+    if (range) {
+      drawn.forEach(function (d, i) {
+        var node = d.el.firstChild;
+        if (!node || !range.intersectsNode(node)) return;
+        var from = node === range.startContainer ? range.startOffset : 0;
+        var to = node === range.endContainer ? range.endOffset : node.nodeValue.length;
+        if (to <= from) return;
+        if (first === -1) first = i;
+        last = i;
+      });
+    }
+    return first === -1 ? drawn : drawn.slice(first, last + 1);
+  }
+
+  // Those lines as one piece for the list of quotes: the text with git's
+  // signs, and where the lines stand in the file as it is now. The path is
+  // the one that goes to Rust; the name is the one on show.
+  function piece(file, lines) {
+    var now = lines
+      .map(function (d) {
+        return d.now;
+      })
+      .filter(function (n) {
+        return n !== null;
+      });
+    return {
+      path: file.path,
+      name: file.shown,
+      first: now.length ? now[0] : null,
+      last: now.length ? now[now.length - 1] : null,
+      text: lines
+        .map(function (d) {
+          return MARKS[d.kind] + d.text;
+        })
+        .join("\n"),
+    };
   }
 
   function counted(n) {
@@ -127,7 +180,17 @@
       box.textContent = "";
       if (diff.note) box.appendChild(el("div", "chg-diff-note", diff.note));
       (diff.hunks || []).forEach(function (hunk) {
-        box.appendChild(el("div", "chg-hunk", hunk.head));
+        var head = el("div", "chg-hunk");
+        head.appendChild(el("span", "chg-hunk-head", hunk.head));
+        var quote = el("button", "chg-quote", "Quote");
+        quote.type = "button";
+        quote.title = QUOTE_TIP;
+        quote.setAttribute("aria-label", "Quote this change of " + entry.file.shown + " for the tab");
+        head.appendChild(quote);
+        box.appendChild(head);
+        // The lines of the file in this change, as drawn. A note of git
+        // ("No newline at end of file") is not one.
+        var drawn = [];
         (hunk.lines || []).forEach(function (l) {
           var kind = Object.prototype.hasOwnProperty.call(SIGNS, l.kind) ? l.kind : "context";
           var line = el("div", "chg-line " + kind);
@@ -136,6 +199,12 @@
           line.appendChild(el("span", "chg-sign", SIGNS[kind]));
           line.appendChild(el("span", "chg-text", String(l.text)));
           box.appendChild(line);
+          if (kind !== "note") {
+            drawn.push({ kind: kind, now: typeof l.new === "number" ? l.new : null, text: String(l.text), el: line.lastChild });
+          }
+        });
+        quote.addEventListener("click", function () {
+          parts.quote(piece(entry.file, picked(drawn)));
         });
       });
       if (diff.cut) box.appendChild(el("div", "chg-diff-note", CUT));

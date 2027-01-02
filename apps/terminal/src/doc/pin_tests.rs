@@ -579,7 +579,7 @@ fn a_quote_reaches_the_shell_through_rust_only() {
     let doc = packed(doc);
     assert_eq!(doc.matches("window.DocQuote.make(").count(), 1);
     assert!(doc.contains(
-        "varquotes=window.DocQuote.make(tab,{body:body,invoke:hooks.invoke,bracketed:hooks.bracketed,focusShell:hooks.focusShell,say:function(text,ok){if(ok)note(doc,text);elsesetStatus(doc,text);},});panel.appendChild(quotes.el);"
+        "varquotes=window.DocQuote.make(tab,{body:body,invoke:hooks.invoke,bracketed:hooks.bracketed,focusShell:hooks.focusShell,focus:function(){if(doc.changing)changes.focus();elsebody.focus();},say:function(text,ok){if(ok)note(doc,text);elsesetStatus(doc,text);},});panel.appendChild(quotes.el);"
     ));
     assert_eq!(doc.matches("quotes.add(").count(), 1);
     assert!(doc.contains(
