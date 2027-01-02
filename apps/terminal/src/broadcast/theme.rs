@@ -11,6 +11,18 @@
 //!
 //! Each of the eight is optional. A colour is `#` and six hex digits.
 //!
+//! Or the person takes a look that the Terminal has by name:
+//!
+//! ```json
+//! {"theme": "ember"}
+//! {"theme": {"preset": "paper", "accent": "#0057b8", "workText": 24}}
+//! ```
+//!
+//! The names are in [`PRESETS`]: four dark looks and two light ones. With
+//! `preset` the look's colours stand for the ones that the person did not
+//! give. A look by name goes through the check like any other theme, with
+//! the person's own colours in it.
+//!
 //! - `ground` is the Stage's ground, behind the cards.
 //! - `card` is the colour of a card.
 //! - `text` is the colour of the words.
@@ -87,13 +99,13 @@ pub const WORK_TEXT: std::ops::RangeInclusive<u64> = 20..=32;
 /// dark one takes 600, the least for a stream.
 pub const FADE_LIGHT: u16 = 900;
 
-/// The eight entries. Any other makes the whole `theme` wrong.
-const KEYS: [&str; 8] = [
-    "ground", "card", "text", "accent", "accent2", "voice2", "driver", "workText",
+/// The nine entries. Any other makes the whole `theme` wrong.
+const KEYS: [&str; 9] = [
+    "preset", "ground", "card", "text", "accent", "accent2", "voice2", "driver", "workText",
 ];
 
 /// What the window says when the entry was not used.
-pub const NOT_USED: &str = "The \"theme\" entry in broadcast.json was not used. It can have ground, card, text, accent, accent2, voice2 and driver (each as # and six hex digits) and workText (20 to 32). The words must stand out from the ground and the cards by 7 to 1, and the other colours by 3 to 1. A light ground needs every colour.";
+pub const NOT_USED: &str = "The \"theme\" entry in broadcast.json was not used. It can be the name of a look: ember, pine, grape, slate, paper or daybreak. Or it can have preset (one of those names), ground, card, text, accent, accent2, voice2 and driver (each as # and six hex digits) and workText (20 to 32). The words must stand out from the ground and the cards by 7 to 1, and the other colours by 3 to 1. A light ground needs every colour.";
 
 /// A colour of the Stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -245,6 +257,81 @@ pub struct Look {
     pub fade: Option<u16>,
 }
 
+/// A colour of a look that the Terminal has by name.
+const fn tone(hex: u32) -> Rgb {
+    Rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+/// Every colour of a look: the ground, a card, the words, the two accents,
+/// the second voice and the Driver.
+const fn full(colours: [u32; 7]) -> Given {
+    Given {
+        ground: Some(tone(colours[0])),
+        card: Some(tone(colours[1])),
+        text: Some(tone(colours[2])),
+        accent: Some(tone(colours[3])),
+        accent2: Some(tone(colours[4])),
+        voice2: Some(tone(colours[5])),
+        driver: Some(tone(colours[6])),
+    }
+}
+
+/// The looks that the Terminal has by name: four dark, then two light.
+/// Each gives every colour, and its four marks are four hues, so two roles
+/// never look alike. A test holds each to more than the check asks.
+pub const PRESETS: [(&str, Given); 6] = [
+    // Warm: amber and coral on a dark plum.
+    (
+        "ember",
+        full([
+            0x14101c, 0x221a2e, 0xfff6e8, 0xffb000, 0xff6b81, 0x7dffb2, 0x7cc7ff,
+        ]),
+    ),
+    // Green: mint and gold on a dark forest.
+    (
+        "pine",
+        full([
+            0x06140f, 0x0e2219, 0xf1fff8, 0x7dffb2, 0xffd166, 0xc4b5fd, 0xff7a90,
+        ]),
+    ),
+    // Purple: violet and pink on a dark grape.
+    (
+        "grape",
+        full([
+            0x150d24, 0x21163a, 0xf6f0ff, 0xc49bff, 0xff7ac3, 0xffd166, 0x5eead4,
+        ]),
+    ),
+    // Neutral: sky and orange on a dark grey.
+    (
+        "slate",
+        full([
+            0x12161c, 0x1c222b, 0xf2f5f8, 0x7cc7ff, 0xffb86b, 0xb8f28a, 0xf58fb0,
+        ]),
+    ),
+    // Light: navy ink on a warm white.
+    (
+        "paper",
+        full([
+            0xf7f5f0, 0xebe7df, 0x16202e, 0x1d4ed8, 0xa8154f, 0x92400e, 0x0b6159,
+        ]),
+    ),
+    // Light: deep brown on a warm cream.
+    (
+        "daybreak",
+        full([
+            0xfff4e6, 0xffe8cf, 0x2a1a12, 0xa63a0a, 0x7e22ce, 0x1d4ed8, 0x03644c,
+        ]),
+    ),
+];
+
+/// The colours of a look by its name, in either case.
+pub fn preset(name: &str) -> Option<Given> {
+    PRESETS
+        .iter()
+        .find(|(known, _)| known.eq_ignore_ascii_case(name))
+        .map(|(_, colours)| *colours)
+}
+
 /// The look for the colours and the size that the person gave. `None` when
 /// the colours fail the check.
 pub fn look(given: &Given, work_text: Option<u8>) -> Option<Look> {
@@ -358,18 +445,26 @@ fn size(set: &Map<String, Value>) -> Result<Option<u8>, ()> {
 pub fn read(fields: &Map<String, Value>) -> Option<Look> {
     match fields.get("theme") {
         None | Some(Value::Null) => Some(Look::default()),
+        // A look by its name.
+        Some(Value::String(name)) => look(&preset(name)?, None),
         Some(Value::Object(set)) => {
             if set.keys().any(|key| !KEYS.contains(&key.as_str())) {
                 return None;
             }
+            // A look by its name stands for the colours that are not given.
+            let base = match set.get("preset") {
+                None | Some(Value::Null) => Given::default(),
+                Some(Value::String(name)) => preset(name)?,
+                Some(_) => return None,
+            };
             let given = Given {
-                ground: colour(set, "ground").ok()?,
-                card: colour(set, "card").ok()?,
-                text: colour(set, "text").ok()?,
-                accent: colour(set, "accent").ok()?,
-                accent2: colour(set, "accent2").ok()?,
-                voice2: colour(set, "voice2").ok()?,
-                driver: colour(set, "driver").ok()?,
+                ground: colour(set, "ground").ok()?.or(base.ground),
+                card: colour(set, "card").ok()?.or(base.card),
+                text: colour(set, "text").ok()?.or(base.text),
+                accent: colour(set, "accent").ok()?.or(base.accent),
+                accent2: colour(set, "accent2").ok()?.or(base.accent2),
+                voice2: colour(set, "voice2").ok()?.or(base.voice2),
+                driver: colour(set, "driver").ok()?.or(base.driver),
             };
             look(&given, size(set).ok()?)
         }
@@ -575,6 +670,260 @@ mod tests {
     }
 
     #[test]
+    fn a_look_has_a_name() {
+        let names: Vec<&str> = PRESETS.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            names,
+            ["ember", "pine", "grape", "slate", "paper", "daybreak"]
+        );
+        for (name, colours) in PRESETS {
+            // The name alone, the name in an entry, and the colours written
+            // out give one look.
+            let by_name = read(&fields(&format!("{{\"theme\": \"{name}\"}}")));
+            let by_entry = theme(&format!("{{\"preset\": \"{name}\"}}"));
+            let written = look(&colours, None);
+            assert!(by_name.is_some(), "{name}");
+            assert_eq!(by_name, by_entry, "{name}");
+            assert_eq!(by_name, written, "{name}");
+            // In either case, as a colour is.
+            let upper = name.to_uppercase();
+            assert_eq!(
+                read(&fields(&format!("{{\"theme\": \"{upper}\"}}"))),
+                by_name
+            );
+            assert_eq!(theme(&format!("{{\"preset\": \"{upper}\"}}")), by_name);
+            assert_eq!(preset(name), Some(colours));
+            // The window's line names it, and a name is plain letters.
+            assert!(NOT_USED.contains(name), "{name}");
+            assert!(name.bytes().all(|b| b.is_ascii_lowercase()), "{name}");
+            // Every colour is given.
+            let all = [
+                colours.ground,
+                colours.card,
+                colours.text,
+                colours.accent,
+                colours.accent2,
+                colours.voice2,
+                colours.driver,
+            ];
+            assert!(all.iter().all(Option::is_some), "{name}");
+        }
+        assert_eq!(tone(0x14101c), Rgb(0x14, 0x10, 0x1c));
+        assert_eq!(tone(0xfff6e8), Rgb(0xff, 0xf6, 0xe8));
+        // A name that is not in the list sets nothing, in both places.
+        for name in [
+            "neon", "", " ember", "ember ", "embers", "dark", "light", "#14101c",
+        ] {
+            assert_eq!(
+                read(&fields(&format!("{{\"theme\": \"{name}\"}}"))),
+                None,
+                "{name}"
+            );
+            assert_eq!(
+                theme(&format!("{{\"preset\": \"{name}\"}}")),
+                None,
+                "{name}"
+            );
+            assert_eq!(preset(name), None, "{name}");
+        }
+        for json in [
+            "{\"preset\": 7}",
+            "{\"preset\": true}",
+            "{\"preset\": [\"ember\"]}",
+            "{\"preset\": {\"name\": \"ember\"}}",
+            "{\"Preset\": \"ember\"}",
+            "{\"preset\": \"ember\", \"font\": \"Comic Sans\"}",
+            "{\"preset\": \"ember\", \"accent\": \"amber\"}",
+            "{\"preset\": \"ember\", \"workText\": 19}",
+        ] {
+            assert_eq!(theme(json), None, "{json}");
+        }
+        // No name, or null: the entry is as it was without one.
+        assert_eq!(
+            theme("{\"preset\": null, \"ground\": \"#14101c\"}"),
+            theme("{\"ground\": \"#14101c\"}")
+        );
+        assert_eq!(theme("{\"preset\": null}"), Some(Look::default()));
+    }
+
+    #[test]
+    fn a_look_by_name_takes_the_person_s_own_colours() {
+        let ember = theme("{\"preset\": \"ember\"}").expect("a look");
+        let mine = theme("{\"preset\": \"ember\", \"accent\": \"#00E5FF\", \"workText\": 24}")
+            .expect("a look with one colour of the person's");
+        // Only what that colour and the size set is another.
+        assert_eq!(mine.accent.as_deref(), Some("#00e5ff"));
+        assert_eq!(
+            (mine.work_text, mine.work_cell, mine.work_pulse),
+            (Some(24), Some(28), Some(32))
+        );
+        assert_eq!(
+            Look {
+                accent: ember.accent.clone(),
+                work_text: None,
+                work_cell: None,
+                work_pulse: None,
+                ..mine
+            },
+            ember
+        );
+        // Each of the seven colours can be the person's.
+        for key in [
+            "ground", "card", "text", "accent", "accent2", "voice2", "driver",
+        ] {
+            let look = theme(&format!(
+                "{{\"preset\": \"ember\", \"{key}\": \"#ffffff\"}}"
+            ));
+            let written = {
+                let mut colours = preset("ember").unwrap();
+                let white = Some(Rgb(255, 255, 255));
+                match key {
+                    "ground" => colours.ground = white,
+                    "card" => colours.card = white,
+                    "text" => colours.text = white,
+                    "accent" => colours.accent = white,
+                    "accent2" => colours.accent2 = white,
+                    "voice2" => colours.voice2 = white,
+                    _ => colours.driver = white,
+                }
+                super::look(&colours, None)
+            };
+            assert_eq!(look, written, "{key}");
+            // White for the ground or a card of a dark look cannot be read.
+            assert_eq!(look.is_none(), key == "ground" || key == "card", "{key}");
+        }
+        // The check is on the whole: a colour of the person's that the
+        // look's words do not stand out from sets nothing at all.
+        assert_eq!(
+            theme("{\"preset\": \"paper\", \"text\": \"#ffffff\"}"),
+            None
+        );
+        assert_eq!(
+            theme("{\"preset\": \"paper\", \"accent\": \"#ffe600\"}"),
+            None
+        );
+        assert_eq!(
+            theme("{\"preset\": \"ember\", \"accent\": \"#14101c\", \"workText\": 24}"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_look_by_name_has_more_room_than_the_check_asks() {
+        let (mut dark, mut light) = (0, 0);
+        for (name, colours) in PRESETS {
+            let look = look(&colours, None).unwrap_or_else(|| panic!("{name}"));
+            let part = |text: &Option<String>| rgb(text.as_deref().expect(name));
+            let ground = part(&look.ground);
+            let behind = [ground, part(&look.card), part(&look.card_now)];
+            let marks = [
+                part(&look.accent),
+                part(&look.accent2),
+                part(&look.voice2),
+                part(&look.driver),
+            ];
+            // Words 10 to 1 and marks 4.5 to 1: a stream's encoder takes
+            // some of the contrast away.
+            for b in behind {
+                assert!(part(&look.text).contrast(b) >= 10.0, "{name} words");
+                for mark in marks {
+                    assert!(mark.contrast(b) >= 4.5, "{name} mark");
+                }
+            }
+            // A bar stands out from its track by as much.
+            for bar in marks {
+                assert!(bar.contrast(part(&look.track)) >= 4.5, "{name} bar");
+            }
+            // No two marks are near each other: a role is known by its
+            // colour.
+            for (i, a) in marks.iter().enumerate() {
+                for b in &marks[i + 1..] {
+                    let far = (i32::from(a.0) - i32::from(b.0)).abs()
+                        + (i32::from(a.1) - i32::from(b.1)).abs()
+                        + (i32::from(a.2) - i32::from(b.2)).abs();
+                    assert!(far >= 120, "{name} {a:?} {b:?} {far}");
+                }
+            }
+            // A card shows on the ground, by a little.
+            assert!(behind[1].contrast(ground) >= 1.08, "{name} card");
+            if ground.light() {
+                light += 1;
+                assert_eq!(look.fade, Some(FADE_LIGHT), "{name}");
+            } else {
+                dark += 1;
+                assert_eq!(look.fade, None, "{name}");
+            }
+        }
+        assert_eq!((dark, light), (4, 2));
+        // The dark ones come first, as the window's line has them.
+        assert!(PRESETS[..4].iter().all(|(_, c)| !c.ground.unwrap().light()));
+        assert!(PRESETS[4..].iter().all(|(_, c)| c.ground.unwrap().light()));
+    }
+
+    /// The six looks, as the page gets them. A change of a colour in the
+    /// table shows here, and in the pictures of the looks in the notes.
+    #[test]
+    fn a_look_by_name_is_these_colours() {
+        let looks = [
+            (
+                "ember",
+                "{\"ground\":\"#14101c\",\"card\":\"#221a2e\",\"cardNow\":\"#2f2739\",\
+                 \"line\":\"#413948\",\"lineNow\":\"#534a57\",\"text\":\"#fff6e8\",\
+                 \"also\":\"#cec6bf\",\"mid\":\"#afa7a5\",\"soft\":\"#958c8f\",\
+                 \"accent\":\"#ffb000\",\"accent2\":\"#ff6b81\",\"voice2\":\"#7dffb2\",\
+                 \"driver\":\"#7cc7ff\",\"on\":\"#14101c\",\"track\":\"#2c2730\"}",
+            ),
+            (
+                "pine",
+                "{\"ground\":\"#06140f\",\"card\":\"#0e2219\",\"cardNow\":\"#1c2f26\",\
+                 \"line\":\"#2e4138\",\"lineNow\":\"#40534a\",\"text\":\"#f1fff8\",\
+                 \"also\":\"#bfcec7\",\"mid\":\"#9fafa8\",\"soft\":\"#84958d\",\
+                 \"accent\":\"#7dffb2\",\"accent2\":\"#ffd166\",\"voice2\":\"#c4b5fd\",\
+                 \"driver\":\"#ff7a90\",\"on\":\"#06140f\",\"track\":\"#1e2c26\"}",
+            ),
+            (
+                "grape",
+                "{\"ground\":\"#150d24\",\"card\":\"#21163a\",\"cardNow\":\"#2e2346\",\
+                 \"line\":\"#3f3556\",\"lineNow\":\"#504665\",\"text\":\"#f6f0ff\",\
+                 \"also\":\"#c7c0d4\",\"mid\":\"#a9a2b8\",\"soft\":\"#9087a0\",\
+                 \"accent\":\"#c49bff\",\"accent2\":\"#ff7ac3\",\"voice2\":\"#ffd166\",\
+                 \"driver\":\"#5eead4\",\"on\":\"#150d24\",\"track\":\"#2c243a\"}",
+            ),
+            (
+                "slate",
+                "{\"ground\":\"#12161c\",\"card\":\"#1c222b\",\"cardNow\":\"#292f37\",\
+                 \"line\":\"#3a4048\",\"lineNow\":\"#4b5058\",\"text\":\"#f2f5f8\",\
+                 \"also\":\"#c3c7cb\",\"mid\":\"#a5a9ae\",\"soft\":\"#8b9096\",\
+                 \"accent\":\"#7cc7ff\",\"accent2\":\"#ffb86b\",\"voice2\":\"#b8f28a\",\
+                 \"driver\":\"#f58fb0\",\"on\":\"#12161c\",\"track\":\"#282c32\"}",
+            ),
+            (
+                "paper",
+                "{\"ground\":\"#f7f5f0\",\"card\":\"#ebe7df\",\"cardNow\":\"#dedbd4\",\
+                 \"line\":\"#cdcbc6\",\"lineNow\":\"#bcbbb8\",\"text\":\"#16202e\",\
+                 \"also\":\"#454c55\",\"mid\":\"#63686e\",\"soft\":\"#63686e\",\
+                 \"accent\":\"#1d4ed8\",\"accent2\":\"#a8154f\",\"voice2\":\"#92400e\",\
+                 \"driver\":\"#0b6159\",\"on\":\"#f7f5f0\",\"track\":\"#e1e0dd\",\
+                 \"fade\":900}",
+            ),
+            (
+                "daybreak",
+                "{\"ground\":\"#fff4e6\",\"card\":\"#ffe8cf\",\"cardNow\":\"#f2dcc4\",\
+                 \"line\":\"#e1cbb5\",\"lineNow\":\"#d0bba5\",\"text\":\"#2a1a12\",\
+                 \"also\":\"#59473c\",\"mid\":\"#776456\",\"soft\":\"#776456\",\
+                 \"accent\":\"#a63a0a\",\"accent2\":\"#7e22ce\",\"voice2\":\"#1d4ed8\",\
+                 \"driver\":\"#03644c\",\"on\":\"#fff4e6\",\"track\":\"#eaded1\",\
+                 \"fade\":900}",
+            ),
+        ];
+        assert_eq!(looks.len(), PRESETS.len());
+        for (name, json) in looks {
+            let look = read(&fields(&format!("{{\"theme\": \"{name}\"}}"))).expect(name);
+            assert_eq!(serde_json::to_string(&look).unwrap(), json, "{name}");
+        }
+    }
+
+    #[test]
     fn a_stage_can_be_light() {
         let paper = "\"ground\": \"#ffffff\", \"card\": \"#f0f0f0\", \"text\": \"#000000\", \
                      \"accent\": \"#2563eb\", \"accent2\": \"#be185d\", \"voice2\": \"#7c3aed\"";
@@ -750,7 +1099,7 @@ mod tests {
         assert!(NOT_USED.starts_with("The \"theme\" entry in broadcast.json was not used."));
         assert!(NOT_USED.ends_with("A light ground needs every colour."));
         assert!(!NOT_USED.contains("dark"));
-        assert_eq!(KEYS.len(), 8);
+        assert_eq!(KEYS.len(), 9);
         for key in KEYS {
             assert!(NOT_USED.contains(key), "{key}");
         }
