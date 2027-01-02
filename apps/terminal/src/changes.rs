@@ -40,7 +40,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{doc, folder};
 
@@ -73,6 +73,29 @@ const FIXED: [&str; 7] = [
     "-c",
     "safe.bareRepository=explicit",
 ];
+
+/// The last commit, as git names it.
+pub(crate) const HEAD: &str = "HEAD";
+
+/// Where the default branch is looked for, in order, and the name each has
+/// for the person. The names are fixed: no name that a repository gives
+/// goes into an argument.
+pub(crate) const BASES: [(&str, &str); 5] = [
+    ("refs/remotes/origin/HEAD", "origin"),
+    ("refs/remotes/origin/main", "origin/main"),
+    ("refs/remotes/origin/master", "origin/master"),
+    ("refs/heads/main", "main"),
+    ("refs/heads/master", "master"),
+];
+
+/// The command for the short name of the branch that the remote's own
+/// pointer names, such as `origin/main`.
+pub(crate) const BASE_NAME: [&str; 3] = ["rev-parse", "--abbrev-ref", "refs/remotes/origin/HEAD"];
+
+/// The most that git's answer to a question with one line may hold.
+const MAX_ID_BYTES: usize = 512;
+/// The longest name of a branch that the list shows.
+const MAX_NAME_CHARS: usize = 100;
 
 /// The list of files: every record ends in NUL, so a name needs no quotes.
 const LIST: [&str; 6] = [
@@ -130,6 +153,10 @@ pub enum Refusal {
     NotAFile,
     Link,
     Gone,
+    /// No default branch to compare the branch with.
+    NoBase,
+    /// The text of the commit to compare with.
+    Base,
 }
 
 impl Refusal {
@@ -148,6 +175,8 @@ impl Refusal {
             Refusal::NotAFile => "That is not a file.",
             Refusal::Link => "This is a link. Its target is not shown.",
             Refusal::Gone => "This file is gone.",
+            Refusal::NoBase => "No default branch was found to compare this branch with.",
+            Refusal::Base => "The commit to compare with cannot be used.",
         }
     }
 }
@@ -186,7 +215,20 @@ pub struct File {
     pub folder: bool,
 }
 
-/// The files that are not committed.
+/// What the folder is compared with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scope {
+    /// What is not committed: the folder against the last commit.
+    #[default]
+    Work,
+    /// The whole branch: the folder against the commit where the branch
+    /// left the default branch.
+    Branch,
+}
+
+/// The files that differ: those that are not committed, or those of the
+/// whole branch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Listing {
@@ -202,6 +244,11 @@ pub struct Listing {
     /// The sums of the counts that are known.
     pub added: u32,
     pub removed: u32,
+    /// The branch scope: the name of the default branch, for the person.
+    pub base: Option<String>,
+    /// The branch scope: the commit the files are compared with. The page
+    /// gives it back for a file's diff, and it is checked again.
+    pub base_id: Option<String>,
 }
 
 /// What a line of a diff is.
@@ -246,7 +293,7 @@ pub struct Diff {
 }
 
 pub const NOTE_BINARY: &str = "A binary file. Its content is not shown.";
-pub const NOTE_SAME: &str = "No lines differ from the last commit.";
+pub const NOTE_SAME: &str = "No lines differ.";
 pub const NOTE_EMPTY: &str = "An empty file.";
 pub const NOTE_CONFLICT: &str =
     "This file has a merge conflict. Git's combined diff is not drawn here.";
@@ -263,6 +310,17 @@ pub(crate) struct Status {
     pub initial: bool,
     pub files: Vec<File>,
     pub more: bool,
+}
+
+impl Status {
+    /// Takes one more file, up to the most that the list holds.
+    fn keep(&mut self, found: File) {
+        if self.files.len() < MAX_FILES {
+            self.files.push(found);
+        } else {
+            self.more = true;
+        }
+    }
 }
 
 fn entry(path: &str, orig: Option<&str>, state: State) -> File {
@@ -352,14 +410,89 @@ pub(crate) fn parse_status(bytes: &[u8], cut: bool) -> Status {
             None
         };
         if let Some(found) = found {
-            if out.files.len() < MAX_FILES {
-                out.files.push(found);
-            } else {
-                out.more = true;
-            }
+            out.keep(found);
         }
     }
     out
+}
+
+/// Reads `git diff --name-status -z`: a state, then the path in the next
+/// record. A rename or a copy has two paths, the new one last. `cut` is as
+/// in [`parse_status`].
+pub(crate) fn parse_names(bytes: &[u8], cut: bool) -> Status {
+    let mut out = Status {
+        more: cut,
+        ..Status::default()
+    };
+    let mut records: Vec<&[u8]> = bytes.split(|b| *b == 0).collect();
+    records.pop();
+    let mut at = 0;
+    while at < records.len() {
+        let state = records[at].first().copied();
+        let paths = 1 + usize::from(matches!(state, Some(b'R' | b'C')));
+        // The records of the paths are never read as a state.
+        let text = |n: usize| records.get(n).and_then(|p| std::str::from_utf8(p).ok());
+        let (first, last) = (text(at + 1), text(at + paths));
+        at += 1 + paths;
+        let (Some(first), Some(path)) = (first, last) else {
+            continue;
+        };
+        let found = match state {
+            Some(b'M' | b'T') => entry(path, None, State::Modified),
+            Some(b'A' | b'C') => entry(path, None, State::Added),
+            Some(b'D') => entry(path, None, State::Deleted),
+            Some(b'R') => entry(path, Some(first), State::Renamed),
+            Some(b'U') => entry(path, None, State::Conflict),
+            _ => continue,
+        };
+        out.keep(found);
+    }
+    out
+}
+
+/// The branch's files and, after them, the files that git does not know
+/// yet: those are in no diff, and come from the list of `status`. So does
+/// a merge conflict: a diff against a commit calls such a file changed.
+pub(crate) fn with_new(mut names: Status, status: Status) -> Status {
+    for file in status.files {
+        match file.state {
+            State::New => names.keep(file),
+            State::Conflict => match names.files.iter().position(|f| f.path == file.path) {
+                Some(at) => names.files[at].state = State::Conflict,
+                None => names.keep(file),
+            },
+            _ => {}
+        }
+    }
+    names.more |= status.more;
+    names.branch = status.branch;
+    names
+}
+
+/// True for a commit's id as git prints it: 40 or 64 small hex digits. Such
+/// a text is safe as an argument: it cannot be a switch or a path.
+pub fn id_ok(id: &str) -> bool {
+    (id.len() == 40 || id.len() == 64) && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The id in git's answer to `merge-base`: one line.
+pub(crate) fn parse_id(bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let id = text.strip_suffix('\n').unwrap_or(text);
+    let id = id.strip_suffix('\r').unwrap_or(id);
+    id_ok(id).then(|| id.to_owned())
+}
+
+/// A branch's name in git's answer, for the head of the list: one short
+/// plain line, or nothing.
+pub(crate) fn parse_name(bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let name = text.strip_suffix('\n').unwrap_or(text);
+    let name = name.strip_suffix('\r').unwrap_or(name);
+    let plain = !name.is_empty()
+        && name.chars().count() <= MAX_NAME_CHARS
+        && !name.chars().any(char::is_control);
+    plain.then(|| name.to_owned())
 }
 
 /// One file's counts from `git diff --numstat -z`.
@@ -435,6 +568,8 @@ pub(crate) fn listing(repo: String, status: Status, counts: &[Count]) -> Listing
         more: status.more,
         added,
         removed,
+        base: None,
+        base_id: None,
     }
 }
 
@@ -747,18 +882,33 @@ pub(crate) fn arguments(command: &[&str], paths: &[&str]) -> Vec<String> {
     out
 }
 
-/// The command for the counts of every file against the last commit.
-pub(crate) fn count_command() -> Vec<&'static str> {
-    let mut out = vec!["diff", "HEAD", "--numstat", "-z"];
+/// The command for the counts of every file. `against` is [`HEAD`], or a
+/// commit's id that passed [`id_ok`]: the folder is compared with it.
+pub(crate) fn count_command(against: &str) -> Vec<&str> {
+    let mut out = vec!["diff", against, "--numstat", "-z"];
     out.extend(PLAIN);
     out
 }
 
-/// The command for one file's diff against the last commit.
-pub(crate) fn file_command() -> Vec<&'static str> {
-    let mut out = vec!["diff", "HEAD", "--patch"];
+/// The command for one file's diff. `against` as in [`count_command`].
+pub(crate) fn file_command(against: &str) -> Vec<&str> {
+    let mut out = vec!["diff", against, "--patch"];
     out.extend(PLAIN);
     out
+}
+
+/// The command for the files that differ from a commit, with their states.
+/// `against` as in [`count_command`].
+pub(crate) fn names_command(against: &str) -> Vec<&str> {
+    let mut out = vec!["diff", against, "--name-status", "-z"];
+    out.extend(PLAIN);
+    out
+}
+
+/// The command for the commit where the branch left `name`, one of
+/// [`BASES`].
+pub(crate) fn base_command(name: &'static str) -> [&'static str; 3] {
+    ["merge-base", "HEAD", name]
 }
 
 fn end(child: &mut std::process::Child) {
@@ -839,26 +989,79 @@ fn name_of(root: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// The files of the tab's folder that are not committed.
-pub fn list(folder: Option<&str>) -> Result<Listing, Refusal> {
+/// The counts of every file against `against`. The list is still worth
+/// showing with no counts, so an error is no counts.
+fn counts(git: &Path, root: &Path, against: &str) -> Vec<Count> {
+    let args = arguments(&count_command(against), &[]);
+    match run(git, root, &args, MAX_LIST_BYTES) {
+        Ok((bytes, _)) => parse_counts(&bytes),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// The commit where the branch left the default branch, and that branch's
+/// name for the person. The first of [`BASES`] that the repository has.
+fn base(git: &Path, root: &Path) -> Result<(String, String), Refusal> {
+    for (name, shown) in BASES {
+        let args = arguments(&base_command(name), &[]);
+        let id = match run(git, root, &args, MAX_ID_BYTES) {
+            Ok((bytes, false)) => parse_id(&bytes),
+            Ok((_, true)) => None,
+            // Git's own error: the repository has no such name, or no
+            // commit in common. The next name is tried.
+            Err(Refusal::Failed) => None,
+            Err(other) => return Err(other),
+        };
+        let Some(id) = id else {
+            continue;
+        };
+        // What the remote's own pointer names, when that is the one.
+        let named = (name == BASES[0].0)
+            .then(|| run(git, root, &arguments(&BASE_NAME, &[]), MAX_ID_BYTES).ok())
+            .flatten()
+            .and_then(|(bytes, cut)| (!cut).then(|| parse_name(&bytes)).flatten());
+        return Ok((id, named.unwrap_or_else(|| shown.to_owned())));
+    }
+    Err(Refusal::NoBase)
+}
+
+/// The files of the whole branch: what differs from the commit where the
+/// branch left the default branch, and what git does not know yet.
+fn branch_list(git: &Path, root: &Path, status: Status) -> Result<Listing, Refusal> {
+    // With no commit there is nothing to compare with.
+    if status.initial {
+        return Err(Refusal::NoBase);
+    }
+    let (id, shown) = base(git, root)?;
+    let args = arguments(&names_command(&id), &[]);
+    let (bytes, cut) = run(git, root, &args, MAX_LIST_BYTES)?;
+    let names = with_new(parse_names(&bytes, cut), status);
+    let counts = if names.files.is_empty() {
+        Vec::new()
+    } else {
+        counts(git, root, &id)
+    };
+    let mut out = listing(name_of(root), names, &counts);
+    out.base = Some(shown);
+    out.base_id = Some(id);
+    Ok(out)
+}
+
+/// The files of the tab's folder that differ: those that are not committed,
+/// or those of the whole branch.
+pub fn list(folder: Option<&str>, scope: Scope) -> Result<Listing, Refusal> {
     let root = repository(folder)?;
     let git = find_git().ok_or(Refusal::NoGit)?;
     let (bytes, cut) = run(&git, &root, &arguments(&LIST, &[]), MAX_LIST_BYTES)?;
     let status = parse_status(&bytes, cut);
+    if scope == Scope::Branch {
+        return branch_list(&git, &root, status);
+    }
     // With no commit there is nothing to count against.
     let counts = if status.initial || status.files.is_empty() {
         Vec::new()
     } else {
-        match run(
-            &git,
-            &root,
-            &arguments(&count_command(), &[]),
-            MAX_LIST_BYTES,
-        ) {
-            Ok((bytes, _)) => parse_counts(&bytes),
-            // The list is still worth showing with no counts.
-            Err(_) => Vec::new(),
-        }
+        counts(&git, &root, HEAD)
     };
     Ok(listing(name_of(&root), status, &counts))
 }
@@ -909,9 +1112,13 @@ pub fn file(
     rel: &str,
     orig: Option<&str>,
     fresh: bool,
+    base: Option<&str>,
 ) -> Result<Diff, Refusal> {
     if !rel_ok(rel) || orig.is_some_and(|o| !rel_ok(o)) {
         return Err(Refusal::Name);
+    }
+    if base.is_some_and(|id| !id_ok(id)) {
+        return Err(Refusal::Base);
     }
     let root = repository(folder)?;
     if fresh {
@@ -920,7 +1127,7 @@ pub fn file(
     let git = find_git().ok_or(Refusal::NoGit)?;
     let mut paths = vec![rel];
     paths.extend(orig);
-    let args = arguments(&file_command(), &paths);
+    let args = arguments(&file_command(base.unwrap_or(HEAD)), &paths);
     match run(&git, &root, &args, MAX_FILE_BYTES)? {
         (_, true) => Err(Refusal::TooLarge),
         (bytes, false) => Ok(parse_diff(&bytes)),

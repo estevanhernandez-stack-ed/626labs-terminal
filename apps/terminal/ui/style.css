@@ -512,9 +512,16 @@ html.frame-large .g-max::before { content: ""; position: absolute; left: 2px; to
 .doc.changes .doc-body, .doc.changes .doc-back, .doc.changes .doc-forward, .doc.changes .doc-edit-on, .doc.changes .doc-quote-add, .doc.changes .doc-copy, .doc.changes .doc-files { display: none; }
 .chg { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .chg[hidden] { display: none; }
-.chg-bar { flex: 0 0 auto; display: flex; align-items: center; gap: 0.5rem; min-height: 24px; padding: 0.3rem 0.6rem; border-bottom: 1px solid var(--border-1); }
-.chg-sum { flex: 1 1 auto; min-width: 0; font-size: 0.78rem; color: var(--fg-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.chg-refresh { flex: 0 0 auto; height: 24px; padding: 0 0.6rem; border: 1px solid var(--border-2); border-radius: 4px; background: var(--bg-0); color: var(--fg-1); font-family: var(--font-display); font-size: 0.72rem; cursor: pointer; }
+.chg-bar { flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.5rem; min-height: 24px; padding: 0.3rem 0.6rem; }
+.chg-scopes { flex: 0 0 auto; display: flex; }
+.chg-scope { height: 24px; padding: 0 0.6rem; border: 1px solid var(--border-2); background: var(--bg-0); color: var(--fg-2); font-family: var(--font-display); font-size: 0.72rem; cursor: pointer; }
+.chg-scope:first-child { border-radius: 4px 0 0 4px; }
+.chg-scope:last-child { border-radius: 0 4px 4px 0; margin-left: -1px; }
+.chg-scope[aria-pressed="true"] { position: relative; border-color: var(--teal); color: var(--teal); background: rgba(46, 230, 201, 0.1); }
+.chg-scope:hover, .chg-scope:focus-visible { position: relative; border-color: var(--cyan); outline: none; }
+.chg-sum { flex: 0 0 auto; padding: 0 0.6rem 0.3rem; border-bottom: 1px solid var(--border-1); font-size: 0.78rem; color: var(--fg-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chg-sum:empty { padding-bottom: 0; }
+.chg-refresh { flex: 0 0 auto; margin-left: auto; height: 24px; padding: 0 0.6rem; border: 1px solid var(--border-2); border-radius: 4px; background: var(--bg-0); color: var(--fg-1); font-family: var(--font-display); font-size: 0.72rem; cursor: pointer; }
 .chg-refresh:hover, .chg-refresh:focus-visible { border-color: var(--cyan); outline: none; }
 .chg-note { flex: 0 0 auto; padding: 0.45rem 0.75rem; font-size: 0.8rem; color: var(--fg-2); }
 .chg-note[hidden] { display: none; }

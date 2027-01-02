@@ -32,6 +32,9 @@ fn one(xy: &str, path: &str) -> String {
 /// A file of the list: its path, its state, its counts, and binary or not.
 type Row<'a> = (&'a str, State, Option<u32>, Option<u32>, bool);
 
+/// The same, with a path of its own.
+type OwnRow = (String, State, Option<u32>, Option<u32>, bool);
+
 fn paths(status: &Status) -> Vec<(&str, State)> {
     status
         .files
@@ -554,7 +557,7 @@ fn the_arguments_are_fixed_and_a_path_comes_after_two_dashes() {
         ]
     );
     assert_eq!(
-        arguments(&count_command(), &[]),
+        arguments(&count_command(HEAD), &[]),
         [
             "--no-pager",
             "--no-optional-locks",
@@ -578,7 +581,7 @@ fn the_arguments_are_fixed_and_a_path_comes_after_two_dashes() {
     // A path that looks like an option is after `--`, where git reads
     // names only.
     assert_eq!(
-        arguments(&file_command(), &["--output=x", "old name.rs"]),
+        arguments(&file_command(HEAD), &["--output=x", "old name.rs"]),
         [
             "--no-pager",
             "--no-optional-locks",
@@ -602,8 +605,19 @@ fn the_arguments_are_fixed_and_a_path_comes_after_two_dashes() {
         ]
     );
     // No command here writes.
-    for command in [&LIST[..], &count_command(), &file_command()] {
-        assert!(matches!(command[0], "status" | "diff"), "{command:?}");
+    let base = base_command(BASES[0].0);
+    for command in [
+        &LIST[..],
+        &count_command(HEAD),
+        &file_command(HEAD),
+        &names_command(HEAD),
+        &base[..],
+        &BASE_NAME[..],
+    ] {
+        assert!(
+            matches!(command[0], "status" | "diff" | "merge-base" | "rev-parse"),
+            "{command:?}"
+        );
     }
 }
 
@@ -652,9 +666,9 @@ fn a_folder_that_is_no_repository_is_refused_before_git_is_looked_for() {
     let top = folder_for("none");
     let text = top.to_string_lossy().into_owned();
     assert_eq!(repository(Some(&text)), Err(Refusal::NoRepo));
-    assert_eq!(list(Some(&text)), Err(Refusal::NoRepo));
+    assert_eq!(list(Some(&text), Scope::Work), Err(Refusal::NoRepo));
     assert_eq!(
-        file(Some(&text), "a.txt", None, false),
+        file(Some(&text), "a.txt", None, false, None),
         Err(Refusal::NoRepo)
     );
     let missing = top.join("not there");
@@ -663,12 +677,15 @@ fn a_folder_that_is_no_repository_is_refused_before_git_is_looked_for() {
         Err(Refusal::Folder)
     );
     // The name is checked before the folder is.
-    assert_eq!(file(None, "../a.txt", None, true), Err(Refusal::Name));
+    assert_eq!(file(None, "../a.txt", None, true, None), Err(Refusal::Name));
     assert_eq!(
-        file(Some(&text), "a.txt", Some("../old.txt"), false),
+        file(Some(&text), "a.txt", Some("../old.txt"), false, None),
         Err(Refusal::Name)
     );
-    assert_eq!(file(None, "a.txt", None, true), Err(Refusal::NoFolder));
+    assert_eq!(
+        file(None, "a.txt", None, true, None),
+        Err(Refusal::NoFolder)
+    );
     let _ = std::fs::remove_dir_all(&top);
 }
 
@@ -685,27 +702,30 @@ fn a_new_file_is_read_only_when_it_is_a_plain_file_in_the_repository() {
     // From a folder inside the repository too: the path is from the top.
     let inside = top.join("src").to_string_lossy().into_owned();
     for folder in [&text, &inside] {
-        let diff = file(Some(folder), "src/a.txt", None, true).expect("the file");
+        let diff = file(Some(folder), "src/a.txt", None, true, None).expect("the file");
         assert_eq!(diff.hunks[0].head, NEW_FILE);
         assert_eq!(diff.hunks[0].lines.len(), 2);
         assert_eq!(diff.hunks[0].lines[1].text, "two");
     }
     assert_eq!(
-        file(Some(&text), "logo.bin", None, true)
+        file(Some(&text), "logo.bin", None, true, None)
             .expect("binary")
             .note,
         Some(NOTE_BINARY)
     );
     assert_eq!(
-        file(Some(&text), "big.txt", None, true),
+        file(Some(&text), "big.txt", None, true, None),
         Err(Refusal::TooLarge)
     );
-    assert!(file(Some(&text), "fits.txt", None, true).is_ok());
+    assert!(file(Some(&text), "fits.txt", None, true, None).is_ok());
     assert_eq!(
-        file(Some(&text), "not there.txt", None, true),
+        file(Some(&text), "not there.txt", None, true, None),
         Err(Refusal::Gone)
     );
-    assert_eq!(file(Some(&text), "src", None, true), Err(Refusal::NotAFile));
+    assert_eq!(
+        file(Some(&text), "src", None, true, None),
+        Err(Refusal::NotAFile)
+    );
     assert_eq!((MAX_FILE_BYTES, MAX_LIST_BYTES), (409_600, 1_048_576));
     let _ = std::fs::remove_dir_all(&top);
 }
@@ -723,14 +743,17 @@ fn a_new_file_that_is_a_link_is_not_read() {
     std::os::unix::fs::symlink(top.join("plain.txt"), top.join("to-inside")).expect("a link");
     std::os::unix::fs::symlink(&out, top.join("to-folder")).expect("a link");
     let text = top.to_string_lossy().into_owned();
-    assert_eq!(file(Some(&text), "to-file", None, true), Err(Refusal::Link));
     assert_eq!(
-        file(Some(&text), "to-inside", None, true),
+        file(Some(&text), "to-file", None, true, None),
+        Err(Refusal::Link)
+    );
+    assert_eq!(
+        file(Some(&text), "to-inside", None, true, None),
         Err(Refusal::Link)
     );
     // A plain file behind a folder that is a link to the outside.
     assert_eq!(
-        file(Some(&text), "to-folder/secret.txt", None, true),
+        file(Some(&text), "to-folder/secret.txt", None, true, None),
         Err(Refusal::Link)
     );
     let _ = std::fs::remove_dir_all(&top);
@@ -832,6 +855,8 @@ fn a_refusal_is_one_plain_sentence_with_no_path() {
         Refusal::NotAFile,
         Refusal::Link,
         Refusal::Gone,
+        Refusal::NoBase,
+        Refusal::Base,
     ];
     let mut seen = std::collections::HashSet::new();
     for refusal in all {
@@ -870,7 +895,7 @@ fn the_page_gets_plain_data() {
     );
     assert_eq!(
         serde_json::to_string(&list).expect("json"),
-        "{\"repo\":\"repo\",\"branch\":\"main\",\"initial\":false,\"files\":[{\"path\":\"b.rs\",\"shown\":\"b.rs\",\"orig\":\"a.rs\",\"origShown\":\"a.rs\",\"state\":\"renamed\",\"added\":1,\"removed\":2,\"binary\":false,\"folder\":false}],\"more\":false,\"added\":1,\"removed\":2}"
+        "{\"repo\":\"repo\",\"branch\":\"main\",\"initial\":false,\"files\":[{\"path\":\"b.rs\",\"shown\":\"b.rs\",\"orig\":\"a.rs\",\"origShown\":\"a.rs\",\"state\":\"renamed\",\"added\":1,\"removed\":2,\"binary\":false,\"folder\":false}],\"more\":false,\"added\":1,\"removed\":2,\"base\":null,\"baseId\":null}"
     );
     let diff = parse_diff(b"@@ -1 +1 @@\n-a\n+b\n\\ No newline at end of file\n");
     assert_eq!(
@@ -904,7 +929,9 @@ fn on_air_the_names_and_the_lines_are_masked() {
         ]),
         false,
     );
-    let list = listing("repo of someone@example.com".to_owned(), status, &[]);
+    let mut list = listing("repo of someone@example.com".to_owned(), status, &[]);
+    list.base = Some("origin/someone@example.com".to_owned());
+    list.base_id = Some(ID.to_owned());
     let patch = b"@@ -1 +1 @@ at C:\\Users\\someone\\x\n-see C:\\Users\\someone\\notes.md\n+mail someone@example.com\n";
     let diff = parse_diff(patch);
     // Off air nothing changes.
@@ -920,10 +947,13 @@ fn on_air_the_names_and_the_lines_are_masked() {
         shown.branch.as_deref().expect("a branch"),
         f.shown.as_str(),
         f.orig_shown.as_deref().expect("the old path"),
+        shown.base.as_deref().expect("the default branch"),
     ] {
         assert!(!text.contains("someone"), "{text}");
         assert!(text.contains('\u{2022}'), "{text}");
     }
+    // The commit's id is never drawn, and goes back to Rust as it is.
+    assert_eq!(shown.base_id.as_deref(), Some(ID));
     let shown = mode.diff(diff.clone());
     let hunk = &shown.hunks[0];
     assert!(hunk.head.starts_with("@@ -1 +1 @@ at "));
@@ -1017,7 +1047,7 @@ fn the_name_is_checked_before_anything_and_a_new_file_starts_no_git() {
         "fnrepository(folder:Option<&str>)->Result<PathBuf,Refusal>{letraw=folder.ok_or(Refusal::NoFolder)?;letasked=folder::check_folder(raw).map_err(|_|Refusal::Folder)?;letreal=doc::real(&asked).map_err(|_|Refusal::Folder)?;root_of(&real).ok_or(Refusal::NoRepo)}"
     ));
     assert!(text.contains(
-        "if!rel_ok(rel)||orig.is_some_and(|o|!rel_ok(o)){returnErr(Refusal::Name);}letroot=repository(folder)?;iffresh{returnread_new(&root,rel);}letgit=find_git().ok_or(Refusal::NoGit)?;"
+        "if!rel_ok(rel)||orig.is_some_and(|o|!rel_ok(o)){returnErr(Refusal::Name);}ifbase.is_some_and(|id|!id_ok(id)){returnErr(Refusal::Base);}letroot=repository(folder)?;iffresh{returnread_new(&root,rel);}letgit=find_git().ok_or(Refusal::NoGit)?;"
     ));
     // A diff that was cut is not shown as if it were whole.
     assert!(text.contains(
@@ -1030,10 +1060,10 @@ fn the_name_is_checked_before_anything_and_a_new_file_starts_no_git() {
     // The commands give what the mask has seen, and the refusal's words.
     let main = code(MAIN);
     assert!(main.contains(
-        "fnchanges_list(mode:State<'_,broadcast::Broadcast>,folder:Option<String>,)->Result<changes::Listing,String>{changes::list(folder.as_deref()).map(|list|mode.changes(list)).map_err(|r|r.message().to_owned())}"
+        "fnchanges_list(mode:State<'_,broadcast::Broadcast>,folder:Option<String>,scope:changes::Scope,)->Result<changes::Listing,String>{changes::list(folder.as_deref(),scope).map(|list|mode.changes(list)).map_err(|r|r.message().to_owned())}"
     ));
     assert!(main.contains(
-        "fnchanges_file(mode:State<'_,broadcast::Broadcast>,folder:Option<String>,path:String,orig:Option<String>,fresh:bool,)->Result<changes::Diff,String>{changes::file(folder.as_deref(),&path,orig.as_deref(),fresh).map(|diff|mode.diff(diff)).map_err(|r|r.message().to_owned())}"
+        "fnchanges_file(mode:State<'_,broadcast::Broadcast>,folder:Option<String>,path:String,orig:Option<String>,fresh:bool,base:Option<String>,)->Result<changes::Diff,String>{changes::file(folder.as_deref(),&path,orig.as_deref(),fresh,base.as_deref(),).map(|diff|mode.diff(diff)).map_err(|r|r.message().to_owned())}"
     ));
     assert_eq!(main.matches("changes::list(").count(), 1);
     assert_eq!(main.matches("changes::file(").count(), 1);
@@ -1043,6 +1073,364 @@ fn the_name_is_checked_before_anything_and_a_new_file_starts_no_git() {
         main.matches("#[tauri::command(async)]fnchanges_").count(),
         2
     );
+}
+
+const ID: &str = "0123456789abcdef0123456789abcdef01234567";
+
+#[test]
+fn the_files_of_a_branch_are_read_record_by_record() {
+    let text = z(&[
+        "M",
+        "src/main.rs",
+        "A",
+        "new file.rs",
+        "D",
+        "gone.rs",
+        "R087",
+        "old/name.rs",
+        "new/name.rs",
+        "C100",
+        "from.rs",
+        "copy.rs",
+        "T",
+        "now a link",
+        "U",
+        "both.rs",
+        "X",
+        "not known.rs",
+        // A name that looks like a state is still a name.
+        "M",
+        "R100",
+        "R100",
+        "M",
+        "A",
+    ]);
+    let status = parse_names(&text, false);
+    let got: Vec<(&str, Option<&str>, State)> = status
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f.orig.as_deref(), f.state))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("src/main.rs", None, State::Modified),
+            ("new file.rs", None, State::Added),
+            ("gone.rs", None, State::Deleted),
+            ("new/name.rs", Some("old/name.rs"), State::Renamed),
+            ("copy.rs", None, State::Added),
+            ("now a link", None, State::Modified),
+            ("both.rs", None, State::Conflict),
+            ("R100", None, State::Modified),
+            ("A", Some("M"), State::Renamed),
+        ]
+    );
+    assert!(!status.more && !status.initial && status.branch.is_none());
+    // The name that shows is the path, until the mask sees it.
+    assert!(status.files.iter().all(|f| f.shown == f.path));
+    assert_eq!(status.files[3].orig_shown.as_deref(), Some("old/name.rs"));
+    assert!(parse_names(b"", false).files.is_empty());
+
+    // A list that was cut: the record that is not whole is left out.
+    let mut cut = z(&["M", "a.rs", "R100", "old.rs"]);
+    cut.extend_from_slice(b"new.r");
+    let status = parse_names(&cut, true);
+    assert_eq!(paths(&status), [("a.rs", State::Modified)]);
+    assert!(status.more);
+    let mut cut = z(&["M", "a.rs"]);
+    cut.extend_from_slice(b"M");
+    assert_eq!(parse_names(&cut, true).files.len(), 1);
+
+    // A name that is not text is left out, and the next record is a state.
+    let mut odd = z(&["M"]);
+    odd.extend_from_slice(b"\xff\xfe\0");
+    odd.extend_from_slice(&z(&["R100", "old.rs"]));
+    odd.extend_from_slice(b"\xff\0");
+    odd.extend_from_slice(&z(&["D", "ok.rs"]));
+    assert_eq!(
+        paths(&parse_names(&odd, false)),
+        [("ok.rs", State::Deleted)]
+    );
+
+    // 300 files, and a word that there are more.
+    let many: Vec<String> = (0..MAX_FILES + 1)
+        .flat_map(|i| ["M".to_owned(), format!("f{i}.rs")])
+        .collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let status = parse_names(&z(&many), false);
+    assert_eq!(status.files.len(), MAX_FILES);
+    assert!(status.more);
+    let fits = parse_names(&z(&many[..MAX_FILES * 2]), false);
+    assert_eq!(fits.files.len(), MAX_FILES);
+    assert!(!fits.more);
+}
+
+#[test]
+fn the_files_that_git_does_not_know_come_after_the_branch_s_files() {
+    let names = parse_names(&z(&["M", "src/main.rs", "A", "added.rs"]), false);
+    let status = parse_status(
+        &z(&[
+            "# branch.oid 0123",
+            "# branch.head feat/desk",
+            &one(".M", "src/main.rs"),
+            &one("A.", "staged.rs"),
+            "? notes.txt",
+            "? nested/repo/",
+        ]),
+        false,
+    );
+    let all = with_new(names, status);
+    assert_eq!(
+        paths(&all),
+        [
+            ("src/main.rs", State::Modified),
+            ("added.rs", State::Added),
+            ("notes.txt", State::New),
+            ("nested/repo/", State::New),
+        ]
+    );
+    assert_eq!(all.branch.as_deref(), Some("feat/desk"));
+    assert!(!all.more && !all.initial);
+    assert!(all.files[3].folder);
+    // Only git's list knows a merge conflict: the diff calls the file
+    // changed. The file keeps its place, and one that the diff does not
+    // have comes after.
+    let names = parse_names(&z(&["M", "a.rs", "M", "both.rs", "D", "c.rs"]), false);
+    let status = parse_status(
+        &z(&[
+            &format!("u UU N... 100644 100644 100644 100644 {H} {I} {H} both.rs"),
+            &format!("u DU N... 100644 100644 100644 100644 {H} {I} {H} only here.rs"),
+            &one(".M", "a.rs"),
+        ]),
+        false,
+    );
+    assert_eq!(
+        paths(&with_new(names, status)),
+        [
+            ("a.rs", State::Modified),
+            ("both.rs", State::Conflict),
+            ("c.rs", State::Deleted),
+            ("only here.rs", State::Conflict),
+        ]
+    );
+    // Either list that was cut says so.
+    let cut = parse_status(&z(&["? a.txt"]), true);
+    assert!(with_new(parse_names(b"", false), cut).more);
+    let whole = parse_status(&z(&["? a.txt"]), false);
+    assert!(with_new(parse_names(b"", true), whole).more);
+    // The two lists together hold 300 files.
+    let many: Vec<String> = (0..MAX_FILES)
+        .flat_map(|i| ["M".to_owned(), format!("f{i}.rs")])
+        .collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let full = with_new(
+        parse_names(&z(&many), false),
+        parse_status(&z(&["? one more.txt"]), false),
+    );
+    assert_eq!(full.files.len(), MAX_FILES);
+    assert!(full.more);
+}
+
+#[test]
+fn a_commit_s_id_is_40_or_64_small_hex_digits() {
+    let long = ID.repeat(2)[..64].to_owned();
+    assert!(id_ok(ID) && id_ok(&long));
+    for bad in [
+        "",
+        "HEAD",
+        "main",
+        "--output=x",
+        &ID[..39],
+        &format!("{ID}0"),
+        &ID.to_uppercase(),
+        &format!("-{}", &ID[1..]),
+        &format!("{} ", &ID[1..]),
+        &format!("{}\n", &ID[1..]),
+        &format!("{}g", &ID[1..]),
+        &format!("{}:", &ID[1..]),
+        &format!("{}^", &ID[1..]),
+        &format!("{}~", &ID[1..]),
+        &format!("{}\u{ff10}", &ID[3..]),
+    ] {
+        assert!(!id_ok(bad), "{bad:?}");
+    }
+    // Git's answer is one line.
+    assert_eq!(parse_id(format!("{ID}\n").as_bytes()).as_deref(), Some(ID));
+    assert_eq!(
+        parse_id(format!("{ID}\r\n").as_bytes()).as_deref(),
+        Some(ID)
+    );
+    assert_eq!(parse_id(ID.as_bytes()).as_deref(), Some(ID));
+    assert_eq!(parse_id(format!("{long}\n").as_bytes()), Some(long));
+    for bad in [
+        String::new(),
+        "\n".to_owned(),
+        format!("{ID}\n{ID}\n"),
+        format!("{ID}\n\n"),
+        format!(" {ID}\n"),
+        format!("fatal: {ID}\n"),
+    ] {
+        assert_eq!(parse_id(bad.as_bytes()), None, "{bad:?}");
+    }
+    assert_eq!(parse_id(b"\xff\n"), None);
+
+    // The default branch's name: one short plain line.
+    assert_eq!(parse_name(b"origin/main\n").as_deref(), Some("origin/main"));
+    assert_eq!(
+        parse_name(b"origin/main\r\n").as_deref(),
+        Some("origin/main")
+    );
+    assert_eq!(
+        parse_name(b"origin/a name\n").as_deref(),
+        Some("origin/a name")
+    );
+    let most = "n".repeat(100);
+    assert_eq!(parse_name(most.as_bytes()), Some(most.clone()));
+    for bad in [
+        String::new(),
+        "\n".to_owned(),
+        "origin/main\norigin/other\n".to_owned(),
+        "origin/\u{1b}[31mmain\n".to_owned(),
+        "origin/a\tb\n".to_owned(),
+        format!("{most}n\n"),
+    ] {
+        assert_eq!(parse_name(bad.as_bytes()), None, "{bad:?}");
+    }
+    assert_eq!(parse_name(b"origin/\xff\n"), None);
+}
+
+#[test]
+fn the_default_branch_is_looked_for_under_five_fixed_names() {
+    assert_eq!(
+        BASES,
+        [
+            ("refs/remotes/origin/HEAD", "origin"),
+            ("refs/remotes/origin/main", "origin/main"),
+            ("refs/remotes/origin/master", "origin/master"),
+            ("refs/heads/main", "main"),
+            ("refs/heads/master", "master"),
+        ]
+    );
+    let fixed = [
+        "--no-pager",
+        "--no-optional-locks",
+        "--literal-pathspecs",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "safe.bareRepository=explicit",
+    ];
+    for (name, _) in BASES {
+        let mut want: Vec<&str> = fixed.to_vec();
+        want.extend(["merge-base", "HEAD", name]);
+        assert_eq!(arguments(&base_command(name), &[]), want);
+        // A full name of a reference is no switch and no path.
+        assert!(name.starts_with("refs/") && !name.contains(['-', ' ', ':', '^', '~', '.']));
+    }
+    let mut want: Vec<&str> = fixed.to_vec();
+    want.extend(["rev-parse", "--abbrev-ref", "refs/remotes/origin/HEAD"]);
+    assert_eq!(arguments(&BASE_NAME, &[]), want);
+    // The three commands against a commit: its id stands where HEAD stood.
+    let plain = [
+        "-M",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-relative",
+        "--ignore-submodules=all",
+    ];
+    for (command, own) in [
+        (names_command(ID), ["--name-status", "-z"].as_slice()),
+        (count_command(ID), ["--numstat", "-z"].as_slice()),
+        (file_command(ID), ["--patch"].as_slice()),
+    ] {
+        let mut want = vec!["diff", ID];
+        want.extend(own);
+        want.extend(plain);
+        assert_eq!(command, want);
+    }
+    assert_eq!(HEAD, "HEAD");
+    // The page names the scope with one of two words.
+    let scope = |text: &str| serde_json::from_str::<Scope>(text).ok();
+    assert_eq!(scope("\"work\""), Some(Scope::Work));
+    assert_eq!(scope("\"branch\""), Some(Scope::Branch));
+    for bad in ["\"Branch\"", "\"all\"", "\"\"", "null", "1", "\"work \""] {
+        assert_eq!(scope(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn a_commit_to_compare_with_is_checked_before_the_folder() {
+    for bad in ["HEAD", "main", "--output=x", "", &ID[..39]] {
+        assert_eq!(
+            file(None, "a.txt", None, false, Some(bad)),
+            Err(Refusal::Base),
+            "{bad:?}"
+        );
+        assert_eq!(
+            file(None, "a.txt", None, true, Some(bad)),
+            Err(Refusal::Base),
+            "{bad:?}"
+        );
+    }
+    // The name comes first, and a good id goes on to the folder.
+    assert_eq!(
+        file(None, "../a.txt", None, false, Some("bad")),
+        Err(Refusal::Name)
+    );
+    assert_eq!(
+        file(None, "a.txt", None, false, Some(ID)),
+        Err(Refusal::NoFolder)
+    );
+    let top = folder_for("base");
+    let text = top.to_string_lossy().into_owned();
+    assert_eq!(
+        file(Some(&text), "a.txt", None, false, Some(ID)),
+        Err(Refusal::NoRepo)
+    );
+    assert_eq!(list(Some(&text), Scope::Branch), Err(Refusal::NoRepo));
+    assert_eq!(list(None, Scope::Branch), Err(Refusal::NoFolder));
+    let _ = std::fs::remove_dir_all(&top);
+}
+
+#[test]
+fn the_branch_scope_runs_the_same_one_program_with_checked_text_only() {
+    let text = code(SELF);
+    // One place starts a program, and the branch scope adds none.
+    assert_eq!(text.matches("Command::new").count(), 1);
+    assert_eq!(text.matches("run(").count(), 7);
+    // The base: fixed names in order; git's own error means the next name,
+    // any other error ends the search; the id is checked text.
+    assert!(text.contains(
+        "for(name,shown)inBASES{letargs=arguments(&base_command(name),&[]);letid=matchrun(git,root,&args,MAX_ID_BYTES){Ok((bytes,false))=>parse_id(&bytes),Ok((_,true))=>None,Err(Refusal::Failed)=>None,Err(other)=>returnErr(other),};letSome(id)=idelse{continue;};"
+    ));
+    assert!(text.contains(
+        "returnOk((id,named.unwrap_or_else(||shown.to_owned())));}Err(Refusal::NoBase)}"
+    ));
+    assert!(text.contains(
+        "letnamed=(name==BASES[0].0).then(||run(git,root,&arguments(&BASE_NAME,&[]),MAX_ID_BYTES).ok()).flatten().and_then(|(bytes,cut)|(!cut).then(||parse_name(&bytes)).flatten());"
+    ));
+    assert!(text.contains(
+        "fnbranch_list(git:&Path,root:&Path,status:Status)->Result<Listing,Refusal>{ifstatus.initial{returnErr(Refusal::NoBase);}let(id,shown)=base(git,root)?;letargs=arguments(&names_command(&id),&[]);let(bytes,cut)=run(git,root,&args,MAX_LIST_BYTES)?;letnames=with_new(parse_names(&bytes,cut),status);letcounts=ifnames.files.is_empty(){Vec::new()}else{counts(git,root,&id)};letmutout=listing(name_of(root),names,&counts);out.base=Some(shown);out.base_id=Some(id);Ok(out)}"
+    ));
+    assert!(text.contains(
+        "letstatus=parse_status(&bytes,cut);ifscope==Scope::Branch{returnbranch_list(&git,&root,status);}"
+    ));
+    // What stands where HEAD stood is HEAD or an id that was checked.
+    assert_eq!(text.matches("_command(").count(), 8);
+    assert!(text.contains("counts(&git,&root,HEAD)"));
+    assert!(text.contains("counts(git,root,&id)"));
+    assert!(text.contains("names_command(&id)"));
+    assert!(text.contains("file_command(base.unwrap_or(HEAD))"));
+    assert!(text.contains(
+        "ifbase.is_some_and(|id|!id_ok(id)){returnErr(Refusal::Base);}letroot=repository(folder)?;"
+    ));
+    assert!(text.contains(
+        "pubfnid_ok(id:&str)->bool{(id.len()==40||id.len()==64)&&id.bytes().all(|b|matches!(b,b'0'..=b'9'|b'a'..=b'f'))}"
+    ));
+    assert!(text.contains(
+        "pub(crate)fnparse_id(bytes:&[u8])->Option<String>{lettext=std::str::from_utf8(bytes).ok()?;letid=text.strip_suffix('\\n').unwrap_or(text);letid=id.strip_suffix('\\r').unwrap_or(id);id_ok(id).then(||id.to_owned())}"
+    ));
 }
 
 const PAGE: &str = include_str!("../../ui/changes.js");
@@ -1072,9 +1460,11 @@ fn the_view_shows_text_only_and_asks_rust_for_everything() {
         assert!(!page.contains(word), "{word}");
     }
     assert_eq!(page.matches("invoke(").count(), 2);
-    assert!(page.contains("parts.invoke(\"changes_list\",{folder:tab.folder||null}).then("));
+    assert!(
+        page.contains("parts.invoke(\"changes_list\",{folder:tab.folder||null,scope:scope}).then(")
+    );
     assert!(page.contains(
-        "parts.invoke(\"changes_file\",{folder:tab.folder||null,path:f.path,orig:f.orig||null,fresh:f.state===\"new\"||!!(listing&&listing.initial),}).then("
+        "parts.invoke(\"changes_file\",{folder:tab.folder||null,path:f.path,orig:f.orig||null,fresh:f.state===\"new\"||!!(listing&&listing.initial),base:base,}).then("
     ));
     // A class name comes from this file's own lists, never from the data.
     assert!(page.contains(
@@ -1153,13 +1543,53 @@ fn the_view_reads_again_every_5_s_only_while_it_shows() {
     // Broadcast mode changed: what shows goes at once, and an answer that
     // is on its way is dropped.
     assert!(page.contains(
-        "again:function(){seq+=1;busy=false;listing=null;entries={};rows.textContent=\"\";sum.textContent=\"\";say(\"\");if(!root.hidden)load();},"
+        "functionclear(){seq+=1;busy=false;listing=null;entries={};rows.textContent=\"\";sum.textContent=\"\";say(\"\");}"
     ));
+    assert!(page.contains("again:function(){clear();if(!root.hidden)load();},"));
     let panel = code(PANEL);
     assert!(panel.contains(
         "if(tab.doc&&tab.doc.view&&!tab.doc.editing)reload(tab);if(tab.doc)tab.doc.changes.again();"
     ));
     assert!(panel.contains("setInterval(check,CHECK_MS);window.DocChanges.init(hooks.active);"));
+}
+
+#[test]
+fn the_view_has_two_scopes_and_names_them_with_its_own_words() {
+    let page = code(PAGE);
+    // The word that goes to Rust is one of two in this file.
+    assert!(page.contains(
+        "varSCOPES=[[\"work\",\"Notcommitted\",\"Whatisnotcommitted,againstthelastcommit\"],[\"branch\",\"Branch\",\"Allthatthisbranchchanged,againstthedefaultbranch\"],];"
+    ));
+    assert!(page.contains("varscope=SCOPES[0][0];"));
+    // Two places set it: the start, and a click on the other button.
+    assert_eq!(
+        page.matches("scope=").count() - page.matches("scope===").count(),
+        2
+    );
+    // A click on the other scope: no diff stays open, what shows goes at
+    // once, and the list is read for the new scope.
+    assert!(page.contains(
+        "b.addEventListener(\"click\",function(){if(scope===s[0])return;scope=s[0];scopeButtons.forEach(function(other){other.setAttribute(\"aria-pressed\",other===b?\"true\":\"false\");});open=[];clear();load();});"
+    ));
+    assert!(page.contains("b.setAttribute(\"aria-pressed\",s[0]===scope?\"true\":\"false\");"));
+    // The branch scope compares a file with the commit that the list
+    // named, and with nothing else: no commit, no call.
+    assert!(page.contains(
+        "varbase=scope===\"branch\"?(listing&&listing.baseId)||null:null;if(scope===\"branch\"&&!base)return;varmine=++entry.seq;"
+    ));
+    assert_eq!(page.matches("baseId").count(), 1);
+    // The name of the default branch is drawn as text, in two places.
+    assert!(page.contains(
+        "varbranch=listing.branch||\"Nobranch\";varparts=[listing.base?branch+\"against\"+listing.base:branch,counted(listing.files.length)];"
+    ));
+    assert!(page.contains(
+        "varnone=got.initial?EMPTY:got.base?\"Nothingdiffersfrom\"+got.base+\".\":CLEAN;say(n===0?none:got.more?MORE:\"\");"
+    ));
+    let css = code(include_str!("../../ui/style.css"));
+    assert!(css.contains(
+        ".chg-scope[aria-pressed=\"true\"]{position:relative;border-color:var(--teal);color:var(--teal);background:rgba(46,230,201,0.1);}"
+    ));
+    assert!(css.contains(".chg-bar{flex:00auto;display:flex;flex-wrap:wrap;"));
 }
 
 #[test]
@@ -1287,14 +1717,17 @@ fn a_real_repository() {
     std::fs::write(top.join("gone.txt"), "bye\n").expect("a file");
     std::fs::write(top.join("old name.txt"), "a\nb\nc\nd\ne\nf\n").expect("a file");
     // No commit yet: every file is new.
-    let first = list(Some(&text)).expect("a list");
+    let first = list(Some(&text), Scope::Work).expect("a list");
     assert!(first.initial);
     assert_eq!(first.branch.as_deref(), Some("main"));
     assert_eq!(first.files.len(), 3);
     assert!(first.files.iter().all(|f| f.state == State::New));
     make(&["add", "--all"]);
     make(&["commit", "--quiet", "-m", "first"]);
-    assert!(list(Some(&text)).expect("a list").files.is_empty());
+    assert!(list(Some(&text), Scope::Work)
+        .expect("a list")
+        .files
+        .is_empty());
 
     std::fs::write(top.join("kept.txt"), "one\nTWO\nthree\nfour\n").expect("a file");
     std::fs::remove_file(top.join("gone.txt")).expect("remove");
@@ -1306,8 +1739,8 @@ fn a_real_repository() {
 
     // From a folder inside the repository the list is the same.
     let inside = top.join("sub").to_string_lossy().into_owned();
-    let got = list(Some(&inside)).expect("a list");
-    assert_eq!(got, list(Some(&text)).expect("a list"));
+    let got = list(Some(&inside), Scope::Work).expect("a list");
+    assert_eq!(got, list(Some(&text), Scope::Work).expect("a list"));
     assert!(!got.initial && !got.more);
     assert_eq!(got.repo, top.file_name().expect("a name").to_string_lossy());
     let mut seen: Vec<Row> = got
@@ -1334,7 +1767,7 @@ fn a_real_repository() {
         .expect("the rename");
     assert_eq!(renamed.orig.as_deref(), Some("old name.txt"));
 
-    let diff = file(Some(&inside), "kept.txt", None, false).expect("a diff");
+    let diff = file(Some(&inside), "kept.txt", None, false, None).expect("a diff");
     assert_eq!(diff.note, None);
     assert_eq!(
         texts(&diff.hunks[0]),
@@ -1346,28 +1779,35 @@ fn a_real_repository() {
             (Kind::Added, None, Some(4), "four"),
         ]
     );
-    let diff = file(Some(&text), "gone.txt", None, false).expect("a diff");
+    let diff = file(Some(&text), "gone.txt", None, false, None).expect("a diff");
     assert_eq!(
         texts(&diff.hunks[0]),
         [(Kind::Removed, Some(1), None, "bye")]
     );
     // A rename with no change of text has no lines.
-    let diff = file(Some(&text), "new name.txt", Some("old name.txt"), false).expect("a diff");
+    let diff = file(
+        Some(&text),
+        "new name.txt",
+        Some("old name.txt"),
+        false,
+        None,
+    )
+    .expect("a diff");
     assert_eq!(diff.note, Some(NOTE_SAME));
     assert_eq!(
-        file(Some(&text), "logo.bin", None, false)
+        file(Some(&text), "logo.bin", None, false, None)
             .expect("a diff")
             .note,
         Some(NOTE_BINARY)
     );
     // A name that starts with dashes is a name.
-    let diff = file(Some(&text), "sub/--new.txt", None, true).expect("the file");
+    let diff = file(Some(&text), "sub/--new.txt", None, true, None).expect("the file");
     assert_eq!(
         texts(&diff.hunks[0]),
         [(Kind::Added, None, Some(1), "fresh")]
     );
     assert_eq!(
-        file(Some(&text), "sub/--new.txt", None, false)
+        file(Some(&text), "sub/--new.txt", None, false, None)
             .expect("git's answer")
             .note,
         Some(NOTE_SAME)
@@ -1377,13 +1817,208 @@ fn a_real_repository() {
     let before = index.modified().expect("a time");
     std::thread::sleep(Duration::from_millis(1100));
     std::fs::write(top.join("kept.txt"), "one\nTWO\nthree\nfour\n").expect("touch");
-    let _ = list(Some(&text)).expect("a list");
-    let _ = file(Some(&text), "kept.txt", None, false).expect("a diff");
+    let _ = list(Some(&text), Scope::Work).expect("a list");
+    let _ = file(Some(&text), "kept.txt", None, false, None).expect("a diff");
     let after = std::fs::metadata(top.join(".git").join("index"))
         .expect("the index")
         .modified()
         .expect("a time");
     assert_eq!(before, after);
+
+    // The branch scope. On the default branch itself it is the same list.
+    let rows = |list: &Listing| {
+        let mut rows: Vec<OwnRow> = list
+            .files
+            .iter()
+            .map(|f| (f.path.clone(), f.state, f.added, f.removed, f.binary))
+            .collect();
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        rows
+    };
+    let work = list(Some(&text), Scope::Work).expect("a list");
+    let same = list(Some(&inside), Scope::Branch).expect("a list");
+    assert_eq!(same.base.as_deref(), Some("main"));
+    assert_eq!(rows(&same), rows(&work));
+    assert_eq!((same.added, same.removed), (work.added, work.removed));
+    assert!(work.base.is_none() && work.base_id.is_none());
+
+    // A branch with a commit of its own, and more on top that is not
+    // committed.
+    make(&["checkout", "--quiet", "-b", "feat/desk"]);
+    make(&["add", "--all"]);
+    make(&["commit", "--quiet", "-m", "second"]);
+    assert!(list(Some(&text), Scope::Work)
+        .expect("a list")
+        .files
+        .is_empty());
+    std::fs::write(top.join("kept.txt"), "one\nTWO\nthree\nfour\nfive\n").expect("a file");
+    std::fs::write(top.join("note.txt"), "new\n").expect("a file");
+    let work = list(Some(&text), Scope::Work).expect("a list");
+    assert_eq!(
+        rows(&work),
+        [
+            (
+                "kept.txt".to_owned(),
+                State::Modified,
+                Some(1),
+                Some(0),
+                false
+            ),
+            ("note.txt".to_owned(), State::New, None, None, false),
+        ]
+    );
+    let branch = list(Some(&inside), Scope::Branch).expect("a list");
+    assert_eq!(branch.branch.as_deref(), Some("feat/desk"));
+    assert_eq!(branch.base.as_deref(), Some("main"));
+    assert!(!branch.more && !branch.initial);
+    assert_eq!(
+        rows(&branch),
+        [
+            (
+                "gone.txt".to_owned(),
+                State::Deleted,
+                Some(0),
+                Some(1),
+                false
+            ),
+            (
+                "kept.txt".to_owned(),
+                State::Modified,
+                Some(3),
+                Some(1),
+                false
+            ),
+            ("logo.bin".to_owned(), State::Added, None, None, true),
+            (
+                "new name.txt".to_owned(),
+                State::Renamed,
+                Some(0),
+                Some(0),
+                false
+            ),
+            ("note.txt".to_owned(), State::New, None, None, false),
+            (
+                "sub/--new.txt".to_owned(),
+                State::Added,
+                Some(1),
+                Some(0),
+                false
+            ),
+        ]
+    );
+    assert_eq!((branch.added, branch.removed), (4, 2));
+    // What git does not know comes last.
+    assert_eq!(branch.files.last().expect("a file").path, "note.txt");
+    let renamed = branch
+        .files
+        .iter()
+        .find(|f| f.state == State::Renamed)
+        .expect("the rename");
+    assert_eq!(renamed.orig.as_deref(), Some("old name.txt"));
+    let id = branch.base_id.clone().expect("the commit");
+    assert!(id_ok(&id));
+    // The same file in the two scopes.
+    let diff = file(Some(&text), "kept.txt", None, false, Some(&id)).expect("a diff");
+    assert_eq!(
+        texts(&diff.hunks[0]),
+        [
+            (Kind::Context, Some(1), Some(1), "one"),
+            (Kind::Removed, Some(2), None, "two"),
+            (Kind::Added, None, Some(2), "TWO"),
+            (Kind::Context, Some(3), Some(3), "three"),
+            (Kind::Added, None, Some(4), "four"),
+            (Kind::Added, None, Some(5), "five"),
+        ]
+    );
+    let diff = file(Some(&text), "kept.txt", None, false, None).expect("a diff");
+    let added: Vec<&str> = diff.hunks[0]
+        .lines
+        .iter()
+        .filter(|l| l.kind == Kind::Added)
+        .map(|l| l.text.as_str())
+        .collect();
+    assert_eq!(added, ["five"]);
+    // A file that the branch added is known to git: git gives its lines.
+    let diff = file(Some(&text), "sub/--new.txt", None, false, Some(&id)).expect("a diff");
+    assert_eq!(
+        texts(&diff.hunks[0]),
+        [(Kind::Added, None, Some(1), "fresh")]
+    );
+    let diff = file(
+        Some(&text),
+        "new name.txt",
+        Some("old name.txt"),
+        false,
+        Some(&id),
+    )
+    .expect("a diff");
+    assert_eq!(diff.note, Some(NOTE_SAME));
+    // An id that is no commit here is git's error, in plain words.
+    assert_eq!(
+        file(Some(&text), "kept.txt", None, false, Some(ID)),
+        Err(Refusal::Failed)
+    );
+
+    // The remote's own pointer comes first, and gives its name.
+    make(&["update-ref", "refs/remotes/origin/trunk", "main"]);
+    make(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/trunk",
+    ]);
+    let named = list(Some(&text), Scope::Branch).expect("a list");
+    assert_eq!(named.base.as_deref(), Some("origin/trunk"));
+    assert_eq!(named.base_id.as_deref(), Some(id.as_str()));
+    assert_eq!(rows(&named), rows(&branch));
+
+    // A merge conflict.
+    make(&["add", "--all"]);
+    make(&["commit", "--quiet", "-m", "third"]);
+    make(&["checkout", "--quiet", "main"]);
+    std::fs::write(top.join("kept.txt"), "one\nzwei\nthree\n").expect("a file");
+    make(&["commit", "--quiet", "--all", "-m", "on main"]);
+    make(&["checkout", "--quiet", "feat/desk"]);
+    let merged = Command::new(&git)
+        .current_dir(&top)
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(["merge", "--quiet", "--no-edit", "main"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("git runs");
+    assert!(!merged.success());
+    let work = list(Some(&text), Scope::Work).expect("a list");
+    let conflict = work
+        .files
+        .iter()
+        .find(|f| f.path == "kept.txt")
+        .expect("the file");
+    assert_eq!(conflict.state, State::Conflict);
+    // Against a commit git gives a plain diff of the file as it stands,
+    // with the marks of the conflict in it.
+    let marks = |diff: &Diff| {
+        diff.hunks
+            .iter()
+            .flat_map(|h| h.lines.iter())
+            .filter(|l| l.kind == Kind::Added && l.text.starts_with("<<<<<<< "))
+            .count()
+    };
+    let diff = file(Some(&text), "kept.txt", None, false, None).expect("a diff");
+    assert_eq!((diff.note, marks(&diff)), (None, 1));
+    // The branch left main at the first commit; main went on.
+    let branch = list(Some(&text), Scope::Branch).expect("a list");
+    assert_eq!(branch.base_id.as_deref(), Some(id.as_str()));
+    let conflict = branch
+        .files
+        .iter()
+        .find(|f| f.path == "kept.txt")
+        .expect("the file");
+    assert_eq!(conflict.state, State::Conflict);
+    let diff = file(Some(&text), "kept.txt", None, false, Some(&id)).expect("a diff");
+    assert_eq!((diff.note, marks(&diff)), (None, 1));
+
     assert_eq!(RUNNING.load(Ordering::SeqCst), 0);
     let _ = std::fs::remove_dir_all(&top);
+    assert!(!top.exists());
 }
