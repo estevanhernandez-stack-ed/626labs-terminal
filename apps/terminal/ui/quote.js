@@ -7,9 +7,11 @@
 //   character from a file, and no line end outside a paste that the
 //   program in the tab asked for. Nothing presses Enter.
 // - A piece is the plain text of a selection that lies inside the file's
-//   text. It shows here as text only, and no HTML is made from it.
-// - The pieces stay in memory, for this tab, until they go to the tab or
-//   the person clears them. They are written to no file.
+//   text, or the lines of one change that the Changes view hands over. It
+//   shows here as text only, and no HTML is made from it.
+// - The pieces stay in memory, for this tab, until they go to the tab, the
+//   person clears them, or broadcast mode changes (a piece holds what
+//   showed before the change). They are written to no file.
 (function () {
   "use strict";
 
@@ -56,7 +58,7 @@
   }
 
   // Makes the list for one tab's panel. `parts` is
-  // { body, invoke, bracketed, focusShell, say }.
+  // { body, invoke, bracketed, focusShell, focus, say }.
   function make(tab, parts) {
     var quotes = [];
     var sending = false;
@@ -91,7 +93,7 @@
           quotes.splice(i, 1);
           draw();
           if (quotes.length) send.focus();
-          else parts.body.focus();
+          else parts.focus();
         });
         top.appendChild(drop);
         var comment = el("input", "doc-quote-comment");
@@ -107,11 +109,26 @@
         });
         row.appendChild(top);
         row.appendChild(el("div", "doc-quote-text", q.text));
+        // The lines of a change keep their line ends and their signs.
+        if (q.change) row.lastChild.classList.add("change");
         row.appendChild(comment);
         rows.appendChild(row);
       });
       bar.hidden = quotes.length === 0;
       send.textContent = quotes.length > 1 ? "Quote " + quotes.length + " to tab" : "Quote to tab";
+    }
+
+    // Keeps one piece when the list has room for it, and goes to its
+    // comment.
+    function keep(q, tooLong) {
+      if (q.text.length > MAX_TEXT) return parts.say(tooLong);
+      if (quotes.length >= MAX_QUOTES) return parts.say("The list is full (20 quotes at most).");
+      quotes.push(q);
+      parts.say("");
+      draw();
+      var boxes = rows.querySelectorAll(".doc-quote-comment");
+      boxes[boxes.length - 1].focus();
+      rows.scrollTop = rows.scrollHeight;
     }
 
     // Adds the selection in the file's text as one piece.
@@ -120,22 +137,28 @@
       var data = window.DocClip.selection(parts.body);
       var text = data ? String(data.text) : "";
       if (!text.trim()) return parts.say("Select some text in the file first.");
-      if (text.length > MAX_TEXT) return parts.say("That selection is too long to quote (2,000 characters at most).");
-      if (quotes.length >= MAX_QUOTES) return parts.say("The list is full (20 quotes at most).");
       var at = lines(parts.body, window.getSelection().getRangeAt(0));
-      quotes.push({
-        path: String(view.path),
-        name: String(view.name),
-        first: at.first,
-        last: at.last,
-        text: text,
-        comment: "",
-      });
-      parts.say("");
-      draw();
-      var boxes = rows.querySelectorAll(".doc-quote-comment");
-      boxes[boxes.length - 1].focus();
-      rows.scrollTop = rows.scrollHeight;
+      keep(
+        { path: String(view.path), name: String(view.name), first: at.first, last: at.last, text: text, comment: "" },
+        "That selection is too long to quote (2,000 characters at most)."
+      );
+    }
+
+    // A line's number from another view: a whole number from 1, or none.
+    function line(n) {
+      return typeof n === "number" && n >= 1 ? Math.floor(n) : null;
+    }
+
+    // Adds a piece that the Changes view made from one change. Each field
+    // is made text or a line's number here.
+    function put(given) {
+      if (!given || sending) return;
+      var text = String(given.text);
+      if (!text.trim()) return parts.say("That change has no text to quote.");
+      keep(
+        { path: String(given.path), name: String(given.name), first: line(given.first), last: line(given.last), text: text, comment: "", change: true },
+        "That change is too long to quote (2,000 characters at most). Select some of its lines first."
+      );
     }
 
     // Puts every piece into the tab's prompt, in one go.
@@ -182,12 +205,19 @@
       if (sending) return;
       quotes = [];
       draw();
-      parts.body.focus();
+      parts.focus();
     });
 
     return {
       el: bar,
       add: add,
+      put: put,
+      // Broadcast mode changed: each piece holds what showed before the
+      // change, so none stays.
+      empty: function () {
+        quotes = [];
+        draw();
+      },
       count: function () {
         return quotes.length;
       },

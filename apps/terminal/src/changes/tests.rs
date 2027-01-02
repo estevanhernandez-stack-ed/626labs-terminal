@@ -1554,6 +1554,86 @@ fn the_view_reads_again_every_5_s_only_while_it_shows() {
 }
 
 #[test]
+fn a_change_goes_to_the_list_of_quotes_and_this_script_writes_to_no_shell() {
+    let page = code(PAGE);
+    // Each change has one button. A click hands the piece to the panel.
+    assert!(page.contains(
+        "varquote=el(\"button\",\"chg-quote\",\"Quote\");quote.type=\"button\";quote.title=QUOTE_TIP;quote.setAttribute(\"aria-label\",\"Quotethischangeof\"+entry.file.shown+\"forthetab\");head.appendChild(quote);box.appendChild(head);"
+    ));
+    assert!(page.contains(
+        "quote.addEventListener(\"click\",function(){parts.quote(piece(entry.file,picked(drawn)));});"
+    ));
+    assert_eq!(page.matches("parts.quote(").count(), 1);
+    // The lines of the file in a change, as drawn. Git's note is not one.
+    assert!(page.contains(
+        "if(kind!==\"note\"){drawn.push({kind:kind,now:typeofl.new===\"number\"?l.new:null,text:String(l.text),el:line.lastChild});}"
+    ));
+    // The selection picks whole lines: from the first to the last line
+    // that it holds some text of. With none, the whole change.
+    assert!(page.contains(
+        "functionpicked(drawn){varsel=window.getSelection();varrange=sel&&sel.rangeCount&&!sel.isCollapsed?sel.getRangeAt(0):null;varfirst=-1;varlast=-1;if(range){drawn.forEach(function(d,i){varnode=d.el.firstChild;if(!node||!range.intersectsNode(node))return;varfrom=node===range.startContainer?range.startOffset:0;varto=node===range.endContainer?range.endOffset:node.nodeValue.length;if(to<=from)return;if(first===-1)first=i;last=i;});}returnfirst===-1?drawn:drawn.slice(first,last+1);}"
+    ));
+    // The piece: git's signs in plain letters, the lines of the file as it
+    // is now, the path for Rust and the name on show.
+    assert!(page.contains("varMARKS={added:\"+\",removed:\"-\",context:\"\"};"));
+    assert!(PAGE.contains("var MARKS = { added: \"+\", removed: \"-\", context: \" \" };"));
+    assert!(page.contains(
+        "functionpiece(file,lines){varnow=lines.map(function(d){returnd.now;}).filter(function(n){returnn!==null;});return{path:file.path,name:file.shown,first:now.length?now[0]:null,last:now.length?now[now.length-1]:null,text:lines.map(function(d){returnMARKS[d.kind]+d.text;}).join(\"\\n\"),};}"
+    ));
+    // This script still calls Rust for the list and for a file, and for
+    // nothing else. It writes to no shell.
+    assert_eq!(PAGE.matches("invoke(").count(), 2);
+    for word in [
+        "doc_quote",
+        "pty_",
+        "term.",
+        ".paste(",
+        ".input(",
+        "onData",
+        "\\r",
+        "\\x",
+        "[200~",
+        "[201~",
+    ] {
+        assert!(!PAGE.contains(word), "{word}");
+    }
+    // The panel gives the piece to the list, which makes each field text
+    // or a line's number and holds the same limits as a selection.
+    let panel = code(PANEL);
+    assert!(panel.contains("quote:function(piece){quotes.put(piece);},"));
+    assert!(panel.contains("focus:function(){if(doc.changing)changes.focus();elsebody.focus();},"));
+    let list = code(include_str!("../../ui/quote.js"));
+    assert!(list.contains(
+        "functionkeep(q,tooLong){if(q.text.length>MAX_TEXT)returnparts.say(tooLong);if(quotes.length>=MAX_QUOTES)returnparts.say(\"Thelistisfull(20quotesatmost).\");quotes.push(q);"
+    ));
+    assert!(list.contains("functionline(n){returntypeofn===\"number\"&&n>=1?Math.floor(n):null;}"));
+    assert!(list.contains(
+        "functionput(given){if(!given||sending)return;vartext=String(given.text);if(!text.trim())returnparts.say(\"Thatchangehasnotexttoquote.\");keep({path:String(given.path),name:String(given.name),first:line(given.first),last:line(given.last),text:text,comment:\"\",change:true},"
+    ));
+    assert_eq!(list.matches("quotes.push(").count(), 1);
+    // The list offers both ways in, and the way to empty it.
+    assert!(list.contains("return{el:bar,add:add,put:put,empty:function(){quotes=[];draw();},"));
+    // What goes to Rust is the same five fields as before.
+    assert!(list
+        .contains("return{path:q.path,first:q.first,last:q.last,text:q.text,comment:q.comment};"));
+    assert!(list.contains("if(q.change)row.lastChild.classList.add(\"change\");"));
+    // Broadcast mode changed: a piece holds a name and text that showed
+    // before, so none stays.
+    assert!(list.contains("empty:function(){quotes=[];draw();},"));
+    assert!(panel.contains(
+        "refresh:function(tab){if(tab.doc)paintWeb(tab.doc);if(tab.doc)tab.doc.quotes.empty();if(tab.doc&&tab.doc.view&&!tab.doc.editing)reload(tab);if(tab.doc)tab.doc.changes.again();},"
+    ));
+    let css = code(include_str!("../../ui/style.css"));
+    assert!(css.contains(
+        ".chg-hunk{display:flex;align-items:center;gap:0.5rem;padding:0.15rem0.6rem;color:var(--fg-3);background:rgba(23,212,250,0.07);user-select:none;-webkit-user-select:none;}"
+    ));
+    assert!(css.contains(
+        ".chg-hunk-head{flex:11auto;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;}"
+    ));
+    assert!(css.contains(".doc-quote-text.change{-webkit-line-clamp:3;white-space:pre-wrap;"));
+}
+
+#[test]
 fn the_view_has_two_scopes_and_names_them_with_its_own_words() {
     let page = code(PAGE);
     // The word that goes to Rust is one of two in this file.
@@ -1605,7 +1685,7 @@ fn the_panel_has_the_view_as_its_second_one() {
     // A file takes the panel back.
     assert!(panel.contains("functionarrive(tab,view){vardoc=tab.doc;setChanges(tab,false);"));
     assert!(panel.contains(
-        "varchanges=window.DocChanges.make(tab,{invoke:hooks.invoke,shown:function(){returndoc.shown&&doc.changing;},});panel.insertBefore(changes.el,quotes.el);"
+        "varchanges=window.DocChanges.make(tab,{invoke:hooks.invoke,shown:function(){returndoc.shown&&doc.changing;},quote:function(piece){quotes.put(piece);},});panel.insertBefore(changes.el,quotes.el);"
     ));
     assert_eq!(panel.matches("window.DocChanges.").count(), 2);
     // The button is a switch, and the key shows the view or hides the panel.

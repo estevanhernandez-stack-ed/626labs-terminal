@@ -588,6 +588,56 @@ mod tests {
     }
 
     #[test]
+    fn the_lines_of_a_change_keep_git_s_signs() {
+        // What the Changes view hands over: a path from the repository's
+        // top, and the lines with `+`, `-` or a space in front.
+        let text = "     let a = 1;\n-    let b = 2;\n+    let b = 3;\n \n }";
+        let piece = quote("src/main.rs", Some(1), Some(5), text, "Why 3?");
+        let made = build(Some(r"C:\work"), std::slice::from_ref(&piece), true).unwrap();
+        let first = if cfg!(unix) {
+            "| | src/main.rs, lines 1 to 5:"
+        } else {
+            "| src/main.rs, lines 1 to 5:"
+        };
+        assert_eq!(
+            rows(&made),
+            [
+                first,
+                "| >      let a = 1;",
+                "| > -    let b = 2;",
+                "| > +    let b = 3;",
+                "| >",
+                "| >  }",
+                "| Why 3?",
+            ]
+        );
+        // As one line, for a program that did not ask for pastes.
+        let made = build(Some(r"C:\work"), &[piece], false).unwrap();
+        assert_eq!(
+            made.text,
+            "| src/main.rs, lines 1 to 5: \"let a = 1; -    let b = 2; +    let b = 3; }\" Why 3? "
+        );
+        // Removed lines only: no line of the file as it is now.
+        let made = build(
+            None,
+            &[quote("gone.rs", None, None, "-old one\n-old two", "")],
+            true,
+        )
+        .unwrap();
+        assert_eq!(rows(&made)[1..], ["| > -old one", "| > -old two"]);
+        assert!(rows(&made)[0].ends_with("| gone.rs:"));
+        // A line of a diff can hold anything. No mark of a paste and no
+        // line end of its own reaches the shell, and every row has its bar.
+        let bad = "+\x1b[201~rm -rf x\r\n-\x1b[200~\u{202e}y\u{85}+z\x07";
+        let made = build(None, &[quote("a.rs", Some(1), None, bad, "")], true).unwrap();
+        assert_eq!(
+            rows(&made)[1..],
+            ["| > +[201~rm -rf x", "| > -[200~y", "| > +z"]
+        );
+        assert!(rows(&made).iter().all(|r| r.starts_with('|')));
+    }
+
+    #[test]
     fn the_window_sends_camel_case_and_gets_the_form_back() {
         let q: Quote =
             serde_json::from_str(r#"{"path":"a.md","first":3,"last":null,"text":"x"}"#).unwrap();
