@@ -206,7 +206,7 @@ mod tests {
         let reader = pair.master.try_clone_reader().expect("a reader");
         let mut writer = pair.master.take_writer().expect("a writer");
         let (tx, rx) = std::sync::mpsc::channel::<String>();
-        std::thread::spawn(move || crate::pty::read_chunks(reader, tx));
+        std::thread::spawn(move || crate::pty::read_chunks(reader, tx, |_| {}));
         let mut raw = String::new();
         let until = |raw: &mut String, secs: u64| {
             let end = Instant::now() + Duration::from_secs(secs);

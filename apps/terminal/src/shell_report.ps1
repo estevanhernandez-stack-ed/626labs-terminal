@@ -36,6 +36,24 @@ if ($env:LABS_ON_AIR -eq '1' -and -not '@NONCE@' -and $env:LABS_STAGE_SETTINGS -
         if ($MyInvocation.ExpectingInput) { $input | & $real @more } else { & $real @more }
     }
 }
+# Tells Terminal 626 which folder the shell is in, before each prompt, so a
+# tab can come back there at the next start (folder_mark.rs). It is the
+# sequence that Windows Terminal reads for the same purpose: OSC 9 ; 9 ;
+# folder ST. Only a folder of the file system is told: a registry or
+# certificate drive is not a place to start a shell in. The person's own
+# prompt runs after it and sees $? as it was. Nothing is printed.
+if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') {
+    $global:__Lab626Here = $function:prompt
+    function global:prompt {
+        $ok = $?
+        try {
+            $at = $ExecutionContext.SessionState.Path.CurrentLocation
+            if ($at.Provider.Name -eq 'FileSystem') { [Console]::Write(('{0}]9;9;{1}{0}\' -f [char]27, $at.ProviderPath)) }
+        } catch { }
+        if (-not $ok) { Microsoft.PowerShell.Utility\Write-Error 'x' -ErrorAction Ignore }
+        & $global:__Lab626Here
+    }
+}
 # No nonce, no marks.
 if ('@NONCE@' -and $ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage' -and (Test-Path -LiteralPath 'Function:\PSConsoleHostReadLine')) {
     $global:__Lab626 = @{ Prompt = $function:prompt; Read = $function:PSConsoleHostReadLine; Busy = $false; Nonce = '@NONCE@' }

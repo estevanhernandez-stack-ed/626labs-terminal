@@ -15,7 +15,8 @@
 //!
 //! - `folder` and `shell` are what Rust started the tab with. The page
 //!   never gives them: it gives the numbers of its tabs, in the order of
-//!   the strip, and Rust looks each one up in its own notes.
+//!   the strip, and Rust looks each one up in its own notes. `folder` can
+//!   become the one that the tab's shell says it is in: see "The folder".
 //! - `role` is the tab's role on the Stage, which the page knows. It is
 //!   taken only as one of the fixed role names (`broadcast/cast.rs`).
 //!
@@ -30,14 +31,29 @@
 //! that was in front (`startup_info`), and asks for each tab by its place
 //! in the list (`tab_reopen`), as Resume asks by an id. Rust gives each
 //! record out once, checks its folder with the checks of `--dir`
-//! (`folder.rs`) and starts the shell. A folder that is gone gives no tab.
+//! (`folder.rs`) and starts the shell. A folder that fails a check gives no
+//! tab.
 //!
 //! The file is not written again until every record of the last run was
 //! asked for, so a start that is cut off in the middle keeps the old list.
 //!
 //! What does not come back: the text of a tab, the Markdown panel, and the
-//! tabs of a side window. The folder is the one the tab started in, not the
-//! one its shell was in at the end.
+//! tabs of a side window.
+//!
+//! # The folder
+//!
+//! A tab comes back in the folder where its shell was last, when the shell
+//! said so (`folder_mark.rs`): PowerShell and Command Prompt tabs do, and a
+//! zsh or bash whose own setup does. A tab that said nothing comes back in
+//! the folder it started in. What the shell says is a hint from a program,
+//! so it changes one thing only, the text of `folder` in the file, and that
+//! text passes the checks of `--dir` at the next start like any other.
+//!
+//! A tab with a Claude session keeps the folder it started in, because
+//! `claude --resume` finds a session only in the folder where it ran.
+//!
+//! A folder that is gone at the next start gives the nearest folder above
+//! it that is there ([`place`]).
 //!
 //! # The one line
 //!
@@ -239,6 +255,8 @@ pub fn save(profile: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// session that reported from it.
 struct Note {
     folder: String,
+    /// The folder that the shell last said it is in (`folder_mark.rs`).
+    now: Option<String>,
     shell: Option<String>,
     session: Option<String>,
 }
@@ -308,6 +326,7 @@ impl Reopen {
                 id,
                 Note {
                     folder: folder.to_owned(),
+                    now: None,
                     shell: shell.map(str::to_owned),
                     session: None,
                 },
@@ -332,9 +351,23 @@ impl Reopen {
         .unwrap_or(false)
     }
 
+    /// The shell of a tab said which folder it is in. True when it is news:
+    /// the tab has a note, and the folder is not the one of before. The text
+    /// is a hint from a program, checked as text only (`folder_mark.rs`).
+    pub fn moved(&self, tab: u32, folder: &str) -> bool {
+        self.with(|i| match i.open.get_mut(&tab) {
+            Some(note) if note.now.as_deref().unwrap_or(&note.folder) != folder => {
+                note.now = Some(folder.to_owned());
+                true
+            }
+            _ => false,
+        })
+        .unwrap_or(false)
+    }
+
     /// [`Reopen::list`] for the strip of the page's last report: for a
-    /// change that the page does not see, a session's id. None before the
-    /// first report.
+    /// change that the page does not see, a session's id or a shell's
+    /// folder. None before the first report.
     pub fn again(&self, open: &dyn Fn(u32) -> bool, mine: &dyn Fn(u32) -> bool) -> Option<Vec<u8>> {
         let (rows, front) = self.with(|i| i.strip.clone()).flatten()?;
         self.list(&rows, front, open, mine)
@@ -380,8 +413,15 @@ impl Reopen {
                 if role.is_none() {
                     note.session = None;
                 }
+                // The folder where the shell was last. A tab with a Claude
+                // session keeps the folder it started in: `claude --resume`
+                // finds a session only in the folder where it ran.
+                let folder = match (&note.session, &note.now) {
+                    (None, Some(now)) => now.clone(),
+                    _ => note.folder.clone(),
+                };
                 let tab = Tab {
-                    folder: note.folder.clone(),
+                    folder,
                     shell: note.shell.clone().filter(|s| shell_ok(s)),
                     session: note.session.clone(),
                     role,
@@ -444,6 +484,28 @@ fn write(profile: &Path, kept: &Reopen, list: impl FnOnce() -> Option<Vec<u8>>) 
             kept.not_written();
         }
     }
+}
+
+/// The most folders above a kept one that are tried when it is gone.
+const MAX_UP: usize = 32;
+
+/// Where a kept tab starts: its folder, or the nearest folder above it that
+/// is there when it is gone. `check` is `folder::check_folder`: every folder
+/// that is tried passes all of its checks, the text first. Any refusal but
+/// "not found" ends it with no tab.
+pub fn place(
+    folder: &str,
+    check: &dyn Fn(&str) -> Result<PathBuf, crate::folder::Refusal>,
+) -> Option<PathBuf> {
+    let mut at = PathBuf::from(folder);
+    for _ in 0..=MAX_UP {
+        match check(&at.to_string_lossy()) {
+            Ok(found) => return Some(found),
+            Err(crate::folder::Refusal::NotFound) => at = at.parent()?.to_path_buf(),
+            Err(_) => return None,
+        }
+    }
+    None
 }
 
 /// The state at the start of the program: the file is read here, once,
@@ -797,7 +859,7 @@ mod tests {
         let body = &main[at("fntab_reopen(")..at("fnkeep_tabs(")];
         // Only the first window's page, and each record once.
         assert!(body.contains(
-            "ifwindow.label()!=front::MAIN{returnErr(reopen::GONE.to_owned());}lettab=kept.claim(index).ok_or(reopen::GONE)?;letfolder=folder::check_folder(&tab.folder).map_err(|_|reopen::GONE.to_owned())?;"
+            "ifwindow.label()!=front::MAIN{returnErr(reopen::GONE.to_owned());}lettab=kept.claim(index).ok_or(reopen::GONE)?;letfolder=reopen::place(&tab.folder,&|f|folder::check_folder(f)).ok_or(reopen::GONE)?;"
         ));
         // The page gives a place in the list and the size of the screen.
         assert!(body
@@ -1283,5 +1345,269 @@ mod tests {
             serde_json::to_string(&plan).unwrap(),
             r#"[{"role":"host","name":"My build"},{"role":null}]"#
         );
+    }
+
+    #[test]
+    fn a_tab_comes_back_where_its_shell_was_last() {
+        let kept = Reopen::default();
+        kept.start(None);
+        let all = |_: u32| true;
+        let folder_of = |bytes: Vec<u8>, at: usize| parse(&bytes).unwrap().0[at].folder.clone();
+        kept.opened(1, "C:\\work\\show", Some("pwsh"));
+        // The folder it started in is no news, and neither is a tab with no
+        // note.
+        assert!(!kept.moved(1, "C:\\work\\show"));
+        assert!(!kept.moved(9, "C:\\work\\other"));
+        let first = kept.list(&[row(1, None)], Some(1), &all, &all).unwrap();
+        assert_eq!(folder_of(first, 0), "C:\\work\\show");
+        // The shell went to another folder: the same strip is written again.
+        assert!(kept.moved(1, "C:\\work\\other"));
+        assert!(!kept.moved(1, "C:\\work\\other"));
+        let out = kept.again(&all, &all).unwrap();
+        assert_eq!(folder_of(out, 0), "C:\\work\\other");
+        assert!(kept.again(&all, &all).is_none());
+        // And back again.
+        assert!(kept.moved(1, "C:\\work\\show"));
+        assert_eq!(
+            folder_of(kept.again(&all, &all).unwrap(), 0),
+            "C:\\work\\show"
+        );
+        // The shell and the place in front stay as they were.
+        assert!(kept.moved(1, "D:\\x"));
+        let (tabs, front) = parse(&kept.again(&all, &all).unwrap()).unwrap();
+        assert_eq!(tabs, vec![tab("D:\\x", Some("pwsh"), None)]);
+        assert_eq!(front, Some(0));
+        // Text that the file's own rule refuses keeps the tab out of the
+        // list, as for any record.
+        assert!(kept.moved(1, "  "));
+        let (tabs, _) = parse(&kept.again(&all, &all).unwrap()).unwrap();
+        assert!(tabs.is_empty());
+    }
+
+    #[test]
+    fn a_tab_with_a_claude_session_keeps_the_folder_it_started_in() {
+        let kept = Reopen::default();
+        kept.start(None);
+        let all = |_: u32| true;
+        kept.opened(1, "C:\\work\\show", Some("pwsh"));
+        kept.opened(2, "C:\\work\\show", Some("pwsh"));
+        assert!(kept.reported(1, ID));
+        let rows = [row(1, Some("host")), row(2, Some("driver"))];
+        assert!(kept.list(&rows, Some(1), &all, &all).is_some());
+        // Both shells went elsewhere. The tab with the session stays where
+        // `claude --resume` finds it; the tab with a role alone follows.
+        assert!(kept.moved(1, "C:\\work\\other"));
+        assert!(kept.moved(2, "C:\\work\\other"));
+        let (tabs, _) = parse(&kept.again(&all, &all).unwrap()).unwrap();
+        assert_eq!(tabs[0].folder, "C:\\work\\show");
+        assert_eq!(tabs[0].session.as_deref(), Some(ID));
+        assert_eq!(tabs[1].folder, "C:\\work\\other");
+        assert_eq!(tabs[1].session, None);
+        // A session that comes later takes the tab back to its start.
+        assert!(kept.reported(2, ID2));
+        let (tabs, _) = parse(&kept.again(&all, &all).unwrap()).unwrap();
+        assert_eq!(tabs[1].folder, "C:\\work\\show");
+        // The role is taken away: no session from here on, and the tab
+        // follows its shell.
+        let rows = [row(1, None), row(2, Some("driver"))];
+        let (tabs, _) = parse(&kept.list(&rows, Some(1), &all, &all).unwrap()).unwrap();
+        assert_eq!(tabs[0].folder, "C:\\work\\other");
+        assert_eq!(tabs[0].session, None);
+    }
+
+    #[test]
+    fn a_shell_s_folder_is_written_by_the_way_of_a_session_s_id() {
+        let all = |_: u32| true;
+        // Before the page's first report there is no strip to write.
+        let early = Reopen::default();
+        early.start(None);
+        early.opened(1, "C:\\work\\show", None);
+        assert!(early.moved(1, "C:\\work\\other"));
+        assert!(early.again(&all, &all).is_none());
+        // The first report then holds the folder of the shell.
+        let out = early.list(&[row(1, None)], Some(1), &all, &all).unwrap();
+        assert_eq!(parse(&out).unwrap().0[0].folder, "C:\\work\\other");
+        // While a tab of the last run was not asked for, nothing is written.
+        let waits = Reopen::default();
+        waits.start(Some((vec![tab("C:\\old", None, None)], None)));
+        waits.opened(5, "C:\\work", Some("pwsh"));
+        assert!(waits.moved(5, "C:\\work\\other"));
+        assert!(waits.again(&all, &all).is_none());
+        // A tab whose shell is gone has no note, so its folder is no news.
+        let gone = Reopen::default();
+        gone.start(None);
+        gone.opened(1, "C:\\work\\show", None);
+        assert!(gone.moved(1, "C:\\work\\other"));
+        let _ = gone.list(&[row(1, None)], Some(1), &|_| false, &all);
+        assert!(!gone.moved(1, "C:\\work\\show"));
+        // On disk: one file, written again for the new folder.
+        let profile = temp("moved");
+        let disk = Reopen::default();
+        disk.start(None);
+        disk.opened(1, "C:\\work\\show", Some("pwsh"));
+        keep(&profile, &disk, &[row(1, None)], Some(1), &all, &all);
+        assert!(disk.moved(1, "C:\\work\\other"));
+        keep_again(&profile, &disk, &all, &all);
+        let (tabs, _) = read(&profile).unwrap();
+        assert_eq!(tabs, vec![tab("C:\\work\\other", Some("pwsh"), None)]);
+        let _ = std::fs::remove_dir_all(&profile);
+        // The form of the file is the same: no new key.
+        assert_eq!(V, 1);
+        let keys = code(include_str!("reopen.rs"));
+        assert!(keys.contains(
+            "pubstructTab{pubfolder:String,#[serde(default,skip_serializing_if=\"Option::is_none\")]pubshell:Option<String>,#[serde(default,skip_serializing_if=\"Option::is_none\")]pubrole:Option<String>,#[serde(default,skip_serializing_if=\"Option::is_none\")]pubsession:Option<String>,#[serde(default,skip_serializing_if=\"Option::is_none\")]pubname:Option<String>,}"
+        ));
+    }
+
+    /// Rust reads the folder from the tab's output itself. The page gives
+    /// none and gets none.
+    #[test]
+    fn the_shell_s_folder_reaches_the_note_from_rust_s_own_reader() {
+        let main = code(include_str!("main.rs"));
+        assert!(main.contains(
+            "pub(crate)fnnote_folder(app:&tauri::AppHandle,tab:u32,folder:&str){\
+             ifreopen::off(){return;}\
+             ifapp.state::<reopen::Reopen>().moved(tab,folder){keep_tabs(app,None);}}"
+        ));
+        // Not a command of the page, and the one caller is the reader.
+        assert!(!main.contains("#[tauri::command]pub(crate)fnnote_folder"));
+        assert_eq!(main.matches("note_folder").count(), 1);
+        assert_eq!(main.matches(".moved(").count(), 1);
+        let pty = include_str!("pty.rs");
+        let pty = code(pty.split("mod tests {").next().unwrap());
+        assert_eq!(
+            pty.matches(
+                "lettold=app.clone();std::thread::spawn(move||{\
+                 letmutmarks=crate::folder_mark::Reader::new(crate::folder_mark::this_host());\
+                 read_chunks(reader,tx,|text|{\
+                 ifletSome(folder)=marks.push(text){crate::note_folder(&told,id,&folder);}});});"
+            )
+            .count(),
+            1
+        );
+        assert_eq!(pty.matches("note_folder").count(), 1);
+        // The reader sees the text as the shell wrote it: before the mask.
+        let seen = pty.find("seen(&data);").expect("the reader's call");
+        assert!(seen < pty.find("iftx.send(data).is_err()").unwrap());
+        assert_eq!(pty.matches("seen(&data);").count(), 1);
+        // The other two readers of chunks look at nothing.
+        assert!(include_str!("broadcast.rs").contains("tx, |_| {});"));
+        assert!(include_str!("broadcast/replay.rs").contains("tx, |_| {}));"));
+        // The page has no part in it: no command takes a folder for a tab
+        // that is open, and the page's scripts do not read the sequence.
+        for page in [
+            include_str!("../ui/main.js"),
+            include_str!("../ui/carry.js"),
+        ] {
+            for word in ["9;9", "file://", "note_folder", "tab_folder"] {
+                assert!(!page.contains(word), "{word}");
+            }
+        }
+        // At the next start the text is one more folder for the checks of
+        // `--dir`, before any shell.
+        let body = &main[main.find("fntab_reopen(").unwrap()..main.find("fnkeep_tabs(").unwrap()];
+        let place = "letfolder=reopen::place(&tab.folder,&|f|folder::check_folder(f)).ok_or(reopen::GONE)?;";
+        assert!(body.find(place).unwrap() < body.find("sessions.spawn(").unwrap());
+        assert_eq!(main.matches("reopen::place(").count(), 1);
+    }
+
+    #[test]
+    fn a_kept_tab_whose_folder_is_gone_starts_in_the_nearest_folder_above() {
+        use crate::folder::Refusal;
+        use std::cell::RefCell;
+        #[cfg(windows)]
+        let (deep, there, top) = ("C:\\work\\gone\\deep\\er", "C:\\work", "C:\\");
+        #[cfg(unix)]
+        let (deep, there, top) = ("/work/gone/deep/er", "/work", "/");
+        let asked = RefCell::new(Vec::new());
+        let asked = &asked;
+        let only = |good: &'static str| {
+            move |f: &str| {
+                asked.borrow_mut().push(f.to_owned());
+                if f == good {
+                    Ok(PathBuf::from(f))
+                } else {
+                    Err(Refusal::NotFound)
+                }
+            }
+        };
+        // The folder itself when it is there.
+        assert_eq!(place(deep, &only(deep)), Some(PathBuf::from(deep)));
+        assert_eq!(asked.borrow().len(), 1);
+        // Else each folder above it in turn, and the first that is there.
+        asked.borrow_mut().clear();
+        assert_eq!(place(deep, &only(there)), Some(PathBuf::from(there)));
+        assert_eq!(asked.borrow().len(), 4);
+        assert_eq!(asked.borrow()[0], deep);
+        assert_eq!(asked.borrow()[3], there);
+        // Up to the top of the disk, and no further.
+        asked.borrow_mut().clear();
+        assert_eq!(place(deep, &only(top)), Some(PathBuf::from(top)));
+        asked.borrow_mut().clear();
+        assert_eq!(place(deep, &only("nowhere")), None);
+        assert_eq!(asked.borrow().last().map(String::as_str), Some(top));
+        // Any other refusal ends it at once: nothing above is tried.
+        for refusal in [
+            Refusal::NetworkPath,
+            Refusal::DevicePath,
+            Refusal::NotADirectory,
+            Refusal::NotAbsolute,
+            Refusal::ParentReference,
+            Refusal::ControlCharacters,
+            Refusal::PathTooLong,
+            Refusal::EmptyPath,
+        ] {
+            let calls = RefCell::new(0);
+            let refuse = |_: &str| {
+                *calls.borrow_mut() += 1;
+                Err(refusal)
+            };
+            assert_eq!(place(deep, &refuse), None, "{refusal:?}");
+            assert_eq!(*calls.borrow(), 1, "{refusal:?}");
+        }
+        // A refusal above a folder that is gone gives no tab either.
+        let mixed = |f: &str| {
+            if f == deep {
+                Err(Refusal::NotFound)
+            } else {
+                Err(Refusal::NotADirectory)
+            }
+        };
+        assert_eq!(place(deep, &mixed), None);
+        // A very deep one that is gone: the walk ends.
+        let calls = RefCell::new(0);
+        let never = |_: &str| {
+            *calls.borrow_mut() += 1;
+            Err(Refusal::NotFound)
+        };
+        let long = format!("{top}{}", vec!["a"; 60].join(std::path::MAIN_SEPARATOR_STR));
+        assert_eq!(place(&long, &never), None);
+        assert_eq!(*calls.borrow(), MAX_UP + 1);
+        // With the real checks, in a folder of this test.
+        let root = temp("place");
+        let sub = root.join("was-here").join("deeper");
+        let real = |f: &str| crate::folder::check_folder(f);
+        assert_eq!(place(&sub.to_string_lossy(), &real), Some(root.clone()));
+        std::fs::create_dir_all(&sub).unwrap();
+        assert_eq!(place(&sub.to_string_lossy(), &real), Some(sub.clone()));
+        // A file in the way is not a folder: no tab, as before.
+        let file = root.join("a-file");
+        std::fs::write(&file, b"x").unwrap();
+        assert_eq!(place(&file.to_string_lossy(), &real), None);
+        // The text checks come first, for the folder and all above it.
+        #[cfg(windows)]
+        for bad in [
+            "\\\\server\\share\\gone",
+            "\\\\?\\C:\\gone",
+            "work\\gone",
+            "C:\\a\\..\\b",
+        ] {
+            assert_eq!(place(bad, &real), None, "{bad}");
+        }
+        #[cfg(unix)]
+        for bad in ["//server/share/gone", "/dev/gone", "work/gone", "/a/../b"] {
+            assert_eq!(place(bad, &real), None, "{bad}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -17,6 +17,7 @@ mod edit;
 mod faces;
 mod file_drop;
 mod folder;
+mod folder_mark;
 mod frame;
 #[cfg(test)]
 mod frame_page;
@@ -660,7 +661,7 @@ fn tab_reopen(
         return Err(reopen::GONE.to_owned());
     }
     let tab = kept.claim(index).ok_or(reopen::GONE)?;
-    let folder = folder::check_folder(&tab.folder).map_err(|_| reopen::GONE.to_owned())?;
+    let folder = reopen::place(&tab.folder, &|f| folder::check_folder(f)).ok_or(reopen::GONE)?;
     let shells = pty::shell_infos();
     let shell = tab.shell.filter(|id| shells.iter().any(|s| s.id == id));
     let spawned = sessions
@@ -720,6 +721,18 @@ pub(crate) fn note_sessions(app: &tauri::AppHandle, sessions: &[(u32, String)]) 
         news |= kept.reported(*tab, session);
     }
     if news {
+        keep_tabs(app, None);
+    }
+}
+
+/// The folder that a tab's shell says it is in (`folder_mark.rs`), read by
+/// Rust from the tab's output. It is noted for its tab, and a new one writes
+/// the list again. Never in a smoke run.
+pub(crate) fn note_folder(app: &tauri::AppHandle, tab: u32, folder: &str) {
+    if reopen::off() {
+        return;
+    }
+    if app.state::<reopen::Reopen>().moved(tab, folder) {
         keep_tabs(app, None);
     }
 }

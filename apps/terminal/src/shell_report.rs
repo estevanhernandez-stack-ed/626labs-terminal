@@ -26,10 +26,14 @@
 //! Without PSReadLine, or in a restricted language mode, the init leaves no
 //! marks, so no result is ever sent from that tab.
 //!
+//! A plain tab runs the same init with an empty nonce, which leaves no
+//! marks. There the init does one thing for every tab: before each prompt it
+//! tells the Terminal which folder the shell is in, so the tab can come back
+//! there at the next start (`folder_mark.rs`). The person's own prompt runs
+//! after it, unchanged, and nothing is printed.
+//!
 //! A tab opened while broadcast mode is on has `LABS_ON_AIR=1` (`pty.rs`),
-//! and the init then gives it a prompt with the last folder name only. A
-//! plain tab opened on air runs the same init with an empty nonce, which
-//! leaves no marks.
+//! and the init then gives it a prompt with the last folder name only.
 //!
 //! In that plain tab the init also defines a function `claude`. A session
 //! shows its cards on the Stage only when Claude Code has the Stage's
@@ -77,9 +81,11 @@ pub fn shell_args(nonce: &str) -> Vec<OsString> {
     ]
 }
 
-/// The PowerShell arguments for a plain tab opened on air: the same init
-/// with no nonce, so it sets the short prompt and leaves no marks.
-pub fn on_air_args() -> Vec<OsString> {
+/// The PowerShell arguments for a plain tab: the same init with no nonce,
+/// so it leaves no marks of a command. It tells the shell's folder before
+/// each prompt (`folder_mark.rs`), and in a tab opened on air it sets the
+/// short prompt.
+pub fn plain_args() -> Vec<OsString> {
     shell_args("")
 }
 
@@ -177,8 +183,58 @@ mod tests {
         assert_eq!(script.matches("LABS_ON_AIR").count(), 2);
         // With no nonce there are no marks.
         assert!(script.contains("if(''-and$ExecutionContext"));
-        let args = on_air_args();
+        let args = plain_args();
         assert_eq!(args.len(), 3);
+        assert_eq!(packed(args[2].to_str().unwrap()), script);
+    }
+
+    /// Every plain PowerShell tab tells its folder before each prompt, with
+    /// the sequence that Windows Terminal reads, and prints nothing.
+    #[test]
+    fn a_powershell_tab_tells_its_folder_before_each_prompt() {
+        let script = packed(&init_script(""));
+        let block = packed(
+            r"if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') {
+              $global:__Lab626Here = $function:prompt
+              function global:prompt {
+              $ok = $?
+              try {
+              $at = $ExecutionContext.SessionState.Path.CurrentLocation
+              if ($at.Provider.Name -eq 'FileSystem') { [Console]::Write(('{0}]9;9;{1}{0}\' -f [char]27, $at.ProviderPath)) }
+              } catch { }
+              if (-not $ok) { Microsoft.PowerShell.Utility\Write-Error 'x' -ErrorAction Ignore }
+              & $global:__Lab626Here
+              } }",
+        );
+        assert_eq!(script.matches(&block).count(), 1);
+        // With a nonce too: a tab opened for a recipe is the same here.
+        let recipe = packed(&init_script("00ff00ff00ff00ff00ff00ff00ff00ff"));
+        assert_eq!(recipe.matches(&block).count(), 1);
+        // After the short prompt of a tab opened on air, so it calls that
+        // one, and before the wrapper of a recipe's tab, so the marks of a
+        // command come last.
+        let at = script.find(&block).unwrap();
+        assert!(script.find("functionglobal:prompt{$here=").unwrap() < at);
+        assert!(at < script.find("Prompt=$function:prompt").unwrap());
+        // The one place that writes to the console, and it writes the
+        // sequence only: ESC ] 9 ; 9 ; the folder, ESC and a backslash.
+        assert_eq!(script.matches("[Console]::Write(").count(), 1);
+        assert_eq!(script.matches("]9;9;").count(), 1);
+        // The person's prompt is called once, last, and its text is not
+        // touched.
+        assert_eq!(script.matches("$global:__Lab626Here").count(), 2);
+        assert!(block.ends_with("&$global:__Lab626Here}}"));
+        // The folder is the shell's own: nothing of the environment or of a
+        // file goes into the sequence.
+        assert!(!block.contains("$env:"));
+        assert!(!block.to_lowercase().contains("get-content"));
+        // Three prompts in the file: the short one, this one, the recipe's.
+        assert_eq!(script.matches("functionglobal:prompt{").count(), 3);
+        // The arguments of a plain tab are this script and no other.
+        let args = plain_args();
+        assert_eq!(args.len(), 3);
+        assert_eq!(args[0], "-NoExit");
+        assert_eq!(args[1], "-Command");
         assert_eq!(packed(args[2].to_str().unwrap()), script);
     }
 
