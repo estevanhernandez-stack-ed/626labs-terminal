@@ -659,7 +659,7 @@
   }
 
   // The actions of the window that a shell must not get (keys.js).
-  var TAB_ACTIONS = ["new", "close", "next", "prev", "broadcast", "stage", "window"];
+  var TAB_ACTIONS = ["new", "close", "next", "prev", "broadcast", "stage", "window", "needs"];
 
   // Copies the selected text of a tab. xterm answers the page's own copy
   // event with its selection; the clipboard call is for a web view that
@@ -860,7 +860,49 @@
     else if (which === "broadcast") setBroadcast(!broadcast.on);
     else if (which === "stage") flipStage();
     else if (which === "window") newWindow();
+    else if (which === "needs") goNeeds();
   }
+
+  // ---- The tabs that need the person (needs.js has the rule, needs.rs
+  // the other windows). One key goes to the next such tab; the count in
+  // the title row does the same by a click.
+  var needsBtn = document.getElementById("needs");
+  var needsElsewhere = 0;
+  var needsSent = "";
+  var needsShown = -1;
+
+  // One look every 250 ms, as for the tally: a new way to change a tab's
+  // mark cannot be forgotten here. Rust gets the numbers of the tabs only
+  // when they change, and answers with the count of the other windows.
+  var NEEDS_LOOK_MS = 250;
+  function needsLook() {
+    var said = window.Needs.lists(tabs, active);
+    var key = JSON.stringify(said);
+    if (key !== needsSent) {
+      needsSent = key;
+      invoke("tab_needs", said).then(needsCame, function () {});
+    }
+    var n = window.Needs.count(tabs, active) + needsElsewhere;
+    if (n === needsShown) return;
+    needsShown = n;
+    needsBtn.hidden = n === 0;
+    if (n > 0) needsBtn.textContent = window.Needs.words(n);
+  }
+  function needsCame(n) {
+    needsElsewhere = window.Needs.sent(n);
+    needsLook();
+  }
+  setInterval(needsLook, NEEDS_LOOK_MS);
+
+  // To the next tab that needs the person: in this window first, then in
+  // the window that the person used before this one (Rust brings it
+  // forward and sends "needs-go" there). With no such tab nothing happens.
+  function goNeeds() {
+    var tab = window.Needs.next(tabs, active);
+    if (tab) activate(tab);
+    else invoke("needs_next").catch(function () {});
+  }
+  needsBtn.addEventListener("click", goNeeds);
 
   // ---- A tab moves to a new window. Its shell goes on. Rust keeps what the
   // shell makes on the way and has the rules (windows.rs); the screen and
@@ -1863,6 +1905,13 @@
   // Files over this window, and files dropped on it. Rust holds their
   // paths (file_drop.rs) and types them into the tab in front; the page
   // says which tab that is, and gets no path.
+  on("needs-elsewhere", function (event) {
+    needsCame(event.payload);
+  });
+  on("needs-go", function () {
+    var tab = window.Needs.next(tabs, active);
+    if (tab) activate(tab);
+  });
   on("files-over", function (event) {
     document.body.classList.toggle("files-over", event.payload === true);
   });
@@ -2194,6 +2243,7 @@
   var platformReady = window.Keys.ready.then(function () {
     if (window.Keys.isMac()) {
       document.getElementById("new-tab").title = "New tab (" + window.Keys.hint("new") + ")";
+      needsBtn.title = "Go to the next tab that needs you (" + window.Keys.hint("needs") + ")";
     }
     return macCellFace();
   });

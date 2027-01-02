@@ -22,6 +22,8 @@
         <select id="shell-pick" class="shell-pick" title="Shell for new tabs" aria-label="Shell for new tabs"></select>
         <button type="button" class="new-tab open-doc" id="open-doc" title="Open a Markdown file beside this tab" aria-label="Open a Markdown file">MD</button>
         <button type="button" class="new-tab closed-tabs" id="closed-tabs" title="Closed Claude tabs" aria-expanded="false" aria-controls="closed-panel" hidden></button>
+        <!-- main.js shows this while a tab needs the person (needs.js). -->
+        <button type="button" class="new-tab needs" id="needs" title="Go to the next tab that needs you (Ctrl+Shift+A)" hidden></button>
         <div class="closed-panel" id="closed-panel" hidden>
           <p class="closed-head">Closed Claude tabs</p>
           <ul class="closed-list" id="closed-list"></ul>
@@ -45,6 +47,7 @@
     <script src="vendor/addon-image.js"></script>
     <script src="vendor/addon-webgl.js"></script>
     <script src="keys.js"></script>
+    <script src="needs.js"></script>
     <script src="tabmenu.js"></script>
     <script src="link.js"></script>
     <script src="frame.js"></script>

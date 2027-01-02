@@ -34,6 +34,7 @@ mod mdv;
 mod menu;
 #[cfg(test)]
 mod move_page;
+mod needs;
 #[cfg(any(target_os = "macos", test))]
 mod opened;
 mod paste;
@@ -803,6 +804,64 @@ fn tab_attention(
     next
 }
 
+/// Tells each open window how many tabs need the person in the others.
+fn tell_needs(app: &tauri::AppHandle, open: &[String]) {
+    let needs = app.state::<needs::Needs>();
+    for label in open {
+        let n = needs.elsewhere(label, open);
+        let _ = windows::emit_window(app, label, needs::ELSEWHERE, n);
+    }
+}
+
+/// The tabs of this window that need the person (`needs.rs`), as the page
+/// counts them. Only numbers of the window's own tabs are kept. Answers
+/// with the count of such tabs in the other windows, and tells the other
+/// windows when this window's tabs changed.
+#[tauri::command]
+fn tab_needs(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    needs: State<'_, needs::Needs>,
+    asks: Vec<u32>,
+    done: Vec<u32>,
+) -> usize {
+    let label = window.label();
+    if !windows::is_ours(label) {
+        return 0;
+    }
+    let open = windows::open(&app);
+    let held = app.state::<windows::Windows>();
+    let owns = |tab: u32| held.of(tab, &open).as_deref() == Some(label);
+    if needs.report(label, &asks, &done, owns) {
+        tell_needs(&app, &open);
+    }
+    needs.elsewhere(label, &open)
+}
+
+/// The person's key found no tab in this window: the window that the
+/// person used before this one, with a tab that needs them, comes forward
+/// (`front::bring`, so on air it only asks for attention) and goes to that
+/// tab. False with no such window.
+#[tauri::command]
+fn needs_next(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    needs: State<'_, needs::Needs>,
+) -> bool {
+    let open = windows::open(&app);
+    let order = app.state::<windows::Windows>().order(&open);
+    let Some((to, tab)) = needs.next(window.label(), &order) else {
+        return false;
+    };
+    // The tab moved to another window since the report: the next report
+    // puts it right.
+    if windows::of(&app, tab).as_deref() != Some(to.as_str()) {
+        return false;
+    }
+    front::bring(&app, Some(tab), false);
+    windows::emit_window(&app, &to, needs::GO, ())
+}
+
 /// The last tab closed. A tab with unsaved text asks before it closes, so
 /// nothing is unsaved here.
 #[tauri::command]
@@ -1245,6 +1304,7 @@ fn main() {
         .manage(place::Kept::default())
         .manage(reopen::at_start())
         .manage(file_drop::Drops::default())
+        .manage(needs::Needs::default())
         .manage(stage_inbox::Inbox::default())
         .manage(if connected::here() {
             resume::Resumes::open()
@@ -1363,6 +1423,8 @@ fn main() {
             tab_forget,
             drop_type,
             tab_attention,
+            tab_needs,
+            needs_next,
             tab_progress,
             close_window,
             close_seen,
@@ -1414,6 +1476,9 @@ fn main() {
                     .frame()
                     .gone(window.label());
                 app.state::<file_drop::Drops>().gone(window.label());
+                if app.state::<needs::Needs>().gone(window.label()) {
+                    tell_needs(app, &windows::open(app));
+                }
             }
             _ => {}
         })

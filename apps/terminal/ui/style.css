@@ -140,6 +140,9 @@ html.frame-large .g-max::before { content: ""; position: absolute; left: 2px; to
 .g-close::before { transform: rotate(45deg); }
 .g-close::after { transform: rotate(-45deg); }
 .closed-tabs { width: auto; padding: 0 0.5rem; }
+/* The count of tabs that need the person. The dot is the one of a tab that asks. */
+.needs { width: auto; padding: 0 0.5rem; color: var(--fg-1); font-weight: 600; white-space: nowrap; }
+.needs::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 0.4rem; border-radius: 50%; background: var(--magenta); vertical-align: middle; }
 .open-doc { width: auto; padding: 0 0.45rem; font-size: 0.68rem; font-weight: 600; letter-spacing: 0.06em; }
 .closed-panel { position: absolute; top: 100%; left: 8px; z-index: 20; min-width: 300px; max-width: min(460px, 90vw); max-height: 60vh; overflow: auto; margin-top: 4px; padding: 0.5rem; background: var(--bg-1); border: 1px solid var(--border-1); border-radius: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); font-family: var(--font-display); }
 .closed-panel[hidden] { display: none; }

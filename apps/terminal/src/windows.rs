@@ -687,6 +687,22 @@ impl Windows {
         })
     }
 
+    /// The `open` windows whose pages listen, the one that the person used
+    /// last first, then the others as `open` has them. For the key that
+    /// goes to the next tab that needs the person (`needs.rs`).
+    pub fn order(&self, open: &[String]) -> Vec<String> {
+        self.with(|i| {
+            let can = |l: &str| open.iter().any(|o| o == l) && i.ready.contains(l);
+            let mut out: Vec<String> = i.recent.iter().filter(|l| can(l)).cloned().collect();
+            for label in open {
+                if can(label) && !out.contains(label) {
+                    out.push(label.clone());
+                }
+            }
+            out
+        })
+    }
+
     /// The window that owns a tab. A closed window owns none (`gone`).
     #[cfg(test)]
     pub fn owner(&self, tab: u32) -> Option<String> {
@@ -1635,9 +1651,41 @@ mod tests {
             assert!(!src.contains("TAURI__.event"), "{name}");
         }
         // The events that the page hears. Two of them are for files over
-        // the window and files dropped on it (`file_drop.rs`).
-        assert_eq!(page.matches("on(\"").count(), 12);
+        // the window and files dropped on it (`file_drop.rs`), and two for
+        // the tabs that need the person (`needs.rs`).
+        assert_eq!(page.matches("on(\"").count(), 14);
         assert_eq!(page.matches("listen(\"").count(), 4);
+    }
+
+    /// The order for the key that goes to the next tab that needs the
+    /// person: the window used last first, and only windows that listen.
+    #[test]
+    fn the_windows_in_the_order_of_their_use() {
+        let held = Windows::default();
+        let open: Vec<String> = ["main", "side-1", "side-2", "side-3"]
+            .iter()
+            .map(|l| (*l).to_owned())
+            .collect();
+        // No page listens yet.
+        assert!(held.order(&open).is_empty());
+        for label in ["main", "side-1", "side-2"] {
+            held.ready(label);
+        }
+        // None was used: as the list has them.
+        assert_eq!(held.order(&open), ["main", "side-1", "side-2"]);
+        held.used("side-2");
+        assert_eq!(held.order(&open), ["side-2", "main", "side-1"]);
+        held.used("main");
+        held.used("side-3");
+        // side-3 was used but its page does not listen.
+        assert_eq!(held.order(&open), ["main", "side-2", "side-1"]);
+        held.ready("side-3");
+        assert_eq!(held.order(&open), ["side-3", "main", "side-2", "side-1"]);
+        // A window that is not open, and one that went.
+        assert_eq!(held.order(&open[..2]), ["main", "side-1"]);
+        held.gone("main");
+        assert_eq!(held.order(&open), ["side-3", "side-2", "side-1"]);
+        assert!(held.order(&[]).is_empty());
     }
 
     /// The person's key for one more window, and what the smoke run walks.
@@ -1782,7 +1830,20 @@ mod tests {
             );
         }
         assert_eq!(main.matches("emit_front(").count(), 0);
-        assert_eq!(main.matches("emit_window(").count(), 3);
+        // Each window's count of the tabs that need the person in the other
+        // windows, and the key that goes on to one of them (`needs.rs`):
+        // each to one window by its label.
+        assert_eq!(
+            main.matches("windows::emit_window(app,label,needs::ELSEWHERE,n);")
+                .count(),
+            1
+        );
+        assert_eq!(
+            main.matches("windows::emit_window(&app,&to,needs::GO,())")
+                .count(),
+            1
+        );
+        assert_eq!(main.matches("emit_window(").count(), 5);
         // The ask about unsaved text: to the window that is closing.
         assert_eq!(
             main.matches("app.emit_to(window.label(),\"close-asked\",());")
@@ -1796,7 +1857,7 @@ mod tests {
     fn a_window_ends_its_own_tabs_and_no_others() {
         let main = code(include_str!("main.rs"));
         assert!(main.contains(
-            "tauri::WindowEvent::Destroyed=>{place::gone(window);letapp=window.app_handle();lettabs=app.state::<windows::Windows>().gone(window.label());fortabintabs{end_tab(app,&app.state::<Sessions>(),&app.state::<approval::Approvals>(),tab,);}app.state::<edit::Closings>().gone(window.label());app.state::<stage_inbox::Inbox>().frame().gone(window.label());app.state::<file_drop::Drops>().gone(window.label());}"
+            "tauri::WindowEvent::Destroyed=>{place::gone(window);letapp=window.app_handle();lettabs=app.state::<windows::Windows>().gone(window.label());fortabintabs{end_tab(app,&app.state::<Sessions>(),&app.state::<approval::Approvals>(),tab,);}app.state::<edit::Closings>().gone(window.label());app.state::<stage_inbox::Inbox>().frame().gone(window.label());app.state::<file_drop::Drops>().gone(window.label());ifapp.state::<needs::Needs>().gone(window.label()){tell_needs(app,&windows::open(app));}}"
         ));
         // Every shell ends only when the app does.
         assert_eq!(main.matches("kill_all()").count(), 1);
