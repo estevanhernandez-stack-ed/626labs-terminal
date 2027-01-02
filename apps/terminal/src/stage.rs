@@ -11,10 +11,15 @@
 //! installed one, a build from source) has its own file, and one copy never
 //! points the other's tabs at itself. A person gives the file to Claude Code
 //! by hand (`claude --settings $env:LABS_STAGE_SETTINGS`); no code starts
-//! `claude`. In a plain PowerShell tab opened on air the person can type
-//! `claude` alone: the tab's init adds the flag and the file to the command
-//! line that the person starts (`shell_report.ps1`), also with `--continue`
-//! and `--resume`.
+//! `claude`. In a plain PowerShell tab, on air or off air, the person can
+//! type `claude` alone: the tab's init adds the flag and the file to the
+//! command line that the person starts (`shell_report.ps1`), also with
+//! `--continue` and `--resume`.
+//!
+//! The file names eight events. Five are the Stage's. Three more
+//! (`UserPromptSubmit`, `PermissionRequest`, `Notification`) only tell the
+//! tab's state (`tab_state.rs`). Each hook is `async`: it cannot hold up or
+//! decide anything in Claude Code.
 
 use crate::broadcast::stage_dir;
 use serde::Serialize;
@@ -97,6 +102,9 @@ struct Hooks<'a> {
     post_tool_use: [Group<'a>; 1],
     post_tool_use_failure: [Group<'a>; 1],
     stop: [Group<'a>; 1],
+    user_prompt_submit: [Group<'a>; 1],
+    permission_request: [Group<'a>; 1],
+    notification: [Group<'a>; 1],
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -130,6 +138,9 @@ pub fn settings_json(exe: &str) -> serde_json::Result<Vec<u8>> {
             post_tool_use: group,
             post_tool_use_failure: group,
             stop: group,
+            user_prompt_submit: group,
+            permission_request: group,
+            notification: group,
         },
     })
 }
@@ -252,7 +263,7 @@ mod tests {
     }
 
     #[test]
-    fn the_settings_are_exactly_five_exec_form_hooks() {
+    fn the_settings_are_exactly_eight_exec_form_hooks() {
         let exe = r"C:\Users\example\App Data\terminal.exe";
         let group = concat!(
             r#"[{"hooks":[{"type":"command","#,
@@ -262,12 +273,17 @@ mod tests {
         let want = format!(
             concat!(
                 r#"{{"hooks":{{"MessageDisplay":{g},"PreToolUse":{g},"PostToolUse":{g},"#,
-                r#""PostToolUseFailure":{g},"Stop":{g}}}}}"#
+                r#""PostToolUseFailure":{g},"Stop":{g},"UserPromptSubmit":{g},"#,
+                r#""PermissionRequest":{g},"Notification":{g}}}}}"#
             ),
             g = group
         );
         let got = String::from_utf8(settings_json(exe).unwrap()).unwrap();
         assert_eq!(got, want);
+        // Every hook runs beside Claude Code and can decide nothing in it.
+        assert_eq!(got.matches(r#""async":true"#).count(), 8);
+        assert_eq!(got.matches(r#""type":"command""#).count(), 8);
+        assert!(!got.contains("matcher") && !got.contains("timeout"));
     }
 
     #[test]

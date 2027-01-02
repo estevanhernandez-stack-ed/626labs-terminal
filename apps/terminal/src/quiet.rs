@@ -97,8 +97,9 @@ fn a_file_for_a_tab_behind_waits_for_the_person() {
     assert!(js.contains(
         "if(t.working===true&&tab.mark!==null&&!tab.heldDoc)attention(tab,\"working\");"
     ));
-    // And a bell is not held back by a mark that only says "opened".
-    assert!(js.contains("if(signal===\"bell\"&&mark&&mark.what===\"opened\")mark=null;"));
+    // And a bell is not held back by a mark that only says "opened". Nor is
+    // the word of a session's own hook (`tab_state.rs`).
+    assert!(js.contains("if(signal!==\"working\"&&mark&&mark.what===\"opened\")mark=null;"));
 }
 
 /// A request that ended or ran no longer asks.

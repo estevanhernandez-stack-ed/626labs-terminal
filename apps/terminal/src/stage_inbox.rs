@@ -203,8 +203,9 @@ fn still_written(path: &Path, found: &std::fs::Metadata, now: SystemTime) -> boo
 
 /// The files of one pass: at most [`PER_PASS`], the oldest first by the time
 /// in the name, then by name. A name of another shape comes last. A folder is
-/// not a file and stays.
-fn waiting(inbox: &Path, now: SystemTime) -> std::io::Result<Vec<PathBuf>> {
+/// not a file and stays. The reader of the tab states uses it too
+/// (`tab_state_inbox.rs`).
+pub(crate) fn waiting(inbox: &Path, now: SystemTime) -> std::io::Result<Vec<PathBuf>> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(inbox)? {
         let entry = entry?;
@@ -261,7 +262,7 @@ fn remove(path: &Path) -> std::io::Result<()> {
 
 /// Reads a file and deletes it, whatever it holds. A file that cannot be
 /// deleted gives no bytes, so it can never give two cards.
-fn take(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+pub(crate) fn take(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     let bytes = read_whole(path);
     remove(path)?;
     Ok(bytes)
@@ -306,9 +307,13 @@ pub fn pass(
 /// another moment. Folders stay. Nothing is made, and a linked folder on the
 /// way is not followed.
 pub fn clear(profile: Option<&Path>) {
-    let Some(inbox) = profile.and_then(|p| stage_dir::find(p, &INBOX)) else {
-        return;
-    };
+    if let Some(inbox) = profile.and_then(|p| stage_dir::find(p, &INBOX)) {
+        empty(&inbox);
+    }
+}
+
+/// Deletes every file of `inbox` and reads none. Folders stay.
+pub(crate) fn empty(inbox: &Path) {
     let Ok(entries) = std::fs::read_dir(inbox) else {
         say();
         return;
