@@ -289,7 +289,7 @@ pub fn within(path: &Path, root: &Path) -> bool {
 /// and never follows a link, and what was opened must be a regular file: the
 /// path could have changed after it was looked at.
 #[cfg(unix)]
-fn open_file(path: &Path) -> Result<std::fs::File, Refusal> {
+pub(crate) fn open_file(path: &Path) -> Result<std::fs::File, Refusal> {
     use std::os::unix::fs::OpenOptionsExt;
     let not_found = Refusal::Path(folder::Refusal::NotFound);
     let file = std::fs::OpenOptions::new()

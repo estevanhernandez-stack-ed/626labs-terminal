@@ -14,6 +14,10 @@
 // A copy (Ctrl+C on a selection, the Copy bar, a diagram's two buttons)
 // puts clean text on the clipboard through clip.js; the Markdown source
 // comes from Rust (`doc_source`), which checks the path again.
+//
+// The panel has a second view, Changes: what is not committed in the tab's
+// folder (changes.js). It shows in the place of the text, and the buttons
+// that belong to a file are away while it shows.
 (function () {
   "use strict";
 
@@ -100,14 +104,15 @@
 
   function drawHead(doc) {
     var view = doc.view;
-    doc.name.textContent = view ? view.name : "Markdown";
+    doc.name.textContent = doc.changing ? "Changes" : view ? view.name : "Markdown";
     // pathShown is the path, masked while broadcast mode is on.
-    doc.name.title = view ? view.pathShown : "";
+    doc.name.title = view && !doc.changing ? view.pathShown : "";
     // The Copy and Quote buttons work on the formatted text. The editor
-    // shows the source in its place.
-    doc.copyBtn.disabled = !view || doc.editing;
-    doc.quoteBtn.disabled = !view || doc.editing;
-    doc.editBtn.disabled = !view;
+    // shows the source in its place, and the Changes view no file.
+    doc.copyBtn.disabled = !view || doc.editing || doc.changing;
+    doc.quoteBtn.disabled = !view || doc.editing || doc.changing;
+    doc.editBtn.disabled = !view || doc.changing;
+    doc.changesBtn.setAttribute("aria-pressed", doc.changing ? "true" : "false");
     doc.editBtn.setAttribute("aria-pressed", doc.editing ? "true" : "false");
     doc.back.disabled = doc.index <= 0;
     doc.forward.disabled = doc.index >= doc.history.length - 1;
@@ -204,9 +209,11 @@
     if (doc.index >= 0) doc.history[doc.index].scroll = doc.body.scrollTop;
   }
 
-  // A new file: what was ahead in the history is dropped.
+  // A new file: what was ahead in the history is dropped. A file takes the
+  // panel from the Changes view.
   function arrive(tab, view) {
     var doc = tab.doc;
+    setChanges(tab, false);
     if (doc.view && doc.view.path === view.path) {
       draw(doc, view, 0, true);
     } else {
@@ -234,6 +241,32 @@
 
   function unsaved(tab) {
     return !!tab.doc && tab.doc.edit.unsaved();
+  }
+
+  // The panel's second view: the changes in the tab's folder, in the place
+  // of the Markdown text.
+  function setChanges(tab, on) {
+    var doc = tab.doc;
+    if (doc.changing === on) return;
+    doc.changing = on;
+    doc.el.classList.toggle("changes", on);
+    if (on) {
+      closeWeb(doc);
+      hideList(doc);
+      hideCopy(doc);
+      setStatus(doc, "");
+      doc.changes.show();
+    } else doc.changes.hide();
+    drawHead(doc);
+  }
+
+  // Shows the Changes view. Unsaved text in the editor asks first.
+  function showChanges(tab) {
+    leave(tab, function () {
+      setChanges(tab, true);
+      setShown(tab, true);
+      tab.doc.changes.focus();
+    });
   }
 
   function open(tab, path, base) {
@@ -570,6 +603,8 @@
 
   function go(tab, delta) {
     var doc = tab.doc;
+    // The Changes view has no history.
+    if (doc.changing) return;
     var to = doc.index + delta;
     if (to < 0 || to >= doc.history.length) return;
     leave(tab, function () {
@@ -654,8 +689,15 @@
     var editBtn = button("doc-edit-on", "Edit this file's text", "Edit");
     editBtn.setAttribute("aria-pressed", "false");
     editBtn.disabled = true;
+    var changesBtn = button(
+      "doc-changes-on",
+      "What is not committed in this tab's folder (" + window.Keys.hint("changes") + ")",
+      "Changes"
+    );
+    changesBtn.setAttribute("aria-pressed", "false");
     head.appendChild(dot);
     head.appendChild(name);
+    head.appendChild(changesBtn);
     head.appendChild(editBtn);
     head.appendChild(quoteBtn);
     head.appendChild(copyBtn);
@@ -712,6 +754,12 @@
     body.appendChild(second);
     second.addEventListener("click", function () {
       showList(tab);
+    });
+    var third = el("button", "doc-open-file", "Changes in this folder");
+    third.type = "button";
+    body.appendChild(third);
+    third.addEventListener("click", function () {
+      showChanges(tab);
     });
     // The confirm for a web address. Its words are fixed; the host and the
     // address are set as text when a link is clicked.
@@ -788,6 +836,14 @@
       },
     });
     panel.insertBefore(edit.el, quotes.el);
+    // The Changes view: made by changes.js. Rust runs git and reads it.
+    var changes = window.DocChanges.make(tab, {
+      invoke: hooks.invoke,
+      shown: function () {
+        return doc.shown && doc.changing;
+      },
+    });
+    panel.insertBefore(changes.el, quotes.el);
     tab.pane.appendChild(divider);
     tab.pane.appendChild(panel);
 
@@ -826,6 +882,9 @@
       editBtn: editBtn,
       edit: edit,
       editing: false,
+      changes: changes,
+      changesBtn: changesBtn,
+      changing: false,
       copyBar: copyBar,
       copyFormatted: copyFormattedBtn,
       copySource: copySourceBtn,
@@ -881,6 +940,15 @@
     });
     copySourceBtn.addEventListener("click", function () {
       copySource(tab);
+    });
+    // Changes is a switch too: on, the changes show; off, the file is back.
+    changesBtn.addEventListener("click", function () {
+      if (!doc.changing) {
+        showChanges(tab);
+        return;
+      }
+      setChanges(tab, false);
+      doc.body.focus();
     });
     // Edit is a switch: on, the box shows; off, the formatted text is back
     // (after the ask, when there is unsaved text).
@@ -1007,16 +1075,20 @@
     hooks = h;
     width = readWidth();
     applyWidth();
-    // Before xterm sees the key: the panel's key (keys.js) never reaches
-    // the shell.
+    // Before xterm sees the key: the panel's two keys (keys.js) never reach
+    // the shell. The key of the Changes view shows that view, and hides the
+    // panel when that view is on show.
     document.addEventListener(
       "keydown",
       function (e) {
-        if (window.Keys.of(e) !== "panel") return;
+        var what = window.Keys.of(e);
+        if (what !== "panel" && what !== "changes") return;
         e.preventDefault();
         e.stopPropagation();
         var tab = hooks.active();
-        if (tab) toggle(tab);
+        if (!tab) return;
+        if (what === "panel" || (tab.doc.shown && tab.doc.changing)) toggle(tab);
+        else showChanges(tab);
       },
       true
     );
@@ -1030,6 +1102,7 @@
       true
     );
     setInterval(check, CHECK_MS);
+    window.DocChanges.init(hooks.active);
   }
 
   window.DocPanel = {
@@ -1051,6 +1124,7 @@
       // An open confirm changes at once, not when the file is read again.
       if (tab.doc) paintWeb(tab.doc);
       if (tab.doc && tab.doc.view && !tab.doc.editing) reload(tab);
+      if (tab.doc) tab.doc.changes.again();
     },
   };
 })();

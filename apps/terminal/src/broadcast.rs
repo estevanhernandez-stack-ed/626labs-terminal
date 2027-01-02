@@ -336,6 +336,40 @@ impl Broadcast {
         }
         loaded
     }
+
+    /// The list of the Changes view as it shows with the mode on: the
+    /// repository's name, the branch and each file's path masked. The path
+    /// that goes back to Rust stays as it is, and is never drawn.
+    pub fn changes(&self, mut list: crate::changes::Listing) -> crate::changes::Listing {
+        if self.is_on() {
+            let aliases = self.aliases();
+            list.repo = mask::mask_text(&list.repo, &aliases);
+            list.branch = list.branch.map(|b| mask::mask_text(&b, &aliases));
+            for file in &mut list.files {
+                file.shown = mask::mask_text(&file.shown, &aliases);
+                file.orig_shown = file
+                    .orig_shown
+                    .take()
+                    .map(|o| mask::mask_text(&o, &aliases));
+            }
+        }
+        list
+    }
+
+    /// One file's diff as it shows with the mode on: every line masked, and
+    /// the line above each hunk, which can hold a line of the file.
+    pub fn diff(&self, mut diff: crate::changes::Diff) -> crate::changes::Diff {
+        if self.is_on() {
+            let aliases = self.aliases();
+            for hunk in &mut diff.hunks {
+                hunk.head = mask::mask_text(&hunk.head, &aliases);
+                for line in &mut hunk.lines {
+                    line.text = mask::mask_text(&line.text, &aliases);
+                }
+            }
+        }
+        diff
+    }
 }
 
 /// The filter the pump runs. A trait so a test can make one fail.

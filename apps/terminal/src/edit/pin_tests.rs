@@ -68,7 +68,7 @@ fn one_place_writes_a_file_and_it_checks_first() {
     // The two names are its import and that one call, so the Windows part
     // has no `OpenOptions`.
     assert!(doc_rs.contains(
-        "#[cfg(unix)]fnopen_file(path:&Path)->Result<std::fs::File,Refusal>{usestd::os::unix::fs::OpenOptionsExt;"
+        "#[cfg(unix)]pub(crate)fnopen_file(path:&Path)->Result<std::fs::File,Refusal>{usestd::os::unix::fs::OpenOptionsExt;"
     ));
     assert!(doc_rs.contains(
         "letfile=std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK|libc::O_NOFOLLOW|libc::O_NOCTTY).open(path)"
@@ -190,7 +190,8 @@ fn the_window_holds_the_text_and_rust_does_the_rest() {
         "functionleave(tab,then,stay){vardoc=tab.doc;if(!doc.edit.active()){then();return;}setShown(tab,true);doc.edit.leave(then,stay);}"
     ));
     assert!(doc.contains("functionunsaved(tab){return!!tab.doc&&tab.doc.edit.unsaved();}"));
-    assert_eq!(doc.matches("leave(tab,function(){").count(), 3);
+    // The fourth is the Changes view, which takes the place of the text.
+    assert_eq!(doc.matches("leave(tab,function(){").count(), 4);
     assert!(doc.contains(
         "functionopen(tab,path,base){leave(tab,function(){ask(tab,\"doc_open\",{path:String(path),base:base||null},function(view){arrive(tab,view);});});}"
     ));
@@ -202,7 +203,7 @@ fn the_window_holds_the_text_and_rust_does_the_rest() {
     ));
     assert!(doc.contains("changed:function(on){dot.hidden=!on;hooks.unsaved(tab,on);},"));
     assert!(doc.contains(
-        "doc.copyBtn.disabled=!view||doc.editing;doc.quoteBtn.disabled=!view||doc.editing;doc.editBtn.disabled=!view;"
+        "doc.copyBtn.disabled=!view||doc.editing||doc.changing;doc.quoteBtn.disabled=!view||doc.editing||doc.changing;doc.editBtn.disabled=!view||doc.changing;"
     ));
     assert!(doc.contains("panel.appendChild(quotes.el);"));
     assert!(doc.contains("panel.insertBefore(edit.el,quotes.el);"));

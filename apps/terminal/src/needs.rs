@@ -328,7 +328,7 @@ mod tests {
         assert!(keys.contains("needs:\"Ctrl+Shift+A\","));
         assert!(keys.contains("needs:\"Cmd+Shift+A\","));
         assert!(keys.contains(
-            "if(k===\"s\"&&!e.shiftKey)return\"save\";if(k===\"a\"&&e.shiftKey)return\"needs\";}}"
+            "if(k===\"s\"&&!e.shiftKey)return\"save\";if(k===\"a\"&&e.shiftKey)return\"needs\";"
         ));
         assert!(keys.contains("if(k===\"s\")return\"stage\";if(k===\"a\")return\"needs\";"));
         assert_eq!(keys.matches("return\"needs\";").count(), 2);
