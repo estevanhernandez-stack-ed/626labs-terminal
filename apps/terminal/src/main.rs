@@ -12,6 +12,7 @@ mod browse;
 mod capture_pin;
 mod changes;
 mod connected;
+mod desk;
 mod display;
 mod dll;
 mod doc;
@@ -926,6 +927,78 @@ fn tab_needs(
     needs.elsewhere(label, &open)
 }
 
+/// Tells each open window that some window's tabs changed (`desk.rs`), so
+/// that an open desk reads the list again. The event holds nothing.
+fn tell_desk(app: &tauri::AppHandle) {
+    for label in windows::open(app) {
+        let _ = windows::emit_window(app, &label, desk::CHANGED, ());
+    }
+}
+
+/// The tabs of this window as cards, for the desk of every window
+/// (`desk.rs`). A card that does not fit is dropped, and so is a card for
+/// a tab of another window. A card holds no text of a session.
+#[tauri::command]
+fn desk_report(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    desk: State<'_, desk::Desk>,
+    cards: Vec<desk::Card>,
+) {
+    let label = window.label();
+    if !windows::is_ours(label) {
+        return;
+    }
+    let open = windows::open(&app);
+    let held = app.state::<windows::Windows>();
+    let owns = |tab: u32| held.of(tab, &open).as_deref() == Some(label);
+    if desk.report(label, cards, owns) {
+        tell_desk(&app);
+    }
+}
+
+/// The cards of every open window, this window's first and the others as
+/// the person used them last (`desk.rs`). With broadcast mode on there is
+/// no desk: the answer is a sentence, and no card.
+#[tauri::command]
+fn desk_list(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    desk: State<'_, desk::Desk>,
+    mode: State<'_, broadcast::Broadcast>,
+) -> Result<Vec<desk::Row>, String> {
+    if mode.is_on() {
+        return Err(desk::ON_AIR.to_owned());
+    }
+    let open = windows::open(&app);
+    let order = app.state::<windows::Windows>().order(&open);
+    Ok(desk.list(window.label(), &order))
+}
+
+/// A click on a card of another window: that window comes forward
+/// (`front::bring`) and goes to the tab. Only for a tab that has a card in
+/// the window that holds it now, and never with broadcast mode on. False
+/// when nothing was done.
+#[tauri::command]
+fn desk_go(
+    app: tauri::AppHandle,
+    desk: State<'_, desk::Desk>,
+    mode: State<'_, broadcast::Broadcast>,
+    tab: u32,
+) -> bool {
+    if mode.is_on() {
+        return false;
+    }
+    let Some(to) = windows::of(&app, tab) else {
+        return false;
+    };
+    if !desk.has(&to, tab) {
+        return false;
+    }
+    front::bring(&app, Some(tab), false);
+    windows::emit_window(&app, &to, desk::GO, tab)
+}
+
 /// The person's key found no tab in this window: the window that the
 /// person used before this one, with a tab that needs them, comes forward
 /// (`front::bring`, so on air it only asks for attention) and goes to that
@@ -1402,6 +1475,7 @@ fn main() {
         .manage(reopen::at_start())
         .manage(file_drop::Drops::default())
         .manage(needs::Needs::default())
+        .manage(desk::Desk::default())
         .manage(stage_inbox::Inbox::default())
         .manage(if connected::here() {
             resume::Resumes::open()
@@ -1530,6 +1604,9 @@ fn main() {
             tab_needs,
             needs_next,
             tab_progress,
+            desk_report,
+            desk_list,
+            desk_go,
             close_window,
             close_seen,
             close_decided,
@@ -1582,6 +1659,9 @@ fn main() {
                 app.state::<file_drop::Drops>().gone(window.label());
                 if app.state::<needs::Needs>().gone(window.label()) {
                     tell_needs(app, &windows::open(app));
+                }
+                if app.state::<desk::Desk>().gone(window.label()) {
+                    tell_desk(app);
                 }
             }
             _ => {}

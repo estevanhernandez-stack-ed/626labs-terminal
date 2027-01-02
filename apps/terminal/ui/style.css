@@ -684,3 +684,35 @@ html.frame-large .g-max::before { content: ""; position: absolute; left: 2px; to
 .md .diagram-note { margin: 0.25rem 0; font-size: 0.8rem; color: var(--magenta); }
 .md pre.diagram-detail { margin: 0.25rem 0 0.75rem; font-family: var(--font-mono); font-size: 0.75rem; color: var(--fg-3); white-space: pre-wrap; }
 .diagram-scratch { position: fixed; left: -20000px; top: 0; width: 1200px; visibility: hidden; pointer-events: none; }
+
+/* The desk: every tab of every window on one view (desk.js, desk.rs). It
+   lies over the tabs' panes, below the title row; main.js sets its top. A
+   card says its state in words and in colour, and holds no text of a
+   session. */
+.desk { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; display: flex; flex-direction: column; background: var(--bg-0); color: var(--fg-1); font-family: var(--font-display); }
+.desk[hidden] { display: none; }
+.desk-bar { flex: 0 0 auto; display: flex; align-items: center; gap: 0.75rem; padding: 0.5rem 0.9rem; border-bottom: 1px solid var(--border-1); }
+.desk-title { font-size: 0.9rem; font-weight: 700; letter-spacing: 0.04em; }
+.desk-sum { flex: 1 1 auto; min-width: 0; font-size: 0.78rem; color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.desk-btn { flex: 0 0 auto; height: 24px; padding: 0 0.6rem; border: 1px solid var(--border-1); background: var(--bg-1); color: var(--fg-1); border-radius: 4px; font-family: inherit; font-size: 0.74rem; cursor: pointer; }
+.desk-btn:hover, .desk-btn:focus-visible { border-color: var(--cyan); outline: none; }
+.desk-rows { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0.4rem 0.9rem 1rem; }
+.desk-window-name { margin: 0.8rem 0 0.45rem; font-family: var(--font-mono); font-size: 0.66rem; font-weight: 400; letter-spacing: 0.12em; text-transform: uppercase; color: var(--fg-3); }
+.desk-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 0.6rem; }
+.desk-card { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 0.2rem; min-width: 0; padding: 0.6rem 0.7rem 0.75rem; border: 1px solid var(--border-1); border-left: 3px solid var(--border-2); background: var(--bg-1); color: var(--fg-1); border-radius: 6px; font-family: inherit; text-align: left; cursor: pointer; overflow: hidden; }
+.desk-card:hover, .desk-card:focus-visible { border-color: var(--cyan); outline: none; box-shadow: 0 0 0 1px rgba(23, 212, 250, 0.35), 0 0 18px rgba(23, 212, 250, 0.25); }
+.desk-card > span:not(.desk-meter) { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.desk-name { font-size: 0.9rem; font-weight: 700; }
+.desk-state { font-size: 0.76rem; color: var(--fg-3); }
+.desk-folder, .desk-git, .desk-context { font-family: var(--font-mono); font-size: 0.68rem; color: var(--fg-3); }
+.desk-card.asks { border-left-color: var(--magenta); }
+.desk-card.asks .desk-state { color: var(--magenta); font-weight: 700; }
+.desk-card.working { border-left-color: var(--cyan); }
+.desk-card.working .desk-state { color: var(--cyan); }
+.desk-card.done { border-left-color: var(--teal); }
+.desk-card.done .desk-state { color: var(--teal); }
+.desk-card.ended { opacity: 0.6; }
+.desk-card.front .desk-name::after { content: " \2022"; color: var(--cyan); }
+.desk-meter { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; }
+.desk-meter > span { display: block; height: 100%; background: var(--teal); box-shadow: 0 0 6px rgba(46, 230, 201, 0.6); }
+.desk-card.meter-high .desk-meter > span { background: var(--magenta); box-shadow: 0 0 8px 1px rgba(242, 47, 137, 0.75); }

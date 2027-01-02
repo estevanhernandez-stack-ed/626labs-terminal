@@ -351,7 +351,7 @@ mod tests {
         let page = code(PAGE);
         // A window action: the key stops in the page.
         assert!(page.contains(
-            "varTAB_ACTIONS=[\"new\",\"close\",\"next\",\"prev\",\"broadcast\",\"stage\",\"window\",\"needs\",\"agent\"];"
+            "varTAB_ACTIONS=[\"new\",\"close\",\"next\",\"prev\",\"broadcast\",\"stage\",\"window\",\"needs\",\"agent\",\"desk\"];"
         ));
         assert!(page.contains("elseif(which===\"needs\")goNeeds();"));
         // This window first, then another. With no such tab, nothing.
@@ -415,9 +415,10 @@ mod tests {
         assert!(main.contains(
             "letSome((to,tab))=needs.next(window.label(),&order)else{returnfalse;};ifwindows::of(&app,tab).as_deref()!=Some(to.as_str()){returnfalse;}front::bring(&app,Some(tab),false);windows::emit_window(&app,&to,needs::GO,())}"
         ));
+        // The other use is a click on a card of the desk (`desk.rs`).
         assert_eq!(
             main.matches("front::bring(&app,Some(tab),false);").count(),
-            1
+            2
         );
         assert_eq!(main.matches("needs::GO").count(), 1);
         assert_eq!(main.matches("needs::ELSEWHERE").count(), 1);

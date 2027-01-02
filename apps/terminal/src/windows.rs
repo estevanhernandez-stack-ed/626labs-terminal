@@ -1667,8 +1667,8 @@ mod tests {
         // the window and files dropped on it (`file_drop.rs`), two for the
         // tabs that need the person (`needs.rs`), one for what a tab's
         // session says it does (`tab_state.rs`), and one for that session's
-        // numbers (`tab_meter.rs`).
-        assert_eq!(page.matches("on(\"").count(), 16);
+        // numbers (`tab_meter.rs`). Two are for the desk (`desk.rs`).
+        assert_eq!(page.matches("on(\"").count(), 18);
         assert_eq!(page.matches("listen(\"").count(), 4);
     }
 
@@ -1858,7 +1858,19 @@ mod tests {
                 .count(),
             1
         );
-        assert_eq!(main.matches("emit_window(").count(), 5);
+        // The desk: that some window's tabs changed goes to each window by
+        // its label, and a chosen card goes to the window of its tab.
+        assert_eq!(
+            main.matches("windows::emit_window(app,&label,desk::CHANGED,());")
+                .count(),
+            1
+        );
+        assert_eq!(
+            main.matches("windows::emit_window(&app,&to,desk::GO,tab)")
+                .count(),
+            1
+        );
+        assert_eq!(main.matches("emit_window(").count(), 7);
         // The ask about unsaved text: to the window that is closing.
         assert_eq!(
             main.matches("app.emit_to(window.label(),\"close-asked\",());")
@@ -1872,7 +1884,7 @@ mod tests {
     fn a_window_ends_its_own_tabs_and_no_others() {
         let main = code(include_str!("main.rs"));
         assert!(main.contains(
-            "tauri::WindowEvent::Destroyed=>{place::gone(window);letapp=window.app_handle();lettabs=app.state::<windows::Windows>().gone(window.label());fortabintabs{end_tab(app,&app.state::<Sessions>(),&app.state::<approval::Approvals>(),tab,);}app.state::<edit::Closings>().gone(window.label());app.state::<stage_inbox::Inbox>().frame().gone(window.label());app.state::<file_drop::Drops>().gone(window.label());ifapp.state::<needs::Needs>().gone(window.label()){tell_needs(app,&windows::open(app));}}"
+            "tauri::WindowEvent::Destroyed=>{place::gone(window);letapp=window.app_handle();lettabs=app.state::<windows::Windows>().gone(window.label());fortabintabs{end_tab(app,&app.state::<Sessions>(),&app.state::<approval::Approvals>(),tab,);}app.state::<edit::Closings>().gone(window.label());app.state::<stage_inbox::Inbox>().frame().gone(window.label());app.state::<file_drop::Drops>().gone(window.label());ifapp.state::<needs::Needs>().gone(window.label()){tell_needs(app,&windows::open(app));}ifapp.state::<desk::Desk>().gone(window.label()){tell_desk(app);}}"
         ));
         // Every shell ends only when the app does.
         assert_eq!(main.matches("kill_all()").count(), 1);

@@ -1738,7 +1738,7 @@ fn one_key_shows_the_view_and_no_shell_gets_it() {
     assert!(keys.contains("changes:\"Ctrl+Shift+G\","));
     assert!(keys.contains("changes:\"Cmd+Shift+G\","));
     assert!(keys.contains(
-        "if(k===\"a\"&&e.shiftKey)return\"needs\";if(k===\"g\"&&e.shiftKey)return\"changes\";if(k===\"e\"&&e.shiftKey)return\"agent\";}}"
+        "if(k===\"a\"&&e.shiftKey)return\"needs\";if(k===\"g\"&&e.shiftKey)return\"changes\";if(k===\"e\"&&e.shiftKey)return\"agent\";if(k===\"d\"&&e.shiftKey)return\"desk\";}}"
     ));
     assert!(keys.contains("if(k===\"a\")return\"needs\";if(k===\"g\")return\"changes\";"));
     assert_eq!(keys.matches("return\"changes\";").count(), 2);
