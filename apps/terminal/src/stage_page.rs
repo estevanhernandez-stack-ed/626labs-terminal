@@ -260,9 +260,12 @@ fn the_stage_keeps_the_rules_of_a_stream() {
                     "{part}"
                 );
             }
-            // No change of brightness faster than 600ms.
+            // No change of brightness faster than 600ms. The layer's own
+            // fade is a variable: 600ms, or more for a theme (theme.rs holds
+            // the page to that).
             if name == "transition" || name == "animation" {
-                let ms = numbers_before(value, "ms");
+                let value = value.replace("var(--fade)", "600ms");
+                let ms = numbers_before(&value, "ms");
                 times += ms.len();
                 assert!(value.trim() == "none" || !ms.is_empty(), "{part}");
                 assert!(ms.iter().all(|n| *n >= 600), "{part}");
@@ -294,7 +297,7 @@ fn the_stage_keeps_the_rules_of_a_stream() {
     );
     // A card's room follows its text.
     let css = packed(CSS);
-    assert!(css.contains("justify-content:flex-end;gap:12px;transition:opacity600msease;}"));
+    assert!(css.contains("justify-content:flex-end;gap:12px;transition:opacityvar(--fade)ease;}"));
     assert!(css.contains("overflow:hidden;padding:12px20px14px28px;--card:var(--st-card,#101f33);"));
     assert!(css.contains("min-height:0;padding:16px22px26px30px;font-size:24px;line-height:1.32;"));
     assert!(css.contains("position:absolute;left:30px;bottom:10px;width:56px;height:5px;"));
@@ -435,7 +438,7 @@ fn the_frame_s_word_is_from_a_fixed_table_and_rust_chooses_it() {
         ("working", "var(--cyan)"),
         ("waiting", "var(--st-soft,#7f8ea3)"),
         ("human", "var(--magenta)"),
-        ("done", "#2ee6c9"),
+        ("done", "var(--driver)"),
     ] {
         assert!(
             css.contains(&format!(".stage.s-{name}{{--state:{colour};}}")),
@@ -626,15 +629,18 @@ fn the_stage_steps_aside_for_the_person_and_comes_back_with_news() {
     assert!(css.contains(".stage.aside.stage-still{opacity:0;}"));
     assert_eq!(css.matches(".stage.aside").count(), 7);
     assert!(css.contains(
-        "transition:opacity600msease,background-color600msease,visibility0slinear600ms;}"
+        "transition:opacityvar(--fade)ease,background-colorvar(--fade)ease,visibility0slinearvar(--fade);}"
     ));
     assert!(css.contains(
-        ".stage.up{visibility:visible;opacity:1;transition:opacity600msease,background-color600msease;}"
+        ".stage.up{visibility:visible;opacity:1;transition:opacityvar(--fade)ease,background-colorvar(--fade)ease;}"
     ));
     for rule in stage_rules() {
         let part = rule.split('{').next().unwrap().trim();
         if part == ".stage-cards" || part == ".stage-rail" || part == ".stage-idle" {
-            assert!(rule.contains("transition: opacity 600ms ease;"), "{rule}");
+            assert!(
+                rule.contains("transition: opacity var(--fade) ease;"),
+                "{rule}"
+            );
         }
     }
 }
@@ -932,7 +938,7 @@ fn a_host_s_line_shows_a_picture_and_a_face_stands_for_a_shape() {
     // the picture is in the page before it shows and its fade runs.
     assert!(js.contains("varSHOT_MS=900;"));
     assert!(css.contains(
-        ".stage-shot{flex:00auto;position:relative;height:0;overflow:hidden;transition:opacity600msease;}.stage.pictured.stage-shot{height:42%;margin-bottom:16px;}.stage.aside.stage-shot{opacity:0;}.stage-shot-pic{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0;transition:opacity900msease;}.stage-shot-pic.on{opacity:1;}"
+        ".stage-shot{flex:00auto;position:relative;height:0;overflow:hidden;transition:opacityvar(--fade)ease;}.stage.pictured.stage-shot{height:42%;margin-bottom:16px;}.stage.aside.stage-shot{opacity:0;}.stage-shot-pic{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0;transition:opacity900msease;}.stage-shot-pic.on{opacity:1;}"
     ));
     assert_eq!(css.matches(".stage-shot").count(), 6);
     // A face: the picture with the speaker's name, or for the first voice
@@ -1027,7 +1033,7 @@ fn a_host_s_line_draws_a_chart_counts_or_a_meter_from_its_own_numbers() {
     // Its box is as high as its rows, and that rule comes after the
     // picture's, so it wins. The colours are variables, for themes.
     assert!(css.contains(
-        ".stage.figured.stage-shot{display:grid;align-content:center;height:auto;}.stage-figure{grid-area:1/1;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:10px;opacity:0;transition:opacity900msease;--figure-ink:var(--fg-1);--figure-soft:var(--fg-3);--figure-track:rgba(255,255,255,0.1);--figure-1:var(--cyan);--figure-2:var(--magenta);--figure-3:var(--teal);--figure-4:var(--voice-2,#ffc857);--figure-5:var(--fg-1);}.stage-figure.on{opacity:1;}"
+        ".stage.figured.stage-shot{display:grid;align-content:center;height:auto;}.stage-figure{grid-area:1/1;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:10px;opacity:0;transition:opacity900msease;--figure-ink:var(--fg-1);--figure-soft:var(--fg-3);--figure-track:var(--st-track,rgba(255,255,255,0.1));--figure-1:var(--cyan);--figure-2:var(--magenta);--figure-3:var(--driver);--figure-4:var(--voice-2,#ffc857);--figure-5:var(--fg-1);}.stage-figure.on{opacity:1;}"
     ));
     assert!(
         css.find(".stage.pictured.stage-shot{").unwrap()
@@ -1102,7 +1108,7 @@ fn stand_by_shows_the_cast_s_plates_and_one_row_of_the_last_card() {
     // A role's colour and shape on a plate are those of its cards.
     for (role, colour) in [
         ("r-host", "var(--cyan)"),
-        ("r-driver", "#2ee6c9"),
+        ("r-driver", "var(--driver)"),
         ("r-builder", "var(--magenta)"),
         ("v-2", "var(--voice-2,#ffc857)"),
     ] {
@@ -1194,7 +1200,7 @@ fn a_role_has_a_colour_a_shape_and_a_name_and_an_unknown_one_is_grey() {
     assert!(css.contains(".stage-card.named.stage-who{display:flex;}"));
     for (role, colour) in [
         ("host", "var(--cyan)"),
-        ("driver", "#2ee6c9"),
+        ("driver", "var(--driver)"),
         ("builder", "var(--magenta)"),
     ] {
         assert!(
@@ -1472,7 +1478,7 @@ fn the_work_row_is_one_slim_row_with_sizes_that_a_theme_can_set() {
         ".stage-work{flex:00auto;display:flex;flex-wrap:wrap;align-items:center;column-gap:18px;}"
     ));
     assert!(css.contains(
-        ".stage-rail{flex:01auto;min-width:0;display:none;align-items:center;gap:12px;margin-bottom:12px;color:var(--cyan);transition:opacity600msease;}"
+        ".stage-rail{flex:01auto;min-width:0;display:none;align-items:center;gap:12px;margin-bottom:12px;color:var(--cyan);transition:opacityvar(--fade)ease;}"
     ));
     assert!(css.contains(".stage-word{flex:01auto;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;"));
     assert!(css.contains(".stage-pulse{flex:110;width:0;min-width:0;max-width:520px;"));

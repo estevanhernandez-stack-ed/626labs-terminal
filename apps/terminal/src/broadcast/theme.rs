@@ -6,10 +6,10 @@
 //! ```json
 //! {"theme": {"ground": "#101418", "card": "#1b2430", "text": "#f5f7fa",
 //!            "accent": "#ffb000", "accent2": "#ff4d6d", "voice2": "#7dffb2",
-//!            "workText": 24}}
+//!            "driver": "#5eead4", "workText": 24}}
 //! ```
 //!
-//! Each of the seven is optional. A colour is `#` and six hex digits.
+//! Each of the eight is optional. A colour is `#` and six hex digits.
 //!
 //! - `ground` is the Stage's ground, behind the cards.
 //! - `card` is the colour of a card.
@@ -17,13 +17,14 @@
 //! - `accent` and `accent2` are the two ends of the Stage's line of colour:
 //!   the first is the Host's colour too, the second the Builder's.
 //! - `voice2` is the colour of a Host tab's second voice.
+//! - `driver` is the Driver's colour, and the colour of work that is done.
 //! - `workText` is the size of the work row's text in px, 20 to 32. The
 //!   row's cells and its mark grow with it.
 //!
 //! The Terminal makes the other colours of the Stage from these: the card
-//! of the newest message, the lines round the cards, the softer words and
-//! the ink on a name plate. So a theme is a few colours, and every colour
-//! that shows was checked here.
+//! of the newest message, the lines round the cards, the softer words, the
+//! ink on a name plate and the track of a figure's bar. So a theme is a few
+//! colours, and every colour that shows was checked here.
 //!
 //! # The check
 //!
@@ -33,9 +34,8 @@
 //!
 //! - The words stand out from the ground and from both cards by
 //!   [`TEXT_MIN`] to 1.
-//! - Each accent, the second voice's colour and the Driver's colour (a
-//!   theme does not set that one) stand out from the ground and from both
-//!   cards by [`MARK_MIN`] to 1.
+//! - Each accent, the second voice's colour and the Driver's colour stand
+//!   out from the ground and from both cards by [`MARK_MIN`] to 1.
 //!
 //! Two more rules hold for every theme that passes, because the Terminal
 //! makes these colours itself:
@@ -47,9 +47,17 @@
 //!   to 1. It is the ground's colour, and every plate's colour stands out
 //!   from the ground.
 //!
-//! The Driver's colour is light and fixed, and it is the colour of work
-//! that is done. So the ground and the cards of a theme are dark: a light
-//! Stage is not possible yet.
+//! # A light Stage
+//!
+//! The check does not ask which side is the light one. Light words on a
+//! dark ground pass, and so do dark words on a light ground. The Stage's
+//! own colours are made for a dark ground: its words are white and its
+//! accents are light. So a theme with a light ground gives every colour.
+//!
+//! A ground is light when black stands out from it more than white does.
+//! The tab under the Stage is dark, so a light Stage that comes or goes
+//! changes the brightness of the whole picture. It does that in
+//! [`FADE_LIGHT`] ms, and not in the 600 ms of a dark one.
 //!
 //! A `theme` that fails the check, or has any other shape, gives nothing at
 //! all: the Stage keeps its own look, and the window says so when the mode
@@ -75,13 +83,17 @@ pub const MARK_MIN: f64 = 3.0;
 /// size of text.
 pub const WORK_TEXT: std::ops::RangeInclusive<u64> = 20..=32;
 
-/// The seven entries. Any other makes the whole `theme` wrong.
-const KEYS: [&str; 7] = [
-    "ground", "card", "text", "accent", "accent2", "voice2", "workText",
+/// The time in ms in which a Stage with a light ground comes and goes. A
+/// dark one takes 600, the least for a stream.
+pub const FADE_LIGHT: u16 = 900;
+
+/// The eight entries. Any other makes the whole `theme` wrong.
+const KEYS: [&str; 8] = [
+    "ground", "card", "text", "accent", "accent2", "voice2", "driver", "workText",
 ];
 
 /// What the window says when the entry was not used.
-pub const NOT_USED: &str = "The \"theme\" entry in broadcast.json was not used. It can have ground, card, text, accent, accent2 and voice2 (each as # and six hex digits) and workText (20 to 32). The ground and the cards must be dark. The words must stand out from them by 7 to 1, and the accents by 3 to 1.";
+pub const NOT_USED: &str = "The \"theme\" entry in broadcast.json was not used. It can have ground, card, text, accent, accent2, voice2 and driver (each as # and six hex digits) and workText (20 to 32). The words must stand out from the ground and the cards by 7 to 1, and the other colours by 3 to 1. A light ground needs every colour.";
 
 /// A colour of the Stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,8 +108,7 @@ const SOFT: Rgb = Rgb(0x7f, 0x8e, 0xa3);
 const ACCENT: Rgb = Rgb(0x17, 0xd4, 0xfa);
 const ACCENT_2: Rgb = Rgb(0xf2, 0x2f, 0x89);
 const VOICE_2: Rgb = Rgb(0xff, 0xc8, 0x57);
-/// The Driver's colour, and the colour of work that is done: a theme does
-/// not set it.
+/// The Driver's colour, and the colour of work that is done.
 const DRIVER: Rgb = Rgb(0x2e, 0xe6, 0xc9);
 
 // How much of the words' colour is in a card's other colours, and how much
@@ -110,6 +121,9 @@ const IN_ALSO: u8 = 22;
 const IN_MID: u8 = 36;
 const IN_SOFT: u8 = 48;
 const SOFT_STEP: usize = 4;
+/// How much of the words' colour is in the track of a figure's bar. The
+/// track lies on the ground.
+const IN_TRACK: f64 = 0.10;
 
 impl Rgb {
     /// `#` and six hex digits, in either case.
@@ -147,6 +161,11 @@ impl Rgb {
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
+    /// True for a colour that black stands out from more than white does.
+    pub fn light(self) -> bool {
+        self.contrast(Rgb(0, 0, 0)) > self.contrast(Rgb(255, 255, 255))
+    }
+
     /// This colour with `part` of `other` in it, 0 to 1.
     pub fn mix(self, other: Rgb, part: f64) -> Rgb {
         let one = |a: u8, b: u8| {
@@ -171,6 +190,7 @@ pub struct Given {
     pub accent: Option<Rgb>,
     pub accent2: Option<Rgb>,
     pub voice2: Option<Rgb>,
+    pub driver: Option<Rgb>,
 }
 
 /// The Stage's look as the page takes it: each colour as `#rrggbb`, each
@@ -205,9 +225,14 @@ pub struct Look {
     pub accent2: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voice2: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub driver: Option<String>,
     /// The ink on a name plate.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
+    /// The track of a figure's bar.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track: Option<String>,
     /// The work row: its text, its cells and its mark, in px.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work_text: Option<u8>,
@@ -215,6 +240,9 @@ pub struct Look {
     pub work_cell: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work_pulse: Option<u8>,
+    /// The time of the Stage's own fade in ms, when it is not the usual.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fade: Option<u16>,
 }
 
 /// The look for the colours and the size that the person gave. `None` when
@@ -235,6 +263,7 @@ pub fn look(given: &Given, work_text: Option<u8>) -> Option<Look> {
     let accent = given.accent.unwrap_or(ACCENT);
     let accent2 = given.accent2.unwrap_or(ACCENT_2);
     let voice2 = given.voice2.unwrap_or(VOICE_2);
+    let driver = given.driver.unwrap_or(DRIVER);
     // The colours that the Terminal makes: only when a colour they are
     // made of was given. With neither, the Stage keeps its own.
     let made = given.card.is_some() || given.text.is_some();
@@ -260,7 +289,7 @@ pub fn look(given: &Given, work_text: Option<u8>) -> Option<Look> {
         text.mix(card, part(in_soft))
     };
     let behind = [ground, card, card_now];
-    let marks = [accent, accent2, voice2, DRIVER];
+    let marks = [accent, accent2, voice2, driver];
     let readable = behind.iter().all(|b| text.contrast(*b) >= TEXT_MIN)
         && marks
             .iter()
@@ -274,6 +303,7 @@ pub fn look(given: &Given, work_text: Option<u8>) -> Option<Look> {
     out.accent = given.accent.map(Rgb::hex);
     out.accent2 = given.accent2.map(Rgb::hex);
     out.voice2 = given.voice2.map(Rgb::hex);
+    out.driver = given.driver.map(Rgb::hex);
     // The ink on a name plate is the ground's colour: every plate's colour
     // stands out from the ground (the check above, and the softer words).
     out.on = Some(ground.hex());
@@ -286,6 +316,14 @@ pub fn look(given: &Given, work_text: Option<u8>) -> Option<Look> {
         out.also = Some(text.mix(card, part(IN_ALSO.min(in_soft))).hex());
         out.mid = Some(text.mix(card, part(IN_MID.min(in_soft))).hex());
         out.soft = Some(soft.hex());
+    }
+    // The track of a figure's bar is the ground with some of the words in
+    // it. With neither given, the Stage keeps its own.
+    if given.ground.is_some() || given.text.is_some() {
+        out.track = Some(ground.mix(text, IN_TRACK).hex());
+    }
+    if ground.light() {
+        out.fade = Some(FADE_LIGHT);
     }
     Some(out)
 }
@@ -331,6 +369,7 @@ pub fn read(fields: &Map<String, Value>) -> Option<Look> {
                 accent: colour(set, "accent").ok()?,
                 accent2: colour(set, "accent2").ok()?,
                 voice2: colour(set, "voice2").ok()?,
+                driver: colour(set, "driver").ok()?,
             };
             look(&given, size(set).ok()?)
         }
@@ -445,7 +484,7 @@ mod tests {
         let look = theme(
             "{\"ground\": \"#000000\", \"card\": \"#000000\", \"text\": \"#FFFFFF\", \
              \"accent\": \"#FFB000\", \"accent2\": \"#FF4D6D\", \"voice2\": \"#7DFFB2\", \
-             \"workText\": 24}",
+             \"driver\": \"#5EEAD4\", \"workText\": 24}",
         )
         .expect("a good theme");
         assert_eq!(
@@ -454,7 +493,7 @@ mod tests {
              \"line\":\"#242424\",\"lineNow\":\"#383838\",\"text\":\"#ffffff\",\
              \"also\":\"#c7c7c7\",\"mid\":\"#a3a3a3\",\"soft\":\"#858585\",\
              \"accent\":\"#ffb000\",\"accent2\":\"#ff4d6d\",\"voice2\":\"#7dffb2\",\
-             \"on\":\"#000000\",\
+             \"driver\":\"#5eead4\",\"on\":\"#000000\",\"track\":\"#1a1a1a\",\
              \"workText\":24,\"workCell\":28,\"workPulse\":32}"
         );
         // One colour alone: only that colour and the ink on a plate. The
@@ -469,10 +508,15 @@ mod tests {
             serde_json::to_string(&voice).unwrap(),
             "{\"voice2\":\"#7dffb2\",\"on\":\"#091023\"}"
         );
+        let driver = theme("{\"driver\": \"#5eead4\"}").expect("a good theme");
+        assert_eq!(
+            serde_json::to_string(&driver).unwrap(),
+            "{\"driver\":\"#5eead4\",\"on\":\"#091023\"}"
+        );
         let ground = theme("{\"ground\": \"#14101c\"}").expect("a good theme");
         assert_eq!(
             serde_json::to_string(&ground).unwrap(),
-            "{\"ground\":\"#14101c\",\"on\":\"#14101c\"}"
+            "{\"ground\":\"#14101c\",\"on\":\"#14101c\",\"track\":\"#2c2833\"}"
         );
         // A ground that the Stage's own softer words do not stand out from:
         // they are made again, lighter, and the cards stay the Stage's own.
@@ -480,7 +524,7 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&grey).unwrap(),
             "{\"ground\":\"#3a3a3a\",\"also\":\"#caced2\",\"mid\":\"#a9aeb6\",\
-             \"soft\":\"#9fa5ad\",\"on\":\"#3a3a3a\"}"
+             \"soft\":\"#9fa5ad\",\"on\":\"#3a3a3a\",\"track\":\"#4e4e4e\"}"
         );
         assert!(SOFT.contrast(rgb("#3a3a3a")) < SOFT_MIN);
         // Lighter still: the three softer colours are one, and never softer
@@ -490,7 +534,8 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&pale).unwrap(),
             "{\"ground\":\"#555555\",\"also\":\"#cfd2d6\",\"mid\":\"#cfd2d6\",\
-             \"soft\":\"#cfd2d6\",\"accent2\":\"#ffd166\",\"on\":\"#555555\"}"
+             \"soft\":\"#cfd2d6\",\"accent2\":\"#ffd166\",\"on\":\"#555555\",\
+             \"track\":\"#666666\"}"
         );
         // A card alone, and the words alone: the other colours of a card
         // and the softer words are made with the Stage's own for the rest.
@@ -506,14 +551,19 @@ mod tests {
             serde_json::to_string(&words).unwrap(),
             "{\"cardNow\":\"#1e2c3e\",\"line\":\"#313d4c\",\"lineNow\":\"#454e5b\",\
              \"text\":\"#fff6e8\",\"also\":\"#cac7c0\",\"mid\":\"#a9a9a7\",\
-             \"soft\":\"#8c8f91\",\"on\":\"#091023\"}"
+             \"soft\":\"#8c8f91\",\"on\":\"#091023\",\"track\":\"#222737\"}"
         );
-        // The Stage's own colours, given as a theme, pass the check.
+        // The Stage's own colours, given as a theme, pass the check. The
+        // track is then the one of the style sheet: white at a tenth, on
+        // the ground.
         let own = theme(
             "{\"ground\": \"#091023\", \"card\": \"#101f33\", \"text\": \"#ffffff\", \
-             \"accent\": \"#17d4fa\", \"accent2\": \"#f22f89\"}",
-        );
-        assert!(own.is_some());
+             \"accent\": \"#17d4fa\", \"accent2\": \"#f22f89\", \"driver\": \"#2ee6c9\"}",
+        )
+        .expect("the Stage's own");
+        assert_eq!(own.track.as_deref(), Some("#222839"));
+        assert_eq!(own.fade, None);
+        assert_eq!(IN_TRACK, 0.10);
         // The size alone: no colour is set.
         for (n, cell, pulse) in [(20, 24, 28), (24, 28, 32), (32, 36, 40)] {
             let size = theme(&format!("{{\"workText\": {n}}}")).expect("a good size");
@@ -522,6 +572,53 @@ mod tests {
                 format!("{{\"workText\":{n},\"workCell\":{cell},\"workPulse\":{pulse}}}")
             );
         }
+    }
+
+    #[test]
+    fn a_stage_can_be_light() {
+        let paper = "\"ground\": \"#ffffff\", \"card\": \"#f0f0f0\", \"text\": \"#000000\", \
+                     \"accent\": \"#2563eb\", \"accent2\": \"#be185d\", \"voice2\": \"#7c3aed\"";
+        let look = theme(&format!("{{{paper}, \"driver\": \"#0f766e\"}}")).expect("a light Stage");
+        // The colours that Rust makes go the other way: the newest card and
+        // the lines are darker than a card, and the softer words lighter
+        // than the words. The ink on a plate is the light ground.
+        assert_eq!(
+            serde_json::to_string(&look).unwrap(),
+            "{\"ground\":\"#ffffff\",\"card\":\"#f0f0f0\",\"cardNow\":\"#e2e2e2\",\
+             \"line\":\"#cecece\",\"lineNow\":\"#bbbbbb\",\"text\":\"#000000\",\
+             \"also\":\"#353535\",\"mid\":\"#565656\",\"soft\":\"#6a6a6a\",\
+             \"accent\":\"#2563eb\",\"accent2\":\"#be185d\",\"voice2\":\"#7c3aed\",\
+             \"driver\":\"#0f766e\",\"on\":\"#ffffff\",\"track\":\"#e6e6e6\",\"fade\":900}"
+        );
+        assert_eq!(FADE_LIGHT, 900);
+        // With the Stage's own colour for the Driver it is not used: that
+        // colour is light. So is each of the Stage's own on a light ground.
+        assert_eq!(theme(&format!("{{{paper}}}")), None);
+        assert_eq!(
+            theme("{\"ground\": \"#ffffff\", \"card\": \"#f0f0f0\", \"text\": \"#000000\"}"),
+            None
+        );
+        // Light is the side of the middle grey where black stands out more.
+        assert!(Rgb(255, 255, 255).light() && !Rgb(0, 0, 0).light());
+        assert!(rgb("#767676").light() && !rgb("#757575").light());
+        assert!(
+            rgb("#767676").contrast(Rgb(0, 0, 0)) > rgb("#767676").contrast(Rgb(255, 255, 255))
+        );
+        assert!(
+            rgb("#757575").contrast(Rgb(0, 0, 0)) < rgb("#757575").contrast(Rgb(255, 255, 255))
+        );
+        assert!(!GROUND.light() && !CARD.light() && DRIVER.light());
+        // A dark theme keeps the usual fade, and a grey one on the light
+        // side of the middle takes the long one.
+        let dark = theme("{\"ground\": \"#14101c\"}").expect("a dark Stage");
+        assert_eq!(dark.fade, None);
+        let grey = theme(
+            "{\"ground\": \"#a0a0a0\", \"card\": \"#aaaaaa\", \"text\": \"#000000\", \
+             \"accent\": \"#000060\", \"accent2\": \"#600000\", \"voice2\": \"#003000\", \
+             \"driver\": \"#1b1b1b\"}",
+        )
+        .expect("a grey Stage");
+        assert_eq!(grey.fade, Some(900));
     }
 
     #[test]
@@ -548,8 +645,17 @@ mod tests {
                 "a second voice that the newest card hides",
                 "{\"voice2\": \"#6b6b6b\"}",
             ),
-            // The Driver's colour is light: it does not show on a light
-            // ground, with the Stage's accents or with accents that fit.
+            (
+                "a Driver's colour like the ground",
+                "{\"driver\": \"#0b1226\"}",
+            ),
+            (
+                "a Driver's colour that the newest card hides",
+                "{\"driver\": \"#6b6b6b\"}",
+            ),
+            // The Stage's own colour for the Driver is light: it does not
+            // show on a light ground, with the Stage's accents or with
+            // accents that fit.
             (
                 "a light ground",
                 "{\"ground\": \"#ffffff\", \"card\": \"#f0f0f0\", \"text\": \"#000000\"}",
@@ -627,6 +733,13 @@ mod tests {
             "{\"workCell\": 30}",
             "{\"cardNow\": \"#000000\"}",
             "{\"on\": \"#000000\"}",
+            "{\"driver\": \"teal\"}",
+            "{\"driver\": 0}",
+            "{\"Driver\": \"#5eead4\"}",
+            "{\"track\": \"#1a1a1a\"}",
+            "{\"fade\": 900}",
+            "{\"fade\": 0}",
+            "{\"light\": true}",
         ] {
             assert_eq!(theme(json), None, "{json}");
         }
@@ -635,7 +748,9 @@ mod tests {
         assert!(NOT_USED.is_ascii() && NOT_USED.ends_with('.'));
         assert!(!NOT_USED.contains('\\') && !NOT_USED.contains('/') && !NOT_USED.contains('{'));
         assert!(NOT_USED.starts_with("The \"theme\" entry in broadcast.json was not used."));
-        assert!(NOT_USED.contains("The ground and the cards must be dark."));
+        assert!(NOT_USED.ends_with("A light ground needs every colour."));
+        assert!(!NOT_USED.contains("dark"));
+        assert_eq!(KEYS.len(), 8);
         for key in KEYS {
             assert!(NOT_USED.contains(key), "{key}");
         }
@@ -646,15 +761,29 @@ mod tests {
         part.as_deref().map_or(own, rgb)
     }
 
+    /// The least contrast of a figure's bar to its track, in every look
+    /// that passes.
+    const BAR_MIN: f64 = 2.0;
+
     #[test]
     fn every_look_that_passes_can_be_read_from_what_the_page_gets() {
         let tones = [
             "#000000", "#091023", "#14101c", "#1b2430", "#3a3a3a", "#555555", "#6b6b6b", "#959595",
-            "#c0c0c0", "#ffffff", "#ffb000", "#2ee6c9", "#7dffb2", "#f22f89",
+            "#c0c0c0", "#ffffff", "#ffb000", "#2ee6c9", "#7dffb2", "#f22f89", "#f4f1ea", "#0f766e",
         ];
         let some = |text: &str| Some(rgb(text));
+        // Accents for a light ground, and for a dark one.
+        let inks = [
+            ["#2563eb", "#be185d", "#7c3aed", "#0f766e"],
+            ["#000060", "#600000", "#003000", "#1b1b1b"],
+            ["#ffb000", "#ff4d6d", "#7dffb2", "#5eead4"],
+        ];
         let mut themes = vec![Given::default()];
         for a in tones {
+            themes.push(Given {
+                driver: some(a),
+                ..Given::default()
+            });
             themes.push(Given {
                 ground: some(a),
                 ..Given::default()
@@ -681,6 +810,11 @@ mod tests {
                     accent2: some(b),
                     ..Given::default()
                 });
+                themes.push(Given {
+                    ground: some(a),
+                    driver: some(b),
+                    ..Given::default()
+                });
                 for c in tones {
                     themes.push(Given {
                         ground: some(a),
@@ -688,10 +822,22 @@ mod tests {
                         text: some(c),
                         ..Given::default()
                     });
+                    for ink in inks {
+                        themes.push(Given {
+                            ground: some(a),
+                            card: some(b),
+                            text: some(c),
+                            accent: some(ink[0]),
+                            accent2: some(ink[1]),
+                            voice2: some(ink[2]),
+                            driver: some(ink[3]),
+                        });
+                    }
                 }
             }
         }
-        let mut passed = 0;
+        let (mut passed, mut light) = (0, 0);
+        let mut least_bar = f64::MAX;
         for given in &themes {
             let Some(look) = look(given, None) else {
                 continue;
@@ -710,8 +856,20 @@ mod tests {
                 shown(&look.accent, ACCENT),
                 shown(&look.accent2, ACCENT_2),
                 shown(&look.voice2, VOICE_2),
-                DRIVER,
+                shown(&look.driver, DRIVER),
             ];
+            // The page's own track is white at a tenth, on the ground.
+            let track = shown(&look.track, rgb("#222839"));
+            for bar in marks.into_iter().chain([text]) {
+                least_bar = least_bar.min(bar.contrast(track));
+                assert!(bar.contrast(track) >= BAR_MIN, "bar {given:?}");
+            }
+            // A light ground, and only that, takes the long fade. What
+            // counts as light is worked out here from the luminance.
+            let lum = (ground.contrast(Rgb(0, 0, 0)) * 0.05) - 0.05;
+            let is_light = lum > (1.05_f64 * 0.05).sqrt() - 0.05;
+            assert_eq!(look.fade, is_light.then_some(900), "fade {given:?}");
+            light += usize::from(is_light);
             for behind in [ground, card, card_now] {
                 assert!(text.contrast(behind) >= TEXT_MIN, "words {given:?}");
                 for mark in marks {
@@ -739,12 +897,17 @@ mod tests {
                 "{given:?}"
             );
         }
-        // Enough of them pass and enough do not, so the loop checks both.
+        // Enough of them pass and enough do not, so the loop checks both,
+        // and enough of those that pass are light.
         assert!(
-            passed >= 100 && themes.len() - passed >= 1000,
-            "{passed} of {}",
+            passed >= 100 && themes.len() - passed >= 1000 && light >= 100,
+            "{passed} of {}, {light} light",
             themes.len()
         );
+        // A bar and its track: the track is near the ground, so a bar that
+        // stands out from the ground by 3 to 1 stands out from its track
+        // by a little less.
+        assert!(least_bar < MARK_MIN, "{least_bar}");
     }
 
     #[test]
@@ -779,8 +942,22 @@ mod tests {
             let rule = rule.replace("{}", &colour.hex());
             assert!(css.contains(&rule), "{rule}");
         }
-        assert!(css.contains(&format!("--role:{};", DRIVER.hex())));
-        assert!(css.contains(&format!(".stage.s-done{{--state:{};}}", DRIVER.hex())));
+        // The Driver's colour, and the three places that read it.
+        assert!(css.contains(&format!("--driver:var(--st-driver,{});", DRIVER.hex())));
+        assert!(css.contains(".stage-card.r-driver{--role:var(--driver);}"));
+        assert!(css.contains(".stage-plate.r-driver{--role:var(--driver);}"));
+        assert!(css.contains(".stage.s-done{--state:var(--driver);}"));
+        assert!(css.contains("--figure-3:var(--driver);"));
+        assert_eq!(css.matches("var(--driver)").count(), 4);
+        // A figure's track, and the Stage's fade.
+        assert!(css.contains("--figure-track:var(--st-track,rgba(255,255,255,0.1));"));
+        assert_eq!(
+            GROUND.mix(Rgb(255, 255, 255), 0.1),
+            GROUND.mix(TEXT, IN_TRACK)
+        );
+        assert!(css.contains("--fade:var(--st-fade,600ms);"));
+        assert_eq!(css.matches("--fade:").count(), 1);
+        assert_eq!(css.matches("var(--fade)").count(), 9);
         // The softer words, the ink on a plate and the lines round a card.
         for rule in [
             "--fg-2:var(--st-also,#c4cdda);",
@@ -812,6 +989,60 @@ mod tests {
         assert!(!include_str!("../../ui/stage.js").contains("--st-"));
     }
 
+    /// A rule of the Stage with each `var(--name, fallback)` taken out.
+    fn bare(rule: &str) -> String {
+        let mut out = String::new();
+        let mut rest = rule;
+        while let Some(at) = rest.find("var(--") {
+            out.push_str(&rest[..at]);
+            let mut depth = 0;
+            let end = rest[at..]
+                .char_indices()
+                .find(|(_, c)| {
+                    depth += i32::from(*c == '(') - i32::from(*c == ')');
+                    depth == 0 && *c == ')'
+                })
+                .map_or(rest.len(), |(i, _)| at + i + 1);
+            rest = &rest[end..];
+        }
+        out + rest
+    }
+
+    #[test]
+    fn the_stage_has_no_colour_that_a_theme_cannot_reach() {
+        assert_eq!(
+            bare("a: var(--x, rgba(1, 2, 3, 0.1)) b var(--y)c"),
+            "a:  b c"
+        );
+        assert_eq!(bare("color: #fff;"), "color: #fff;");
+        // A fixed colour in a rule of the Stage would stay as it is on a
+        // light ground. Each colour is a variable; a fixed one is only the
+        // fallback of one.
+        let mut rules = 0;
+        for line in include_str!("../../ui/style.css").lines() {
+            let line = line.trim_start();
+            if !line.starts_with(".stage") {
+                continue;
+            }
+            rules += 1;
+            let bare = bare(line);
+            assert!(!bare.contains('#'), "{line}");
+            for word in ["rgb(", "rgba(", "hsl(", "hsla("] {
+                assert!(!bare.contains(word), "{word} {line}");
+            }
+            let named = bare
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+                .any(|word| ["white", "black", "red", "grey", "gray"].contains(&word));
+            assert!(!named, "{line}");
+        }
+        assert!(rules >= 150, "{rules}");
+        // The fallbacks are the Stage's own dark look, so a light ground
+        // is never half a theme: the check refuses it with any of them.
+        for own in [TEXT, ACCENT, VOICE_2, DRIVER] {
+            assert!(own.contrast(Rgb(255, 255, 255)) < MARK_MIN);
+        }
+    }
+
     #[test]
     fn the_page_sets_the_look_by_fixed_names_while_the_stage_is_down() {
         let js = packed(include_str!("../../ui/main.js"));
@@ -829,22 +1060,26 @@ mod tests {
             accent: Some(String::new()),
             accent2: Some(String::new()),
             voice2: Some(String::new()),
+            driver: Some(String::new()),
             on: Some(String::new()),
+            track: Some(String::new()),
             work_text: Some(0),
             work_cell: Some(0),
             work_pulse: Some(0),
+            fade: Some(0),
         };
         let json = serde_json::to_value(&full).unwrap();
         let parts = json.as_object().unwrap();
-        assert_eq!(parts.len(), 16);
+        assert_eq!(parts.len(), 19);
         assert!(js.contains(
-            "varTHEME={ground:\"--st-ground\",card:\"--st-card\",cardNow:\"--st-card-now\",line:\"--st-line\",lineNow:\"--st-line-now\",text:\"--st-text\",also:\"--st-also\",mid:\"--st-mid\",soft:\"--st-soft\",accent:\"--st-accent\",accent2:\"--st-accent-2\",voice2:\"--st-voice-2\",on:\"--st-on\",};\
+            "varTHEME={ground:\"--st-ground\",card:\"--st-card\",cardNow:\"--st-card-now\",line:\"--st-line\",lineNow:\"--st-line-now\",text:\"--st-text\",also:\"--st-also\",mid:\"--st-mid\",soft:\"--st-soft\",accent:\"--st-accent\",accent2:\"--st-accent-2\",voice2:\"--st-voice-2\",driver:\"--st-driver\",on:\"--st-on\",track:\"--st-track\",};\
              varTHEME_PX={workText:\"--st-work-text\",workCell:\"--st-work-cell\",workPulse:\"--st-work-pulse\",};"
         ));
+        assert!(js.contains("varTHEME_MS={fade:\"--st-fade\",};"));
         for part in parts.keys() {
             assert!(js.contains(&format!("{part}:\"--st-")), "{part}");
         }
-        assert_eq!(js.matches("\"--st-").count(), 16);
+        assert_eq!(js.matches("\"--st-").count(), 19);
         // The page checks each value again, and takes off what is not set.
         assert!(js.contains(
             "functionstageTheme(look){varroot=document.documentElement;\
@@ -853,15 +1088,21 @@ mod tests {
              elseroot.style.removeProperty(THEME[key]);});\
              Object.keys(THEME_PX).forEach(function(key){varn=look?look[key]:null;\
              if(typeofn===\"number\"&&n>=20&&n<=40&&Math.floor(n)===n)root.style.setProperty(THEME_PX[key],n+\"px\");\
-             elseroot.style.removeProperty(THEME_PX[key]);});}"
+             elseroot.style.removeProperty(THEME_PX[key]);});\
+             Object.keys(THEME_MS).forEach(function(key){varn=look?look[key]:null;\
+             if(typeofn===\"number\"&&n>=600&&n<=2000&&Math.floor(n)===n)root.style.setProperty(THEME_MS[key],n+\"ms\");\
+             elseroot.style.removeProperty(THEME_MS[key]);});}"
         ));
+        // The page takes no fade under the stream's least, and Rust gives
+        // only the long one.
+        assert!((600..=2000).contains(&FADE_LIGHT));
         // Only while the Stage is down: at the start and when the mode
         // goes on, before the Stage hears of it. Never while it is on air.
         assert!(js.contains("if(!was)stageTheme(view.theme);"));
         assert_eq!(js.matches("stageTheme(").count(), 2);
         let at = |needle: &str| js.find(needle).unwrap_or_else(|| panic!("{needle}"));
         assert!(at("if(!was)stageTheme(view.theme);") < at("window.Stage.mode(broadcast.on);"));
-        assert_eq!(js.matches("setProperty(").count(), 2);
-        assert_eq!(js.matches("removeProperty(").count(), 2);
+        assert_eq!(js.matches("setProperty(").count(), 3);
+        assert_eq!(js.matches("removeProperty(").count(), 3);
     }
 }
